@@ -38,7 +38,8 @@ it('publishes a rehydratable form while keeping host-only Agent validation', asy
   delete schema.dict!.expandAgentSettings!.meta.volatile
   expect(schema.dict).not.toHaveProperty('legacyAcpPreset')
   delete schema.dict!.createAgentSessionTool!.meta.volatile
-  delete schema.dict!.handoffHistoryTool!.meta.volatile
+  delete schema.dict!.acpSupplements!.meta.volatile
+  expect(schema.dict).not.toHaveProperty('handoffHistoryTool')
   delete schema.dict!.aiApproval!.meta.volatile
   delete schema.dict!.reviewSelection!.meta.volatile
   delete schema.dict!.highRiskAction!.meta.volatile
@@ -47,16 +48,37 @@ it('publishes a rehydratable form while keeping host-only Agent validation', asy
   expect(schema({ ...value, searchableModelPicker: true })).toEqual({
     ...value,
     searchableModelPicker: true,
-    createAgentSessionTool: true,
-    handoffHistoryTool: true,
+    createAgentSessionTool: false,
     aiApproval: false,
     devinReviewModel: 'swe-2-high',
   })
-  for (const key of ['createAgentSessionTool', 'handoffHistoryTool'] as const) {
-    expect(Config(value)[key]?.get()).toBe(true)
-    expect(Config({ ...value, [key]: false })[key]?.get()).toBe(false)
-    expect(() => Config({ ...value, [key]: 'false' })).toThrow('must be a boolean')
-  }
+  expect(Config(value).createAgentSessionTool?.get()).toBe(false)
+  expect(Config({ ...value, createAgentSessionTool: true }).createAgentSessionTool?.get()).toBe(true)
+  expect(() => Config({ ...value, createAgentSessionTool: 'false' })).toThrow('must be a boolean')
+  expect(Config(value).acpSupplements?.get()).toBeUndefined()
+  expect(
+    Config({
+      ...value,
+      acpSupplements: { office: true, schedule: true, cordisInspect: false, agyReadImageFallback: true },
+    }).acpSupplements?.get(),
+  ).toEqual({ office: true, schedule: true, cordisInspect: false, agyReadImageFallback: true })
+  expect(() => Config({ ...value, acpSupplements: { office: 'yes' } })).toThrow('must be a boolean')
+  // Legacy settings fields are silently stripped/ignored for backward compatibility.
+  const migrated = Config({
+    handoffHistoryTool: true,
+    agents: {
+      codex: {
+        name: 'Codex',
+        command: 'codex-acp',
+        args: [],
+        env: {},
+        nativeFileTools: ['read', 'edit'],
+        nativeFileWorkspaces: ['/tmp/workspace'],
+      },
+    },
+  })
+  expect(migrated).not.toHaveProperty('handoffHistoryTool')
+  expect(migrated.agents.get()).toEqual(value.agents)
   for (const legacyAcpPreset of [true, false]) {
     const upgraded = Config({ ...value, legacyAcpPreset })
     expect(upgraded.agents.get()).toEqual(value.agents)

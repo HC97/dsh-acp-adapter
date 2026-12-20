@@ -49,7 +49,10 @@ function loopbackEnvironment(env: Record<string, string>, hosts: readonly string
 export async function prepareAgentLaunch(
   runtime: AcpAgentId | undefined,
   config: AcpStubAgentConfig,
-  hook?: Pick<Parameters<typeof prepareAgyPreToolUseLaunch>[0], 'cwd' | 'onPreToolUse' | 'resolveExecutable'>,
+  hook?: Pick<
+    Parameters<typeof prepareAgyPreToolUseLaunch>[0],
+    'cwd' | 'enabled' | 'onPreToolUse' | 'resolveExecutable'
+  >,
   host?: { projectDirectory?: string; subprocess: SubprocessSeam; signal: AbortSignal },
 ): Promise<AcpRuntimeLaunch> {
   let env = await acpLaunchEnvironment({ config })
@@ -69,7 +72,7 @@ export async function prepareAgentLaunch(
     argv: [...prefix, ...config.args],
     env,
   })
-  if (hook !== undefined) {
+  if (hook !== undefined && hook.enabled !== false) {
     const launch = await prepareAgyPreToolUseLaunch({ ...hook, argv: plan.argv, env: plan.env })
     if (launch === undefined)
       throw LlmError.fromFailure({

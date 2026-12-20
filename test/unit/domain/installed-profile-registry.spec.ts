@@ -920,16 +920,27 @@ it('treats catalog identity as metadata while preserving host schema validation'
   expect(() => acpSettingsSchema({ agents: { custom: { ...config, catalogId: '../codex' } } })).toThrow('catalogId')
 })
 
-it('validates and preserves delegation and exact-workspace options on the installed Host settings path', () => {
+it('validates and preserves delegation and supplement options while silently stripping retired file-tool fields', () => {
   const profile = { name: 'OpenCode', command: 'opencode', args: ['acp'], env: {} }
-  const options = { delegatedMode: 'build', nativeFileTools: ['read', 'grep'], nativeFileWorkspaces: ['/project'] }
-  const raw = { agents: { oc: { ...profile, ...options } }, followParentMode: true, delegationInteraction: 'team' }
-  expect(Config(raw).agents.get().oc).toMatchObject(options)
-  expect(Config(raw).delegationInteraction?.get()).toBe('team')
-  expect(Config(raw).followParentMode?.get()).toBe(true)
-  for (const patch of [{ nativeFileWorkspaces: ['.'] }, { nativeFileTools: ['delete'] }, { delegatedMode: 1 }])
-    expect(() => Config({ agents: { oc: { ...profile, ...patch } } })).toThrow()
+  const legacy = { delegatedMode: 'build', nativeFileTools: ['read', 'grep'], nativeFileWorkspaces: ['/project'] }
+  const raw = {
+    agents: { oc: { ...profile, ...legacy } },
+    followParentMode: true,
+    delegationInteraction: 'team',
+    handoffHistoryTool: true,
+    acpSupplements: { office: true, schedule: false },
+  }
+  const parsed = Config(raw)
+  expect(parsed.agents.get().oc).toMatchObject({ delegatedMode: 'build' })
+  expect(parsed.agents.get().oc).not.toHaveProperty('nativeFileTools')
+  expect(parsed.agents.get().oc).not.toHaveProperty('nativeFileWorkspaces')
+  expect(parsed).not.toHaveProperty('handoffHistoryTool')
+  expect(parsed.delegationInteraction?.get()).toBe('team')
+  expect(parsed.followParentMode?.get()).toBe(true)
+  expect(parsed.acpSupplements?.get()).toEqual({ office: true, schedule: false })
+  expect(() => Config({ agents: { oc: { ...profile, delegatedMode: 1 } } })).toThrow()
   expect(() => Config({ ...raw, delegationInteraction: 'allow' })).toThrow()
+  expect(() => Config({ ...raw, acpSupplements: { office: 'yes' } })).toThrow()
 })
 
 it('stores exact project tool grants only for direct OpenCode profiles', () => {

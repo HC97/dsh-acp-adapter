@@ -3,8 +3,8 @@ import type { ToolSchema } from '@deepseek-ai/dsh-llm'
 import { RUN_CODE_NAME, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { hasLocalToolHost } from '../handoff/execution-host.ts'
 import { currentTool } from './current-tool.ts'
-import { nativeFileRoutes, type ReadNativeFileTools } from './native-file-routing.ts'
 import type { ReadStepToolAdmission } from './step-tool-admissions.ts'
+import { acpSupplementPolicyKey, resolveAcpSupplementTools, type ReadAcpSupplementPolicy } from './supplement-policy.ts'
 import { createTeamToolContext } from '../teams/tool-context.ts'
 
 export function bridgeInstructions(names: ReadonlyMap<string, ToolSchema>): string {
@@ -35,7 +35,7 @@ export function bridgeDefinitions(
   sessionId: string,
   schemas: readonly ToolSchema[] | undefined,
   readAdmission?: ReadStepToolAdmission,
-  readNativeFileTools?: ReadNativeFileTools,
+  readSupplementPolicy?: ReadAcpSupplementPolicy,
   readOpenCodeProjectTools?: () => readonly string[],
 ) {
   if (schemas === undefined) return undefined
@@ -61,18 +61,25 @@ export function bridgeDefinitions(
     }
   }
   if (definitions.size === 0) return undefined
-  const readRoutes = (selected = readNativeFileTools?.()) =>
-    nativeFileRoutes(ctx, agent, definitions, readAdmission?.(agent), selected)
-  const routed = readRoutes()
-  const advertised = new Map(definitions)
-  for (const name of routed) advertised.delete(name)
+  const policy = readSupplementPolicy?.()
+  const policyKey = policy === undefined ? undefined : acpSupplementPolicyKey(policy)
+  const advertised = new Map<string, ToolDefinition>()
+  if (policy === undefined) {
+    for (const [name, definition] of definitions) advertised.set(name, definition)
+  } else {
+    const allowed = resolveAcpSupplementTools(definitions.keys(), policy)
+    for (const [name, definition] of definitions) {
+      if (allowed.has(name)) advertised.set(name, definition)
+    }
+  }
+  if (advertised.size === 0) return undefined
   // SSH retains the local workspace path, including for host-independent tools.
   // Consult the current selection both for the cache key and on every lease check.
   const readProjectTools = () => {
     const selected = readOpenCodeProjectTools?.()
     return selected?.length && hasLocalToolHost(ctx, agent.session) ? selected : []
   }
-  return { agent, tools, teamContext, definitions: advertised, visible, routed, readRoutes, readProjectTools }
+  return { agent, tools, teamContext, definitions: advertised, visible, policyKey, readProjectTools }
 }
 
 /** Registry-owned identity keys track scoped tool and visible schema changes. */
@@ -91,7 +98,7 @@ export function createDshToolBridgeKey(readAdmission?: ReadStepToolAdmission) {
     ctx: Context,
     sessionId: string,
     schemas?: readonly ToolSchema[],
-    readNativeFileTools?: ReadNativeFileTools,
+    readSupplementPolicy?: ReadAcpSupplementPolicy,
     readOpenCodeProjectTools?: () => readonly string[],
   ): unknown => {
     const bridge = bridgeDefinitions(
@@ -99,14 +106,14 @@ export function createDshToolBridgeKey(readAdmission?: ReadStepToolAdmission) {
       sessionId,
       schemas,
       readAdmission,
-      readNativeFileTools,
+      readSupplementPolicy,
       readOpenCodeProjectTools,
     )
     return bridge === undefined
       ? undefined
       : JSON.stringify([
           identity(bridge.agent),
-          [...bridge.routed].sort(),
+          ...(bridge.policyKey === undefined ? [] : [bridge.policyKey]),
           ...(readOpenCodeProjectTools ? [bridge.readProjectTools()] : []),
           schemaValueKey([...bridge.definitions.keys()].map((name) => bridge.visible.get(name)!)),
           ...[...bridge.definitions].map(([name, definition]) => [name, identity(definition)]),

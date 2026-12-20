@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { createSystemMessage, createUserMessage, type SystemMessage } from '@deepseek-ai/dsh-llm'
-import { hasPtcSkillDeclaration, hostSystemPrompt } from '../../../src/domain/session/host-system-prompt.ts'
+import {
+  hasPtcSkillDeclaration,
+  hostSystemPrompt,
+  shouldKeepHostSystemSection,
+} from '../../../src/domain/session/host-system-prompt.ts'
 
 function section(name: string, text: string): SystemMessage {
   return {
@@ -82,5 +86,79 @@ describe('native system prompt boundary', () => {
 
   it('does not promote user input or a later system message on an incapable route', () => {
     expect(hostSystemPrompt({ messages: [user, createSystemMessage('late')] })).toBe('')
+  })
+
+  it('prunes host system prompt sections for tools withheld by the ACP supplement whitelist', () => {
+    const messages = [
+      section('harness:identity', 'You are an AI agent powered by DeepSeek Harness.'),
+      section('tool:present', 'Use present to display artifacts.'),
+      section('tool:skill', 'Use skill to load DSH skills.'),
+      section('tool:todo_write', 'Use todo_write for task tracking.'),
+      section('tool:bash', 'Run commands with bash.'),
+      section('tool:read', 'Read files with read.'),
+      section('tool:jobs', 'Inspect background jobs.'),
+      section('tool:web_search', 'Search the web.'),
+      section('tool:web_fetch', 'Fetch URLs with web_fetch.'),
+      section('plan:policy', 'Call exit_plan_mode when ready.'),
+      section('tool:goal', 'Track goals with create_goal.'),
+      section('tool:subagent', 'Delegate via subagent.'),
+      section('tool:subagent:depth', 'Max subagent depth.'),
+      section('team:policy', 'Coordinate via team_task_create.'),
+      section('tool:schedule', 'Schedule recurring tasks.'),
+      section('tool:document', 'Use document_convert and document_render.'),
+      section('computer-use:dsh-cua', 'Operate the desktop via cua_run_code.'),
+      section('tool:worktree', 'Isolate work in git worktrees.'),
+      section('mcp:playwright', 'Playwright MCP server guidance.'),
+    ]
+
+    // Antigravity default: base tools + external MCP only (no bash, fs, web_fetch, subagent, schedule, office, cua, worktree)
+    const agyDefault = new Set(['present', 'ask_user_question', 'todo_write', 'skill', 'mcp__playwright__open'])
+    const agyPrompt = hostSystemPrompt({ messages }, { allowedTools: agyDefault })
+    expect(agyPrompt).toContain('The client for this conversation is DeepSeek Harness.')
+    expect(agyPrompt).toContain('Use present to display artifacts.')
+    expect(agyPrompt).toContain('Use skill to load DSH skills.')
+    expect(agyPrompt).toContain('Use todo_write for task tracking.')
+    expect(agyPrompt).toContain('Playwright MCP server guidance.')
+    for (const removed of [
+      'Run commands with bash.',
+      'Read files with read.',
+      'Inspect background jobs.',
+      'Search the web.',
+      'Fetch URLs with web_fetch.',
+      'Call exit_plan_mode when ready.',
+      'Track goals with create_goal.',
+      'Delegate via subagent.',
+      'Max subagent depth.',
+      'Coordinate via team_task_create.',
+      'Schedule recurring tasks.',
+      'Use document_convert and document_render.',
+      'Operate the desktop via cua_run_code.',
+      'Isolate work in git worktrees.',
+    ]) {
+      expect(agyPrompt).not.toContain(removed)
+    }
+
+    // Codex with schedule, office, CUA, and fork/worktree enabled keeps their matching sections
+    const codexRich = new Set([
+      ...agyDefault,
+      'web_fetch',
+      'schedule_create',
+      'document_convert',
+      'cua_run_code',
+      'enter_worktree',
+    ])
+    const codexPrompt = hostSystemPrompt({ messages }, { allowedTools: codexRich })
+    expect(codexPrompt).toContain('Fetch URLs with web_fetch.')
+    expect(codexPrompt).toContain('Schedule recurring tasks.')
+    expect(codexPrompt).toContain('Use document_convert and document_render.')
+    expect(codexPrompt).toContain('Operate the desktop via cua_run_code.')
+    expect(codexPrompt).toContain('Isolate work in git worktrees.')
+    expect(codexPrompt).not.toContain('Run commands with bash.')
+    expect(codexPrompt).not.toContain('Delegate via subagent.')
+
+    expect(shouldKeepHostSystemSection('tool:cordis', new Set(['cordis_inspect']))).toBe(true)
+    expect(shouldKeepHostSystemSection('tool:cordis', agyDefault)).toBe(false)
+    expect(shouldKeepHostSystemSection('tool:forge', new Set(['forge_list_prs']))).toBe(true)
+    expect(shouldKeepHostSystemSection('tool:forge', agyDefault)).toBe(false)
   })
 })

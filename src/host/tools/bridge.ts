@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-tools'
 import {
+  RUN_CODE_NAME,
   TOOL_ABORTED_BEFORE_DISPATCH,
   ToolBatchExecutionError,
   ToolRegistryUnavailableError,
@@ -16,13 +17,13 @@ import { currentTool } from './current-tool.ts'
 import { revisitForgePanel } from './forge-panel.ts'
 import { nativeToolProvider } from './native-tool-provider.ts'
 import { acpWorktreeUnsupported } from '../../contract/fork-messages.ts'
+import { dshPatchSyntaxError, hasDynamicToolHost, registersFileTool } from './native-file-routing.ts'
 import {
-  dshPatchSyntaxError,
-  hasDynamicToolHost,
-  registersFileTool,
-  type ReadNativeFileTools,
-} from './native-file-routing.ts'
-import { nativeFileToolNames } from '../../contract/delegation.ts'
+  acpSupplementPolicyKey,
+  blockedAcpSkillReason,
+  isToolAllowedByAcpSupplementPolicy,
+  type ReadAcpSupplementPolicy,
+} from './supplement-policy.ts'
 import { ToolDirectoryOwner } from './tool-directory-owner.ts'
 import type { ToolSchema } from '@deepseek-ai/dsh-llm'
 import type * as acp from '@agentclientprotocol/sdk'
@@ -386,7 +387,7 @@ export async function createDshToolBridge(
   schemas?: readonly ToolSchema[],
   readAdmission?: ReadStepToolAdmission,
   reviewIntents?: ApprovalReviewIntents,
-  readNativeFileTools?: ReadNativeFileTools,
+  readSupplementPolicy?: ReadAcpSupplementPolicy,
   readOpenCodeProjectTools?: () => readonly string[],
 ): Promise<AcpMcpLease | undefined> {
   const trace = ctx.get('acpLiveDiagnostics', false)
@@ -401,11 +402,12 @@ export async function createDshToolBridge(
     sessionId,
     schemas,
     readAdmission,
-    readNativeFileTools,
+    readSupplementPolicy,
     readOpenCodeProjectTools,
   )
   if (bridge === undefined || agents === undefined) return undefined
   const { tools, agent, teamContext, definitions, visible } = bridge
+  const isPtcRoot = definitions.size === 1 && definitions.has(RUN_CODE_NAME)
   const hasTeams = teamContext !== undefined
   const lifetime = new AbortController()
   // OpenCode grants the MCP action by name before DSH resolves the target for each call.
@@ -422,13 +424,10 @@ export async function createDshToolBridge(
     ...(projectGrants.size > 0 && {
       isProjectGrantWithdrawn: (name: string) => projectGrants.has(name) && !bridge.readProjectTools().includes(name),
     }),
-    ...(readNativeFileTools && {
-      isRoutedToAgent: (definition: ToolDefinition) => {
-        const name = nativeFileToolNames.find((candidate) => candidate === definition.name)
-        return (
-          name !== undefined && readNativeFileTools()?.includes(name) === true && bridge.readRoutes([name]).has(name)
-        )
-      },
+    ...(readSupplementPolicy && {
+      isToolAllowed: (definition: ToolDefinition) =>
+        (isPtcRoot && definition.name === RUN_CODE_NAME) ||
+        isToolAllowedByAcpSupplementPolicy(definition.name, readSupplementPolicy()),
     }),
     ...(readAdmission === undefined ? {} : { readAdmission }),
     // Cordis service lookup proxies do not establish actual owner identity.
@@ -619,11 +618,7 @@ export async function createDshToolBridge(
   const path = `/${randomBytes(32).toString('hex')}`
   // The connection owns caller identity. Keep native tool names intact so
   // upstream prompts, descriptions and plugin instructions share one contract.
-  const scopedInstructions =
-    bridgeInstructions(definitions) +
-    (bridge.routed.size === 0
-      ? ''
-      : ` For this workspace, the user selected Agent-native file operations for ${[...bridge.routed].sort().join(', ')}. Use an available native equivalent under its existing permissions. Respect explicit approval requirements and report unavailable operations.`)
+  const scopedInstructions = bridgeInstructions(definitions)
   const presented = new Map<string, string>()
   const { identityOf, definitionOf, elicitationTarget, inspectPermission } = bridgeToolIdentity(
     wireProfile,
@@ -651,9 +646,14 @@ export async function createDshToolBridge(
   const cancelWithdrawnToolCalls = (): void => {
     queueMicrotask(() => {
       if (lifetime.signal.aborted) return
+      const livePolicy = readSupplementPolicy?.()
       for (const [name, running] of callsByTool) {
         try {
-          if (tools.get(name, agent) !== undefined) continue
+          const policyAllowed =
+            livePolicy === undefined ||
+            (isPtcRoot && name === RUN_CODE_NAME) ||
+            isToolAllowedByAcpSupplementPolicy(name, livePolicy)
+          if (policyAllowed && tools.get(name, agent) !== undefined) continue
         } catch (error) {
           // Root removal retires the directory, but the Host keeps an accepted batch's root.
           if (error instanceof ToolRegistryUnavailableError) return
@@ -810,9 +810,15 @@ export async function createDshToolBridge(
           throw new Error('ACP_TEAM_PROMPT_INACTIVE')
         if (definition === undefined || !directory.isDefinitionLive(definition))
           throw new Error('ACP_TEAM_TOOL_UNAVAILABLE')
+        const args = request.params.arguments ?? {}
+        if (definition.name === 'skill' && readSupplementPolicy !== undefined) {
+          const blocked = blockedAcpSkillReason(args.name, readSupplementPolicy(), definitions)
+          if (blocked !== undefined) {
+            return { isError: true, content: [{ type: 'text' as const, text: blocked }] }
+          }
+        }
         const running = callsByTool.get(definition.name) ?? new Set()
         callsByTool.set(definition.name, running.add(cancellation))
-        const args = request.params.arguments ?? {}
         const membership = definition.name === 'send_message' ? teamContext?.membership() : undefined
         const membershipRole = membership?.role
         const membershipId = membership?.id
@@ -1333,9 +1339,8 @@ export async function createDshToolBridge(
     }),
     needsRefresh: () => {
       if (directory.needsRefresh()) return true
-      if (readNativeFileTools === undefined) return false
-      const current = bridge.readRoutes()
-      return current.size !== bridge.routed.size || [...bridge.routed].some((name) => !current.has(name))
+      if (readSupplementPolicy === undefined) return false
+      return acpSupplementPolicyKey(readSupplementPolicy()) !== bridge.policyKey
     },
     instructions: `Current DSH tools connection: MCP server ${serverName}. ${toolDiscoveryInstructions(wireProfile)} ${scopedInstructions} Keep this address and caller identity within this session.${hasTeams ? ' Agent names resolve within the caller’s subagent tree.' : ''} To yield, give a brief progress update and end your response to receive pending DSH messages.`,
     servers,
@@ -1726,7 +1731,7 @@ export async function createDshToolBridge(
         if (session === agent.session && event.type === 'workspace-root/change') refreshDirectory()
       }),
     )
-  if (readNativeFileTools !== undefined || projectGrants.size > 0)
+  if (readSupplementPolicy !== undefined || projectGrants.size > 0)
     listeners.push(ctx.on('loader/volatile-update', refreshDirectory))
   listeners.push(
     ctx.on('agent/disposed', ({ agent: disposed }) => {

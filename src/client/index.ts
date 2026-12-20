@@ -262,6 +262,7 @@ async function registerUi(ctx: ClientContext): Promise<void> {
     deleteAgent: (id) => panelController.deleteAgent(id),
     notifyOutcome: feedback.report,
     setSessionTool: (name, enabled) => panelController.setSessionTool(name, enabled),
+    setSupplement: (key, enabled) => panelController.setSupplement(key, enabled),
     setDelegationInteraction: (value) => panelController.setDelegationInteraction(value),
     setFollowParentMode: (enabled) => panelController.setFollowParentMode(enabled),
     setExpandAgentSettings: (enabled) => panelController.setExpandAgentSettings(enabled),

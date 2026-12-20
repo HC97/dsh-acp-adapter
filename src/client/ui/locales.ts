@@ -178,14 +178,34 @@ const zh = {
   delegationTeamHint:
     'ACP 成员在后台运行。只有开启 Agent Teams 后，ACP 主会话 才会随成员一起在后台运行。后台运行时，需要人工确认的操作会被拒绝并报告原因。',
   delegationFollowMode: '同一 Agent 配置的成员沿用上级明确选择的原生模式',
-  profileExecutionPreferences: '委派模式与文件工具',
+  profileExecutionPreferences: '委派模式',
   delegatedNativeMode: '委派成员的默认原生模式 ID',
   delegatedNativeModeHint: '留空使用 Agent 默认模式。填写后，成员必须在首轮前确认支持该模式。',
-  nativeFileTools: '优先用 Agent 执行的本地文件工具',
-  nativeFileWorkspaces: '启用原生文件工具的项目目录',
-  nativeFileWorkspacesHint:
-    '每行一个绝对目录。仅为已验证能直接操作该目录的本机 Agent 勾选工具。需要 DSH 文件观察或沙箱写入时仍使用 DSH。',
-  errorNativeFileWorkspace: '请输入绝对目录，每行一个。',
+  supplementsSettings: 'ACP 宿主补充能力',
+  supplementsSummaryDefault: '默认精简',
+  supplementsSummaryEnabled: '已开启 {count} 项',
+  supplementsIntro:
+    'ACP 会话优先使用外部 Agent 的原生文件、命令、搜索与子代理能力，仅通过路由级白名单按需补充 DSH 宿主能力（无需单独预设）。',
+  supplementsBaseTitle: '常驻宿主底座（始终开启）',
+  supplementsBaseDesc:
+    '向所有 ACP 会话提供 present、ask_user_question、todo_write、skill 及你在 DSH 中配置的外部 MCP 连接器工具。',
+  supplementsAutoTitle: '按后端原生缺口自动补充',
+  supplementsAutoDesc:
+    'Codex 等缺少网页正文抓取的后端自动补充 web_fetch；Antigravity 使用原生 read_url_content，默认不重复暴露。',
+  supplementsLinkedTitle: '宿主插件联动与协议门控',
+  supplementsLinkedDesc:
+    'cua_run_code 与 forge_* 跟随 DSH 插件中心开关自动放行；enter_worktree / exit_worktree 仅在后端支持 session/fork 时暴露。',
+  supplementsOptionalTitle: '可选宿主增强（默认关闭）',
+  supplementOffice: 'Office 文档处理与宿主技能',
+  supplementOfficeHint:
+    '向 ACP 会话暴露 document_convert、document_recalculate、document_render、load_workspace_dependencies 以及 office 技能。',
+  supplementAgyReadImageFallback: 'Antigravity Office 视觉渲染看图回退（read_image）',
+  supplementAgyReadImageFallbackHint:
+    '仅在启用 Office 增强且使用 Antigravity 后端时生效，允许通过 DSH read_image 读取渲染后的页面图像。',
+  supplementSchedule: '持久化定时唤醒任务',
+  supplementScheduleHint: '向 ACP 会话暴露 schedule_create、schedule_list、schedule_view、schedule_edit 定时调度工具。',
+  supplementCordisInspect: 'DSH 宿主运行时自省',
+  supplementCordisInspectHint: '向 ACP 会话暴露 cordis_inspect，用于排查当前 DSH 宿主插件与服务状态。',
   openCodeProjectPermissions: 'OpenCode 项目工具授权',
   openCodeProjectPermissionsHint:
     '每行填写一个项目绝对路径和一个 DSH 工具原名，例如 todo_write。插件会检查本机 OpenCode 的权限行为。通过后才在 Build 模式应用这些授权，无法验证时沿用原生权限。OpenCode 已有规则优先，DSH 仍会检查每次调用。',
@@ -200,7 +220,6 @@ const zh = {
   errorOpenCodeProjectLauncher: '项目工具授权需要直接运行 opencode acp。请恢复启动命令或移除这些授权。',
   sessionTools: '会话工具',
   createAgentSessionTool: '允许模型新建 Agent 会话',
-  handoffHistoryTool: '允许交接后的 Agent 查阅原对话',
   expandAgentSettings: '在输入框旁展开常用 Agent 设置',
   aiApprovalHelp:
     '这里仅审批 ACP 请求，与 DSH 自动授权审查相互独立。所选模型会收到脱敏后的任务和操作，审批仅限本次。每次审查可能消耗模型额度。若 OpenCode 的每个 Ask 都需要人工答复，请关闭 AI 审批。',
@@ -1004,15 +1023,35 @@ const en: Record<AcpLocaleKey, string> = {
   delegationTeamHint:
     'ACP members run in the background. ACP leads join them only when Agent Teams is on. Background runs decline steps that need human input and report the reason.',
   delegationFollowMode: 'Use the parent’s explicitly selected native mode for members on the same Agent profile',
-  profileExecutionPreferences: 'Delegated mode and file tools',
+  profileExecutionPreferences: 'Delegated mode',
   delegatedNativeMode: 'Default native mode ID for delegated members',
   delegatedNativeModeHint:
     'Leave blank for the Agent default. Members must confirm a configured mode before their first prompt.',
-  nativeFileTools: 'File tools to run through the local Agent',
-  nativeFileWorkspaces: 'Project directories for native file tools',
-  nativeFileWorkspacesHint:
-    'Enter one absolute directory per line. Select tools you have verified on this local Agent. DSH retains operations that require file observation or sandboxed writes.',
-  errorNativeFileWorkspace: 'Enter one absolute directory per line.',
+  supplementsSettings: 'ACP host supplements',
+  supplementsSummaryDefault: 'Minimal default',
+  supplementsSummaryEnabled: '{count} enabled',
+  supplementsIntro:
+    'ACP sessions prioritize each Agent’s native file, shell, search, and subagent tools, supplementing only whitelisted DSH host capabilities per route without a separate preset.',
+  supplementsBaseTitle: 'Always-on host base',
+  supplementsBaseDesc:
+    'Always exposes present, ask_user_question, todo_write, skill, and external MCP connector tools configured in DSH.',
+  supplementsAutoTitle: 'Automatic backend-gap supplements',
+  supplementsAutoDesc:
+    'Automatically exposes web_fetch for backends without native page fetching (such as Codex); Antigravity uses native read_url_content.',
+  supplementsLinkedTitle: 'Host plugin linkage & capability gates',
+  supplementsLinkedDesc:
+    'cua_run_code and forge_* follow DSH plugin switches automatically; enter_worktree / exit_worktree are exposed only when the backend advertises session/fork.',
+  supplementsOptionalTitle: 'Optional host enhancements (off by default)',
+  supplementOffice: 'Office document processing & host skill',
+  supplementOfficeHint:
+    'Exposes document_convert, document_recalculate, document_render, load_workspace_dependencies, and the office skill to ACP sessions.',
+  supplementAgyReadImageFallback: 'Antigravity Office visual inspection fallback (read_image)',
+  supplementAgyReadImageFallbackHint:
+    'Applies only to Antigravity when Office supplements are enabled, exposing DSH read_image to inspect rendered pages.',
+  supplementSchedule: 'Persistent scheduled wakeups',
+  supplementScheduleHint: 'Exposes schedule_create, schedule_list, schedule_view, and schedule_edit to ACP sessions.',
+  supplementCordisInspect: 'DSH host runtime inspection',
+  supplementCordisInspectHint: 'Exposes cordis_inspect to inspect DSH host plugins and service state.',
   openCodeProjectPermissions: 'OpenCode project tool permissions',
   openCodeProjectPermissionsHint:
     'Enter an absolute project path and a DSH tool name such as todo_write for each rule. The adapter checks how local OpenCode handles permissions. Build mode uses these rules only if the check passes. Otherwise, OpenCode keeps its native permissions. Existing OpenCode rules take precedence, and DSH checks each call.',
@@ -1028,7 +1067,6 @@ const en: Record<AcpLocaleKey, string> = {
     'Project tool permissions require a direct opencode acp launch. Restore the command or remove these permissions.',
   sessionTools: 'Session tools',
   createAgentSessionTool: 'Allow models to start Agent chats',
-  handoffHistoryTool: 'Allow handoff recipients to read the original chat',
   expandAgentSettings: 'Expand common Agent settings beside the message box',
   aiApprovalHelp:
     'This applies to ACP requests independently of DSH Auto Review. The model receives the redacted task and action for a one-time decision. Each review may consume model quota. Keep AI approval off if every OpenCode Ask requires a human response.',

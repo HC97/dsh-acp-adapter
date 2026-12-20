@@ -168,6 +168,13 @@ import type {
 import type { AcpSessionForkReason, AcpTerminalAuditData } from '../../domain/policy/events.ts'
 import { hostSystemPrompt } from '../../domain/session/host-system-prompt.ts'
 import { AcpPromptContentError, prepareAcpPrompt, skillRouteForTools } from '../../domain/session/prompt-content.ts'
+import {
+  hasNativeAgentsSkills,
+  hasNativeWorkspaceInstructions,
+  isNativeAgentsSkillEntry,
+  resolveAcpSupplementTools,
+  type AcpSupplementPolicyState,
+} from '../tools/supplement-policy.ts'
 import { generatedContextBlock, type AcpPromptProjection } from '../../runtime/text-block-boundary.ts'
 import { createAcpFileSystemHandlers } from '../../runtime/client-capabilities/filesystem.ts'
 import { createAcpTerminalHandlers } from '../../runtime/client-capabilities/terminal.ts'
@@ -420,12 +427,17 @@ export class AcpProfileAdapter extends LlmAdapter {
       wireProfile?: string,
       schemas?: readonly ToolSchema[],
     ) => Promise<import('../../runtime/session/mcp-lease.ts').AcpMcpLease | undefined>,
-    private readonly mcpKey?: (sessionId: string, schemas?: readonly ToolSchema[]) => unknown,
+    private readonly mcpKey?: (
+      sessionId: string,
+      schemas?: readonly ToolSchema[],
+      capabilities?: acp.AgentCapabilities,
+    ) => unknown,
     private readonly controlsChanged?: (sessionId: string) => void,
     private readonly hostRoot?: Context,
     continuity?: AcpHostContinuity,
     private readonly namedSteps?: NamedModelSteps,
     private readonly reviewIntents?: ApprovalReviewIntents,
+    private readonly readSupplementPolicy?: (capabilities?: acp.AgentCapabilities) => AcpSupplementPolicyState,
   ) {
     super()
     this.ledger = new DispatchLedger(ledgerStore)
@@ -447,7 +459,10 @@ export class AcpProfileAdapter extends LlmAdapter {
           lifetime.signal,
         ).finally(lifetime.dispose)
       },
-      mcpKey,
+      mcpKey:
+        mcpKey === undefined
+          ? undefined
+          : (id, schemas) => mcpKey(id, schemas, this.runtimeForSession(id)?.agentCapabilities),
       log,
       execute: (options, generation, handoff, offset, confirmedSwitch) =>
         this.executionStream(options, generation, handoff, offset, confirmedSwitch),
@@ -1975,7 +1990,19 @@ export class AcpProfileAdapter extends LlmAdapter {
           persistedRecovery = await durableSidecar.readRecoveryState(sessionKey as never)
           forceBlank = persistedRecovery?.lastUserAction === 'rebind-blank'
           const modelContextSnapshots = session?.currentModelContextSnapshots?.()
-          promptSystem = hostSystemPrompt(options)
+          const promptSignalForPrep = options.signal ?? new AbortController().signal
+          const promptFilters = await self.prepareHostPromptFilters(
+            sessionKey,
+            profile,
+            options.tools,
+            runtime.agentCapabilities,
+            runtimeCwd,
+            promptSignalForPrep,
+          )
+          promptSystem = hostSystemPrompt(
+            options,
+            promptFilters.allowedTools === undefined ? undefined : { allowedTools: promptFilters.allowedTools },
+          )
           const previous =
             runtime.acpSessionId === undefined || self.runtimeBindings.get(runtime)?.historyContinuationSource
               ? await durableSidecar.readLatestBinding(sessionKey as never)
@@ -2009,14 +2036,16 @@ export class AcpProfileAdapter extends LlmAdapter {
           const promptOptions = {
             ...(deliveredSystem === promptSystem ? {} : { system: promptSystem }),
             ...(modelContextSnapshots === undefined ? {} : { modelContextSnapshots }),
-            ...(forceBlank || preparingHistory || undeliveredStart
+            ...(promptFilters.omitAgentInstructions ? { omitAgentInstructions: true } : {}),
+            ...(promptFilters.excludedSkills === undefined ? {} : { excludedSkills: promptFilters.excludedSkills }),
+            ...(!promptFilters.omitAgentInstructions && (forceBlank || preparingHistory || undeliveredStart)
               ? { reboundAgentInstructions: options.messages }
               : {}),
             ...(undeliveredStart ? { undeliveredHistory: options.messages } : {}),
-            skillRoute: skillRouteForTools(options.tools),
+            skillRoute: skillRouteForTools(promptFilters.effectiveTools),
             imageEnabled: runtime.agentCapabilities?.promptCapabilities?.image === true,
             ...(self.attachments === undefined ? {} : { attachments: self.attachments }),
-            signal: options.signal ?? new AbortController().signal,
+            signal: promptSignalForPrep,
           }
           validatedPrompt = await prepareAcpPrompt(messages, promptOptions)
         } catch (error: unknown) {
@@ -3196,11 +3225,24 @@ export class AcpProfileAdapter extends LlmAdapter {
             if (nextProof?.turn !== admissionProof?.turn) return false
             steeringReferences = admitAcpInput(self.hostRoot, sessionKey, nextMessages)
             const modelContextSnapshots = session?.currentModelContextSnapshots?.()
-            nextSystem = hostSystemPrompt(nextOptions)
+            const nextFilters = await self.prepareHostPromptFilters(
+              sessionKey,
+              profile,
+              nextOptions.tools,
+              runtime.agentCapabilities,
+              runtimeCwd,
+              promptSignal,
+            )
+            nextSystem = hostSystemPrompt(
+              nextOptions,
+              nextFilters.allowedTools === undefined ? undefined : { allowedTools: nextFilters.allowedTools },
+            )
             nextPrompt = await prepareAcpPrompt(nextMessages, {
               ...(promptSystem === nextSystem ? {} : { system: nextSystem }),
               ...(modelContextSnapshots === undefined ? {} : { modelContextSnapshots }),
-              skillRoute: skillRouteForTools(nextOptions.tools),
+              ...(nextFilters.omitAgentInstructions ? { omitAgentInstructions: true } : {}),
+              ...(nextFilters.excludedSkills === undefined ? {} : { excludedSkills: nextFilters.excludedSkills }),
+              skillRoute: skillRouteForTools(nextFilters.effectiveTools),
               imageEnabled: runtime.agentCapabilities?.promptCapabilities?.image === true,
               ...(self.attachments === undefined ? {} : { attachments: self.attachments }),
               signal: promptSignal,
@@ -5136,7 +5178,10 @@ export class AcpProfileAdapter extends LlmAdapter {
       ...sessionCompatibilityOptions(runtime, profile),
       ...(this.mcpKey === undefined
         ? {}
-        : { mcpKey: () => this.mcpKey!(sessionId, this.admittedToolSchemas.get(sessionId)) }),
+        : {
+            mcpKey: (capabilities?: acp.AgentCapabilities) =>
+              this.mcpKey!(sessionId, this.admittedToolSchemas.get(sessionId), capabilities),
+          }),
       ...(this.createMcpLease === undefined
         ? {}
         : {
@@ -5228,6 +5273,69 @@ export class AcpProfileAdapter extends LlmAdapter {
         sidecar: this.sidecar,
         log: this.log,
       }),
+    }
+  }
+
+  private async prepareHostPromptFilters(
+    sessionId: string,
+    profile: AcpStubAgentConfig,
+    tools: readonly ToolSchema[] | undefined,
+    capabilities: acp.AgentCapabilities | undefined,
+    cwd: string | undefined,
+    signal: AbortSignal,
+  ): Promise<{
+    readonly allowedTools?: ReadonlySet<string>
+    readonly effectiveTools: readonly ToolSchema[] | undefined
+    readonly omitAgentInstructions: boolean
+    readonly excludedSkills?: ReadonlySet<string>
+  }> {
+    const policy = this.readSupplementPolicy?.(capabilities)
+    const allowedTools =
+      policy !== undefined && tools !== undefined
+        ? resolveAcpSupplementTools(
+            tools.map((tool) => tool.name),
+            policy,
+          )
+        : undefined
+    const effectiveTools =
+      allowedTools !== undefined && tools !== undefined ? tools.filter((tool) => allowedTools.has(tool.name)) : tools
+    const omitAgentInstructions = hasNativeWorkspaceInstructions(this.profileId, profile)
+    const excluded = new Set<string>()
+    if (policy !== undefined) {
+      if (!policy.supplements.office) excluded.add('office')
+      if (allowedTools !== undefined && !allowedTools.has('cua_run_code')) excluded.add('computer-use')
+    }
+    if (hasNativeAgentsSkills(this.profileId, profile) && this.hostRoot !== undefined) {
+      const skillsService = this.hostRoot.get('skills', false) as
+        | {
+            list?: (options: {
+              readonly cwd?: string
+              readonly scope?: unknown
+              readonly signal?: AbortSignal
+            }) => Promise<readonly { readonly name: string; readonly source?: string; readonly path?: string }[]>
+          }
+        | undefined
+      const agent = this.hostRoot.get('agents', false)?.get(sessionId as never)
+      if (typeof skillsService?.list === 'function') {
+        try {
+          const summaries = await skillsService.list({
+            ...(cwd ? { cwd } : {}),
+            ...(agent ? { scope: agent } : {}),
+            signal,
+          })
+          for (const summary of summaries) {
+            if (isNativeAgentsSkillEntry(summary)) excluded.add(summary.name)
+          }
+        } catch {
+          // Best-effort deduplication of native .agents/skills entries; never block the turn.
+        }
+      }
+    }
+    return {
+      ...(allowedTools === undefined ? {} : { allowedTools }),
+      effectiveTools,
+      omitAgentInstructions,
+      ...(excluded.size > 0 ? { excludedSkills: excluded } : {}),
     }
   }
 }

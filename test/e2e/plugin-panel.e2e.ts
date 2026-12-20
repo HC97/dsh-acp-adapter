@@ -341,15 +341,11 @@ it('hosts ACP configuration on the native bundle detail page', async () => {
     await page.screenshot({ path: join(evidence, 'edit.png'), fullPage: true, animations: 'disabled' })
     await detail.getByText(en.profileExecutionPreferences, { exact: true }).click()
     await detail.getByLabel(en.delegatedNativeMode, { exact: true }).fill('plan')
-    await detail.getByLabel('read', { exact: true }).check()
-    await detail.getByLabel(en.nativeFileWorkspaces, { exact: true }).fill(host.workspaceCwd)
     await panel.getByRole('button', { name: 'Save', exact: true }).click()
     await expect.poll(readAdapterSettings).toMatchObject({
       agents: {
         devin: {
           delegatedMode: 'plan',
-          nativeFileTools: ['read'],
-          nativeFileWorkspaces: [host.workspaceCwd],
         },
       },
     })
@@ -362,7 +358,6 @@ it('hosts ACP configuration on the native bundle detail page', async () => {
     await manageAgent(panel, 'Edit')
     await detail.getByText(en.profileExecutionPreferences, { exact: true }).click()
     expect(await detail.getByLabel(en.delegatedNativeMode, { exact: true }).inputValue()).toBe('plan')
-    expect(await detail.getByLabel('read', { exact: true }).isChecked()).toBe(true)
     await panel.getByRole('button', { name: 'Cancel', exact: true }).click()
     await card.waitFor()
 

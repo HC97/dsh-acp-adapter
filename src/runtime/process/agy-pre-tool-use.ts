@@ -25,9 +25,12 @@ export async function prepareAgyPreToolUseLaunch(options: {
   argv: readonly string[]
   env: Record<string, string>
   cwd: string
+  /** Set false to skip binary verification/hashing when no external pre-tool policy is active. */
+  enabled?: boolean
   resolveExecutable: (command: string, env: Record<string, string>) => Promise<string>
   onPreToolUse: (input: AgyPreToolUseInput, signal: AbortSignal) => Promise<AgyPreToolUseReply>
 }): Promise<AgyHookLaunch | undefined> {
+  if (options.enabled === false) return undefined
   const { argv, env, cwd } = options
   const command = argv[0]
   if (!command || !isAgyPreToolUseCandidate(argv)) return undefined

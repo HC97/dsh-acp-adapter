@@ -1,5 +1,4 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
-import { nativeFileToolNames } from '../../contract/delegation.ts'
 import type { ReactNode } from 'react'
 import type { OpenCodeProjectTool } from '../../contract/opencode-project-tools.ts'
 import { Button, Input, IconChevronDownOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives/client'
@@ -65,7 +64,6 @@ export function AgentForm(props: {
       setInvalidSubmissions((count) => count + 1)
       if (validation.id !== undefined || validation.command !== undefined) setAdvancedOpen(true)
       if (validation.env !== undefined) setOptionsOpen(true)
-      if (validation.nativeFileWorkspaces && executionPreferences.current) executionPreferences.current.open = true
       if (validation.openCodeProjectTools && projectPermissions.current) projectPermissions.current.open = true
       return
     }
@@ -244,39 +242,6 @@ export function AgentForm(props: {
           value: draft.delegatedMode ?? '',
           disabled,
           onChange: (value) => edit({ delegatedMode: value }),
-        }),
-        h(
-          'fieldset',
-          { className: css.field, disabled },
-          h('legend', { className: css.fieldLabel }, t('nativeFileTools')),
-          ...nativeFileToolNames.map((name) =>
-            h(
-              'label',
-              { key: name },
-              h('input', {
-                type: 'checkbox',
-                checked: draft.nativeFileTools?.includes(name) === true,
-                onChange: (e: { target: { checked: boolean } }) =>
-                  edit({
-                    nativeFileTools: nativeFileToolNames.filter((tool) =>
-                      tool === name ? e.target.checked : draft.nativeFileTools?.includes(tool),
-                    ),
-                  }),
-              }),
-              name,
-            ),
-          ),
-        ),
-        textField({
-          t,
-          id: `dsh-acp-${scope}-native-file-workspaces`,
-          label: t('nativeFileWorkspaces'),
-          hint: t('nativeFileWorkspacesHint'),
-          value: draft.nativeFileWorkspacesText ?? '',
-          error: validation.nativeFileWorkspaces,
-          disabled,
-          multiline: true,
-          onChange: (value) => edit({ nativeFileWorkspacesText: value }),
         }),
       ),
     ),

@@ -85,6 +85,28 @@ describe('official agy PreToolUse bridge', () => {
     expect(ordinary.spawnPlan?.argv).toEqual(['agy', 'acp'])
     expect(ordinary.spawnPlan?.env).not.toHaveProperty(HOOK_KEY_ENV)
     expect(ordinary.spawnPlan?.env).not.toHaveProperty(HOOK_SOCKET_ENV)
+
+    const skippedResolve = vi.fn(async () => process.execPath)
+    await expect(
+      prepareAgyPreToolUseLaunch({
+        argv: ['agy', 'acp'],
+        cwd: process.cwd(),
+        env: {},
+        enabled: false,
+        resolveExecutable: skippedResolve,
+        onPreToolUse: vi.fn(),
+      }),
+    ).resolves.toBeUndefined()
+    expect(skippedResolve).not.toHaveBeenCalled()
+
+    const disabledHook = await prepareAgentLaunch('antigravity', config, {
+      cwd: process.cwd(),
+      enabled: false,
+      resolveExecutable: skippedResolve,
+      onPreToolUse: vi.fn(),
+    })
+    expect(disabledHook.spawnPlan?.argv).toEqual(['agy', 'acp'])
+    expect(skippedResolve).not.toHaveBeenCalled()
   })
 
   it.skipIf(process.platform === 'win32')(

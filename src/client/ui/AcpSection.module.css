@@ -64,6 +64,40 @@
   font: var(--dsw-font-xs-13);
   overflow-wrap: anywhere;
 }
+.supplementsOverview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1);
+}
+.supplementsOverviewRow {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.supplementsOverviewLabel {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--dsw-alias-label-primary);
+}
+.supplementItem {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.supplementNested {
+  padding-inline-start: 16px;
+  border-inline-start: 2px solid var(--dsw-alias-border-l2);
+}
+.supplementDisabled {
+  opacity: 0.6;
+}
 .reviewModelValue {
   display: inline-flex;
   align-items: center;

@@ -70,7 +70,7 @@ export class AcpHandoffs extends Service {
     ctx: Context,
     private readonly store: Pick<AcpSidecar, 'readHandoff' | 'writeHandoff'>,
     private readonly profileIdentity: (provider: string) => string | null,
-    private readonly historyEnabled: () => boolean = () => true,
+    private readonly historyEnabled: () => boolean = () => false,
   ) {
     super(ctx, 'acpHandoffs')
     // A picker in another window can change the route after the user clicks Send.

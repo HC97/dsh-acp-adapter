@@ -1,8 +1,12 @@
 /** Live ACP routes derived from native volatile plugin configuration. */
 /// <reference types="node" />
 
+import type * as acp from '@agentclientprotocol/sdk'
 import { ACP_SUPPORT_EXPORT_ROW_LIMIT } from '../../contract/diagnostics.ts'
-import { localProfileFileTools, openCodeProjectToolSelection } from './local-profile-file-tools.ts'
+import { resolveAcpSupplements } from '../../contract/supplements.ts'
+import { openCodeProjectToolSelection } from './local-profile-file-tools.ts'
+import { supportsFork } from '../../protocol/v1/connection.ts'
+import type { AcpSupplementPolicyState } from '../tools/supplement-policy.ts'
 import { installCreateAgentSession } from '../tools/create-agent-session.ts'
 import { currentHostVersionMismatch } from './host-version.ts'
 import { hostLocale } from './host-locale.ts'
@@ -19,7 +23,12 @@ import { ensureHostContinuity } from './host-continuity.ts'
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import type { AdapterRegistrationHandle } from '@deepseek-ai/dsh-llm'
 import type { AcpProbeOptions } from '../../protocol/v1/types.ts'
-import { acpAgentIdFromRoute, acpRouteId, retiredAgentReason } from '../../domain/session/agent-config.ts'
+import {
+  acpAgentIdFromRoute,
+  acpRouteId,
+  effectiveRuntimeOf,
+  retiredAgentReason,
+} from '../../domain/session/agent-config.ts'
 import type { AcpAgentConfig, AcpResolvedAgent } from '../../domain/session/agent-config.ts'
 import { createTeamManagement } from '../teams/management.ts'
 import { ApprovalReviewIntents } from '../subagent/approval-intent.ts'
@@ -316,7 +325,7 @@ export async function installInstalledProfileRegistry(
       sidecar.independentSessions,
       () => [...registrations.keys()],
       currentProfileIdentity,
-      () => config.createAgentSessionTool?.get() !== false,
+      () => config.createAgentSessionTool?.get() === true,
     )
   const profileAdapters = new Map<string, AcpProfileAdapter>()
   const namedSteps = new NamedModelSteps()
@@ -579,7 +588,7 @@ export async function installInstalledProfileRegistry(
       ctx,
       sidecar,
       (provider) => routeGenerations.get(provider)?.identity ?? null,
-      () => config.handoffHistoryTool?.get() !== false,
+      () => false,
     ))
     const pickerDefault = new HandoffPickerDefault(ctx, ownsProvider)
     const registrar = (nativeForkRegistrar = createNativeForkRegistrar(
@@ -870,8 +879,8 @@ export async function installInstalledProfileRegistry(
     activeAgents = { ...availableAgents }
     try {
       for (const id of Object.keys(availableAgents)) {
-        const config = availableAgents[id]
-        if (config === undefined) continue
+        const agentConfig = availableAgents[id]
+        if (agentConfig === undefined) continue
         let routeAdapter = profileAdapters.get(id)
         if (routeAdapter === undefined) {
           const sessionCwd = (sessionId: string) => {
@@ -880,10 +889,22 @@ export async function installInstalledProfileRegistry(
           }
           const projectTools = (sessionId: string) =>
             openCodeProjectToolSelection(id, activeAgents[id], subprocess, sessionCwd(sessionId))
-          const nativeFiles = (sessionId: string) => {
+          const readSupplementPolicy = (capabilities?: acp.AgentCapabilities): AcpSupplementPolicyState => {
             const profile = activeAgents[id]
-            if (!profile?.nativeFileTools?.length || !profile.nativeFileWorkspaces?.length) return undefined
-            return localProfileFileTools(id, profile, subprocess, sessionCwd(sessionId))
+            const runtime = effectiveRuntimeOf(id, profile)
+            const effectiveCapabilities =
+              capabilities ??
+              (() => {
+                const probe = profileAdapters.get(id)?.probeSnapshot(acpRouteId(id))?.result
+                return probe?.kind === 'ok' ? probe.agentCapabilities : undefined
+              })()
+            const supportsSessionFork = runtime === 'antigravity' ? false : supportsFork(effectiveCapabilities)
+            return {
+              runtime,
+              supportsSessionFork,
+              supplements: resolveAcpSupplements(config.acpSupplements?.get()),
+              createAgentSessionEnabled: config.createAgentSessionTool?.get() === true,
+            }
           }
           routeAdapter = new AcpProfileAdapter(
             id,
@@ -932,15 +953,15 @@ export async function installInstalledProfileRegistry(
                 schemas,
                 readToolAdmission,
                 reviewIntents,
-                () => nativeFiles(sessionId),
+                () => readSupplementPolicy(capabilities),
                 () => projectTools(sessionId),
               ),
-            (sessionId, schemas) =>
+            (sessionId, schemas, capabilities) =>
               toolBridgeKey(
                 ctx,
                 sessionId,
                 schemas,
-                () => nativeFiles(sessionId),
+                () => readSupplementPolicy(capabilities),
                 () => projectTools(sessionId),
               ),
             controlsChanged,
@@ -948,6 +969,7 @@ export async function installInstalledProfileRegistry(
             continuity,
             namedSteps,
             reviewIntents,
+            readSupplementPolicy,
           )
           profileAdapters.set(id, routeAdapter)
           created.push(id)

@@ -1,5 +1,4 @@
 /** Browser-safe profile contract and identity rules. */
-import type { NativeFileToolName } from './delegation.ts'
 import type { OpenCodeProjectTool } from './opencode-project-tools.ts'
 /**
  * Settings namespace storing the ACP agent list.
@@ -66,9 +65,6 @@ export interface AcpStubAgentConfig {
   openCodeProjectTools?: readonly OpenCodeProjectTool[]
   /** Exact native mode ID requested for fresh delegated sessions of this profile. */
   delegatedMode?: string
-  nativeFileTools?: readonly NativeFileToolName[]
-  /** Exact local workspace directories whose native file operations the user enabled. */
-  nativeFileWorkspaces?: readonly string[]
 }
 
 /** One ACP agent's stored configuration (the `dsh-acp-adapter` settings per-id value). */

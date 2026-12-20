@@ -25,12 +25,8 @@ import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { afterEach, expect, it } from 'vitest'
-import type { NativeFileToolName } from '../../../src/contract/delegation.ts'
-import { nativeFileToolNames } from '../../../src/contract/delegation.ts'
 import { createDshToolBridge, createDshToolBridgeKey } from '../../../src/host/tools/bridge.ts'
 import { AcpSessionFacts } from '../../../src/host/composition/session-facts.ts'
-import { installSessionQueryGuard } from '../../../src/host/tools/session-query-guard.ts'
-import { registerNonFileGuard } from '../../../src/host/tools/native-file-routing.ts'
 
 const cleanup: Array<() => Promise<unknown>> = []
 afterEach(async () => {
@@ -82,24 +78,19 @@ async function localHost(Filesystem = OfficialLocalFileSystem, Subprocess = Loca
   })
   let step = capture()
   const readStep = () => step
-  let selected: readonly NativeFileToolName[] = []
-  const readSelected = () => selected
   let projectTools: string[] = []
   const readProjectTools = () => projectTools
   const key = createDshToolBridgeKey(readStep)
   return {
     ctx,
     agent,
-    set: (names: readonly NativeFileToolName[]) => {
-      selected = names
-    },
     setProjectTools: (names: string[]) => {
       projectTools = names
     },
     refresh: () => {
       step = capture()
     },
-    key: () => key(ctx, agent.id, step.toolStep.declarations, readSelected, readProjectTools),
+    key: () => key(ctx, agent.id, step.toolStep.declarations, undefined, readProjectTools),
     async open(wireProfile?: string) {
       const lease = (await createDshToolBridge(
         ctx,
@@ -109,7 +100,7 @@ async function localHost(Filesystem = OfficialLocalFileSystem, Subprocess = Loca
         step.toolStep.declarations,
         readStep,
         undefined,
-        readSelected,
+        undefined,
         readProjectTools,
       ))!
       cleanup.push(() => lease.close())
@@ -249,7 +240,6 @@ it('checks patch syntax through the official switch view without making host too
   const wrapped = f.ctx.tools.get('apply_patch', f.agent)!
   expect(wrapped.origin?.name).toBe('apply_patch')
   expect(wrapped.resolveHost).toBeTypeOf('function')
-  f.set(['apply_patch'])
   f.setProjectTools(['apply_patch'])
   const current = await f.open()
   expect(await current.list()).toContain('apply_patch')
@@ -445,113 +435,3 @@ it.each(['host', 'environment'])(
     expect((await f.open()).lease.openCodeProjectToolNames?.()).toEqual(['todo_write'])
   },
 )
-
-it('routes selected official local tools in both MCP list and call while preserving the native Host root', async () => {
-  const f = await localHost()
-  const first = await f.open()
-  expect(await first.list()).toEqual([...nativeFileToolNames].sort())
-  const originalKey = f.key()
-  f.set(['read', 'grep', 'write'])
-  expect(f.key()).not.toEqual(originalKey)
-  expect(first.lease.needsRefresh?.()).toBe(true)
-  expect(await first.list()).toEqual(['apply_patch', 'edit', 'glob'])
-  const current = await f.open()
-  expect(current.lease.instructions).toContain('grep, read, write')
-  expect(await current.list()).toEqual(['apply_patch', 'edit', 'glob'])
-  expect(await current.client.callTool({ name: 'read', arguments: { path: 'package.json' } })).toMatchObject({
-    isError: true,
-  })
-  expect(f.ctx.tools.get('read', f.agent)).toBeDefined()
-  f.set([])
-  expect(current.lease.needsRefresh?.()).toBe(true)
-  expect(await (await f.open()).list()).toEqual([...nativeFileToolNames].sort())
-})
-
-it('keeps host-selected DSH reads on MCP when a profile delegates local reads', async () => {
-  const f = await localHost()
-  await f.ctx.plugin(TodoTool, { allowParallelInProgress: false })
-  f.refresh()
-  f.setProjectTools(['read', 'todo_write', 'change_host'])
-  expect((await f.open()).lease.openCodeProjectToolNames?.()).toEqual(['read', 'todo_write'])
-  f.set(['read'])
-  expect(await (await f.open()).list()).not.toContain('read')
-
-  const routing = await mountExecHost(f, { allowHostSwitch: true })
-
-  const current = await f.open()
-  expect(await current.list()).toEqual(expect.arrayContaining(['read', 'change_host', 'todo_write']))
-  expect(current.lease.openCodeProjectToolNames?.()).toEqual(['todo_write'])
-  f.agent.session.append('workspace-root/change', {
-    cwd: process.cwd(),
-    host: { id: 'offline-build', cwd: '/build' },
-  })
-  // This file exists locally. A remote selection with an offline host must fail at the selected host.
-  const result = await current.client.callTool({ name: 'read', arguments: { file_path: 'package.json' } })
-  expect(result.isError).toBe(true)
-  expect(JSON.stringify(result.content)).toContain('offline-build')
-
-  f.ctx.loader.remove(routing)
-  await f.ctx.loader.await()
-  f.refresh()
-  expect(await (await f.open()).list()).not.toContain('read')
-})
-
-it('preserves a scoped replacement and filesystem observation even when every operation is selected', async () => {
-  const f = await localHost()
-  const original = f.ctx.tools.get('grep', f.agent)!
-  f.agent.ctx.tools.register({ ...original })
-  f.ctx.on('fs/observed', () => {})
-  f.refresh()
-  f.set(nativeFileToolNames)
-  const current = await f.open()
-  expect(await current.list()).toEqual(['apply_patch', 'edit', 'grep', 'read', 'write'])
-  expect(current.lease.instructions).toContain('for glob.')
-})
-
-it('keeps the Host directory for a custom filesystem with the same class name', async () => {
-  class LocalFileSystem extends OfficialLocalFileSystem {}
-  const f = await localHost(LocalFileSystem)
-  const baseline = f.key()
-  f.set(nativeFileToolNames)
-  expect(f.key()).toBe(baseline)
-})
-
-it('keeps Host search when a different subprocess provider presents the local class name', async () => {
-  class LocalSubprocessRuntime extends LocalSubprocess {}
-  const f = await localHost(OfficialLocalFileSystem, LocalSubprocessRuntime)
-  const baseline = f.key()
-  f.set(['glob', 'grep'])
-  expect(f.key()).toBe(baseline)
-})
-
-it('routes only read and search with the stock Loader filesystem, sandbox policy and timeout middleware', async () => {
-  const f = await localHost(OfficialLocalFileSystem, LocalSubprocess, true)
-  expect(f.ctx.fs.sandboxMode).toBe('workspace-write')
-  expect(Array.from(f.ctx.loader.entries()).map((entry) => entry.fiber?.runtime?.name)).toContain('timeout-policy')
-  f.set(nativeFileToolNames)
-  const connection = await f.open()
-  expect(await connection.list()).toEqual(['apply_patch', 'edit', 'write'])
-  expect(connection.lease.instructions).toContain('for glob, grep, read.')
-})
-
-it('retains Host tools for a current scoped guard or pre-execute policy until the registration ends', async () => {
-  const f = await localHost()
-  const baseline = f.key()
-  installSessionQueryGuard(f.ctx, () => true)
-  registerNonFileGuard(f.agent.ctx, (exec) => (exec.name === 'subagent_fork' ? 'blocked' : undefined))
-  f.set(['read'])
-  const routed = f.key()
-  expect(routed).not.toBe(baseline)
-  const remove = f.agent.ctx.tools.guard((exec) => (exec.name === 'read' ? 'manual only' : undefined))
-  expect(f.key()).toBe(baseline)
-  remove()
-  expect(f.key()).toBe(routed)
-  const removePolicy = f.ctx.on('tools/pre-execute', (_exec, next) => next())
-  expect(f.key()).toBe(baseline)
-  removePolicy()
-  expect(f.key()).toBe(routed)
-  const removePost = f.ctx.on('tools/post-execute', (_exec, _result, next) => next())
-  expect(f.key()).toBe(baseline)
-  removePost()
-  expect(f.key()).toBe(routed)
-})

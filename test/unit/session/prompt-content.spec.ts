@@ -3,6 +3,8 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { UserMessage } from '@deepseek-ai/dsh-session'
 import {
   AcpPromptContentError,
+  filterSkillCatalogText,
+  prepareAcpPrompt,
   reboundAgentInstructions,
   skillRouteForTools,
   toAcpPrompt,
@@ -556,5 +558,78 @@ describe('undelivered conversation for a first Agent session', () => {
     expect(text).toContain('11:')
     expect(text).not.toContain('\n0:')
     expect(text.length).toBeLessThan(70_000)
+  })
+})
+
+describe('ACP skill catalog masking and workspace instruction deduplication', () => {
+  const catalogBody = [
+    '<system-reminder>',
+    'A skill is a reusable set of task-specific instructions. The following skills are available in this session:',
+    '',
+    '<available_skills>',
+    '- `office`: Word, PowerPoint, and Excel authoring guidance.',
+    '- `computer-use`: Desktop automation instructions.',
+    '- `workspace-lint`: Local project lint workflow.',
+    '- `dsh-host-only`: Host-only DSH helper.',
+    '</available_skills>',
+    '',
+    'Call the `skill` tool with the exact skill name.',
+    '</system-reminder>',
+  ].join('\n')
+
+  it('masks excluded skills from catalog text and replaces the block cleanly when every skill is masked', () => {
+    const partial = filterSkillCatalogText(catalogBody, new Set(['office', 'computer-use', 'workspace-lint']))
+    expect(partial).toContain('- `dsh-host-only`: Host-only DSH helper.')
+    expect(partial).not.toContain('`office`')
+    expect(partial).not.toContain('`computer-use`')
+    expect(partial).not.toContain('`workspace-lint`')
+
+    const allMasked = filterSkillCatalogText(
+      catalogBody,
+      new Set(['office', 'computer-use', 'workspace-lint', 'dsh-host-only']),
+    )
+    expect(allMasked).toContain('No DSH host skills are currently enabled for this ACP session.')
+    expect(allMasked).not.toContain('`office`')
+    expect(allMasked).not.toContain('`dsh-host-only`')
+  })
+
+  it('keeps in-band skill-catalog deduplication consistent and updates projection.key when masked skills change', async () => {
+    const catalogMsg = skillCatalog(catalogBody)
+    const userMsg = text('Please review this')
+    const baseOptions = {
+      modelContextSnapshots: [{ source: 'skill-catalog' as const, id: String(catalogMsg.id), text: catalogBody }],
+      skillRoute: 'direct' as const,
+      imageEnabled: false,
+      signal: new AbortController().signal,
+    }
+
+    const masked = await prepareAcpPrompt([catalogMsg, userMsg], {
+      ...baseOptions,
+      excludedSkills: new Set(['office', 'workspace-lint']),
+    })
+    const maskedText = masked.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n')
+    expect(maskedText).toContain('skill-catalog: supplied below.')
+    expect(maskedText).not.toContain('`office`')
+    expect(maskedText).not.toContain('`workspace-lint`')
+    expect(maskedText).toContain('`dsh-host-only`')
+
+    const unmasked = await prepareAcpPrompt([catalogMsg, userMsg], baseOptions)
+    expect(unmasked.projection?.key).not.toEqual(masked.projection?.key)
+  })
+
+  it('omits host-injected agent-instructions and reboundAgentInstructions when omitAgentInstructions is true', async () => {
+    const baseline = instructions('Workspace AGENTS.md baseline', { baseline: true })
+    const currentInstr = instructions('Workspace AGENTS.md current')
+    const task = text('Solve the bug')
+    const result = await toAcpPrompt([currentInstr, task], {
+      reboundAgentInstructions: [baseline, currentInstr, task],
+      omitAgentInstructions: true,
+      imageEnabled: false,
+      signal: new AbortController().signal,
+    })
+    const combined = result.map((b) => (b.type === 'text' ? b.text : '')).join('\n')
+    expect(combined).toContain('Solve the bug')
+    expect(combined).not.toContain('Workspace AGENTS.md baseline')
+    expect(combined).not.toContain('Workspace AGENTS.md current')
   })
 })

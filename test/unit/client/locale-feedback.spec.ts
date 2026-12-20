@@ -517,6 +517,7 @@ it.each(['save', 'delete'] as const)(
       setFollowParentMode: vi.fn(),
       setExpandAgentSettings: vi.fn(),
       setSessionTool: vi.fn(),
+      setSupplement: vi.fn(),
       setHighRiskAction: vi.fn(),
       selectReviewModel: vi.fn(),
     }

@@ -8,11 +8,8 @@
  */
 
 import { hasPlainPrototype } from '@deepseek-ai/dsh-util-values'
-import {
-  isNativeFileWorkspace,
-  type DelegationInteraction,
-  type NativeFileToolName,
-} from '../../contract/delegation.ts'
+import { isNativeFileWorkspace, type DelegationInteraction } from '../../contract/delegation.ts'
+import type { AcpSupplementsConfig } from '../../contract/supplements.ts'
 import type { ApprovalReviewSelection, ReviewHighRiskAction } from '../../contract/approval-review.ts'
 import { antigravityCliLoginHint, catalogEntryOf } from './catalog.ts'
 import { DEFAULT_DEVIN_REVIEW_MODEL, isDevinReviewModel } from '../../contract/devin-review.ts'
@@ -37,6 +34,7 @@ import type { AcpAgentConfigState } from '../../contract/remote.ts'
 export { ACP_AGENT_ID_PATTERN, ACP_SETTINGS_NS, effectiveRuntimeOf } from '../../contract/agent-config.ts'
 export type { AcpAgentConfig } from '../../contract/agent-config.ts'
 export type { AcpAgentConfigState } from '../../contract/remote.ts'
+export type { AcpSupplementKey, AcpSupplementsConfig } from '../../contract/supplements.ts'
 
 /** Resolved `dsh-acp-adapter` settings section. */
 export interface AcpSettings {
@@ -45,7 +43,7 @@ export interface AcpSettings {
   delegationInteraction?: DelegationInteraction
   followParentMode?: boolean
   createAgentSessionTool?: boolean
-  handoffHistoryTool?: boolean
+  acpSupplements?: AcpSupplementsConfig
   expandAgentSettings?: boolean
   highRiskAction?: ReviewHighRiskAction
   reviewSelection?: ApprovalReviewSelection
@@ -74,8 +72,6 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 export interface AgentDraft {
   openCodeProjectTools?: OpenCodeProjectTool[]
   delegatedMode?: string
-  nativeFileTools?: NativeFileToolName[]
-  nativeFileWorkspacesText?: string
   id: string
   name: string
   command: string
@@ -156,11 +152,9 @@ export function draftFromAgent(id: string, config: AcpAgentConfig): AgentDraft {
       ? {}
       : { catalogId: catalogIdOf(id, config) }),
     ...(config.delegatedMode && { delegatedMode: config.delegatedMode }),
-    ...(config.nativeFileTools?.length && { nativeFileTools: [...config.nativeFileTools] }),
     ...(config.openCodeProjectTools?.length && {
       openCodeProjectTools: config.openCodeProjectTools.map((row) => ({ ...row })),
     }),
-    ...(config.nativeFileWorkspaces?.length && { nativeFileWorkspacesText: config.nativeFileWorkspaces.join('\n') }),
     command: config.command,
     argsText: formatArgsText(config.args),
     envText: formatEnvText(visibleEnv),
@@ -245,7 +239,6 @@ export type DraftErrorKey =
   | 'errorCommandFormat'
   | 'errorEnvKey'
   | 'errorEnvDuplicate'
-  | 'errorNativeFileWorkspace'
   | 'errorOpenCodeProjectDirectory'
   | 'errorOpenCodeProjectTool'
   | 'errorOpenCodeProjectLauncher'
@@ -269,7 +262,6 @@ export interface DraftValidation {
    * 存量 profile 绑定。params 携带 `{runtime, id, name}` 点名已有 profile——
    * UI 据此展示「打开已有配置」出口，不自动覆盖/删除。
    */
-  readonly nativeFileWorkspaces?: DraftError
   readonly runtime?: DraftError
   /** The parsed, storage-ready config; undefined while any error stands. */
   readonly config?: AcpAgentConfig
@@ -301,7 +293,6 @@ export function validateAgentDraft(
     name?: DraftError
     command?: DraftError
     env?: DraftError
-    nativeFileWorkspaces?: DraftError
     openCodeProjectTools?: DraftError
     runtime?: DraftError
   } = {}
@@ -312,12 +303,6 @@ export function validateAgentDraft(
   if (command === '') validation.command = { key: 'errorCommandRequired' }
   else if (!validExecutableCommand(command)) validation.command = { key: 'errorCommandFormat' }
   const parsedEnv = parseEnvText(draft.envText)
-  const nativeFileWorkspaces = (draft.nativeFileWorkspacesText ?? '')
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .filter(Boolean)
-  if (!nativeFileWorkspaces.every(isNativeFileWorkspace))
-    validation.nativeFileWorkspaces = { key: 'errorNativeFileWorkspace' }
   const projectTools = draft.openCodeProjectTools ?? []
   if (projectTools.length && !supportsOpenCodeProjectTools(id, { ...draft, command, args })) {
     validation.openCodeProjectTools = { key: 'errorOpenCodeProjectLauncher' }
@@ -358,7 +343,6 @@ export function validateAgentDraft(
     validation.command !== undefined ||
     validation.env !== undefined ||
     validation.runtime !== undefined ||
-    validation.nativeFileWorkspaces !== undefined ||
     validation.openCodeProjectTools !== undefined ||
     !parsedEnv.ok
   ) {
@@ -374,8 +358,6 @@ export function validateAgentDraft(
         openCodeProjectTools: projectTools.map(({ directory, tool }) => ({ directory, tool })),
       }),
       ...(draft.delegatedMode?.trim() && { delegatedMode: draft.delegatedMode.trim() }),
-      ...(draft.nativeFileTools?.length && { nativeFileTools: [...draft.nativeFileTools] }),
-      ...(nativeFileWorkspaces.length && { nativeFileWorkspaces: [...new Set(nativeFileWorkspaces)] }),
       // 掩码键原样合回（用户同名重填的显式行优先 = 轮换值）
       env: { ...draft.maskedEnv, ...parsedEnv.env },
       ...(loginHint === '' ? {} : { loginHint }),
@@ -417,7 +399,7 @@ export interface PanelSettingsState {
   delegationInteraction?: DelegationInteraction
   followParentMode?: boolean
   createAgentSessionTool?: boolean
-  handoffHistoryTool?: boolean
+  acpSupplements?: AcpSupplementsConfig
   expandAgentSettings?: boolean
   highRiskAction?: ReviewHighRiskAction
   reviewSelection?: ApprovalReviewSelection
@@ -445,7 +427,7 @@ export function panelSettingsOf(snapshot: AcpScopeSnapshot): PanelSettingsState 
     ...(snapshot.value?.createAgentSessionTool !== undefined && {
       createAgentSessionTool: snapshot.value.createAgentSessionTool,
     }),
-    ...(snapshot.value?.handoffHistoryTool !== undefined && { handoffHistoryTool: snapshot.value.handoffHistoryTool }),
+    ...(snapshot.value?.acpSupplements !== undefined && { acpSupplements: snapshot.value.acpSupplements }),
     ...(snapshot.value?.expandAgentSettings !== undefined && {
       expandAgentSettings: snapshot.value.expandAgentSettings,
     }),

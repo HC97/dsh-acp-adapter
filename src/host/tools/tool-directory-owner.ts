@@ -12,7 +12,7 @@ interface ToolDirectoryOptions {
   readonly definitions: ReadonlyMap<string, ToolDefinition>
   readonly lifetime: AbortSignal
   readonly isConnectionAvailable: () => boolean
-  readonly isRoutedToAgent?: (definition: ToolDefinition) => boolean
+  readonly isToolAllowed?: (definition: ToolDefinition) => boolean
   readonly isProjectGrantWithdrawn?: (name: string) => boolean
   readonly readAdmission?: ReadStepToolAdmission
 }
@@ -106,7 +106,7 @@ export class ToolDirectoryOwner {
     return (
       registered === definition &&
       !this.options.isProjectGrantWithdrawn?.(name) &&
-      !this.options.isRoutedToAgent?.(registered) &&
+      (this.options.isToolAllowed === undefined || this.options.isToolAllowed(registered)) &&
       currentTool(tools, name, agent) === registered &&
       (admission === undefined || admission.toolStep.declares(registered))
     )

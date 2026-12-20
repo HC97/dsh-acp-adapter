@@ -101,7 +101,7 @@ export interface AcpSessionRuntimeOptions {
   readonly diagnosticTrace?: LiveDiagnosticTrace
   /** DSH session id used only by the opt-in live-test diagnostic observer. */
   readonly diagnosticDshSessionId?: string
-  readonly mcpKey?: () => unknown
+  readonly mcpKey?: (capabilities?: acp.AgentCapabilities) => unknown
   readonly createMcpLease?: (capabilities: acp.AgentCapabilities | undefined) => Promise<AcpMcpLease | undefined>
   readonly profileId: string
   /** Negotiate the standard plan operations on this connection when its caller opts in. */
@@ -469,7 +469,7 @@ export class AcpSessionRuntime {
       this.connectionAbort?.signal.aborted === true ||
       this.mcpLease?.signal.aborted === true ||
       this.mcpLease?.needsRefresh?.() === true ||
-      this.mcpKey !== this.options.mcpKey?.()
+      this.mcpKey !== this.options.mcpKey?.(this.connection.agentCapabilities)
     )
       return undefined
     // The capability object is optional even in a successful initialize response.
@@ -675,7 +675,7 @@ export class AcpSessionRuntime {
         this.mcpLease?.signal.aborted === true ||
         this.mcpLease?.needsRefresh?.() === true ||
         this.preToolPolicyAtLaunch !== (this.options.hasAgyPreToolPolicy?.() === true) ||
-        this.mcpKey !== this.options.mcpKey?.())
+        this.mcpKey !== this.options.mcpKey?.(this.connection.agentCapabilities))
     )
   }
 
@@ -1768,7 +1768,7 @@ export class AcpSessionRuntime {
     try {
       await connection.initialize({ signal: setupSignal })
       setupSignal.throwIfAborted()
-      this.mcpKey = this.options.mcpKey?.()
+      this.mcpKey = this.options.mcpKey?.(connection.agentCapabilities)
       this.mcpLease = await this.options.createMcpLease?.(connection.agentCapabilities)
       const permissions = launch.openCodeProjectPermissions
       const bridge = this.mcpLease

@@ -15,8 +15,10 @@ export function agyPreToolPolicy(
   const currentAgent = () => ctx.get('agents', false)?.get(dshSessionId)
   return {
     hasAgyPreToolPolicy() {
+      const policy = ctx.get('acpPermissionPolicy', false)
+      if (policy === undefined) return false
       const agent = currentAgent()
-      return agent !== undefined && ctx.get('acpPermissionPolicy', false)?.hasPreToolPolicy(agent) === true
+      return agent !== undefined && policy.hasPreToolPolicy(agent) === true
     },
     async onAgyPreToolUse(sessionId, toolCall, signal) {
       const agent = currentAgent()

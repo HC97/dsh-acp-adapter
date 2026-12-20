@@ -26,6 +26,7 @@ import {
 } from './logic.ts'
 import type { AcpProviderHealth, AcpScopeSnapshot, AgentDraft } from './logic.ts'
 import type { ApprovalReviewSelection, ReviewHighRiskAction } from '../../contract/approval-review.ts'
+import type { AcpSupplementKey } from '../../contract/supplements.ts'
 import { acpProbeConfigKey } from '../../contract/agent-config.ts'
 import type { AcpRemoteLike } from './acp-remote.ts'
 import type { AcpPanelSnapshot, AcpPanelStoreActions, HealthState } from './stores/panel-store.ts'
@@ -244,12 +245,10 @@ export class AcpPanelController {
     // invalidate the catalog, but must not silently select another reviewer.
     if (previous?.openCodeReviewModel !== undefined)
       validation.config.openCodeReviewModel = previous.openCodeReviewModel
-    const { args, nativeFileTools, nativeFileWorkspaces, openCodeProjectTools, ...profile } = validation.config
+    const { args, openCodeProjectTools, ...profile } = validation.config
     const value = {
       ...profile,
       args: [...args],
-      ...(nativeFileTools && { nativeFileTools: [...nativeFileTools] }),
-      ...(nativeFileWorkspaces && { nativeFileWorkspaces: [...nativeFileWorkspaces] }),
       ...(openCodeProjectTools && {
         openCodeProjectTools: openCodeProjectTools.map(({ directory, tool }) => ({ directory, tool })),
       }),
@@ -290,11 +289,17 @@ export class AcpPanelController {
     return failure
   }
 
-  async setSessionTool(
-    name: 'createAgentSessionTool' | 'handoffHistoryTool',
-    enabled: boolean,
-  ): Promise<string | undefined> {
+  async setSessionTool(name: 'createAgentSessionTool', enabled: boolean): Promise<string | undefined> {
     return this.mutate([{ op: 'set', path: [name], value: enabled }])
+  }
+
+  async setSupplement(key: AcpSupplementKey, enabled: boolean): Promise<string | undefined> {
+    const current = this.scopeSnapshot.value?.acpSupplements ?? {}
+    const next: Record<string, boolean> = { ...current, [key]: enabled }
+    if (key === 'office' && !enabled && current.agyReadImageFallback) {
+      next['agyReadImageFallback'] = false
+    }
+    return this.mutate([{ op: 'set', path: ['acpSupplements'], value: next }])
   }
 
   async setDelegationInteraction(

@@ -49,6 +49,7 @@ function renderPanel(snapshot: AcpPanelSnapshot, locale = en, mayManage = true) 
     setFollowParentMode: vi.fn(),
     setExpandAgentSettings: vi.fn(),
     setSessionTool: vi.fn(),
+    setSupplement: vi.fn(),
     setHighRiskAction: vi.fn(),
     selectReviewModel: vi.fn(),
     countBoundSessions: vi.fn(),

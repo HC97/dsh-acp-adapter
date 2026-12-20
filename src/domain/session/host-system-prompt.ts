@@ -1,5 +1,102 @@
 import type { GenerateOptions, RequestMessage } from '@deepseek-ai/dsh-llm'
 
+export interface HostSystemPromptFilter {
+  /** Exact DSH tool names exposed to the ACP session for this step. */
+  readonly allowedTools?: ReadonlySet<string>
+}
+
+const hasAnyTool = (allowed: ReadonlySet<string>, names: readonly string[]): boolean =>
+  names.some((name) => allowed.has(name))
+
+const hasToolPrefix = (allowed: ReadonlySet<string>, prefix: string): boolean => {
+  for (const name of allowed) if (name.startsWith(prefix)) return true
+  return false
+}
+
+/**
+ * Decide whether a DSH `source.sections` entry should remain in the ACP host system prompt
+ * given the exact set of DSH tools bridged into this session.
+ * Prevents hallucinated tool calls when DSH standard-preset tools are withheld from ACP routes.
+ */
+export function shouldKeepHostSystemSection(name: string, allowedTools: ReadonlySet<string>): boolean {
+  if (
+    name === 'harness:identity' ||
+    name === 'deployment:persona-prefix' ||
+    name === 'deployment:persona-suffix' ||
+    name === 'behavior:progress-updates' ||
+    name === 'ui:deliverable-file-references' ||
+    name === 'context:file-reference' ||
+    name === 'sidechat:policy' ||
+    name.startsWith('mcp:')
+  ) {
+    return true
+  }
+
+  if (name === 'tools:ptc-only' || name === 'tools:sdk') return allowedTools.has('run_code')
+  if (name === 'plan:policy' || name === 'plan:status') return allowedTools.has('exit_plan_mode')
+  if (name === 'team:policy') return hasToolPrefix(allowedTools, 'team_task_') || allowedTools.has('send_message')
+  if (name === 'computer-use:dsh-cua' || name === 'computer-use:cua-driver-native') {
+    return allowedTools.has('cua_run_code')
+  }
+  if (name === 'browser-use:stagehand-native') return hasToolPrefix(allowedTools, 'stagehand_')
+  if (name === 'timeline:planning') return hasToolPrefix(allowedTools, 'timeline_')
+  if (name === 'mcp-resource-servers') {
+    return hasAnyTool(allowedTools, ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'])
+  }
+
+  if (name.startsWith('tool:')) {
+    const suffix = name.slice('tool:'.length)
+    switch (suffix) {
+      case 'jobs':
+        return hasAnyTool(allowedTools, ['job_output', 'job_list', 'job_kill'])
+      case 'goal':
+        return hasAnyTool(allowedTools, ['create_goal', 'get_goal', 'update_goal'])
+      case 'subagent':
+        return hasAnyTool(allowedTools, ['subagent', 'subagent_fork', 'subagent_oar'])
+      case 'schedule':
+        return hasToolPrefix(allowedTools, 'schedule_')
+      case 'document':
+      case 'office':
+        return hasToolPrefix(allowedTools, 'document_') || allowedTools.has('load_workspace_dependencies')
+      case 'worktree':
+        return hasAnyTool(allowedTools, ['enter_worktree', 'exit_worktree'])
+      case 'forge':
+        return hasToolPrefix(allowedTools, 'forge_')
+      case 'cordis':
+        return allowedTools.has('cordis_inspect')
+      case 'todo':
+        return allowedTools.has('todo_write')
+      case 'pty':
+        return hasToolPrefix(allowedTools, 'terminal_')
+      case 'pty-panel':
+        return hasToolPrefix(allowedTools, 'user_terminal_')
+      case 'session-query':
+        return hasAnyTool(allowedTools, [
+          'session_search',
+          'session_event_search',
+          'session_trace',
+          'session_event_trace',
+          'session_event_read',
+        ])
+      case 'im':
+        return hasToolPrefix(allowedTools, 'im_')
+      case 'web':
+        return hasAnyTool(allowedTools, ['web_fetch', 'web_search'])
+      case 'fs':
+        return hasAnyTool(allowedTools, ['read', 'write', 'edit', 'apply_patch', 'read_image'])
+      default: {
+        // Covers both `tool:<toolName>` and sub-sections like `tool:subagent:depth`.
+        const colon = suffix.indexOf(':')
+        const toolName = colon === -1 ? suffix : suffix.slice(0, colon)
+        return allowedTools.has(toolName)
+      }
+    }
+  }
+
+  // Keep unrecognized host/connector/custom sections (e.g. linear, notion, tencent-docs, user plugins).
+  return true
+}
+
 function systemSources(messages: readonly RequestMessage[]) {
   let legacy = ''
   const sections = new Map<string, { order: number; text: string }>()
@@ -37,12 +134,16 @@ export function hasPtcSkillDeclaration(messages: readonly RequestMessage[]): boo
 }
 
 /** Render the Host's projected system sources once for the external Agent's current context. */
-export function hostSystemPrompt(options: Pick<GenerateOptions, 'system' | 'messages'>): string {
+export function hostSystemPrompt(
+  options: Pick<GenerateOptions, 'system' | 'messages'>,
+  filter?: HostSystemPromptFilter,
+): string {
   if (options.system !== undefined) return options.system
   const { legacy, sections } = systemSources(options.messages)
-  const ordered = [...sections].sort(
-    ([a, left], [b, right]) => left.order - right.order || (a < b ? -1 : a > b ? 1 : 0),
-  )
+  const allowedTools = filter?.allowedTools
+  const ordered = [...sections]
+    .filter(([name]) => allowedTools === undefined || shouldKeepHostSystemSection(name, allowedTools))
+    .sort(([a, left], [b, right]) => left.order - right.order || (a < b ? -1 : a > b ? 1 : 0))
   const instructions = ordered.map(([name, section]) => {
     // ACP already has its own Agent identity. Attribute only the stock Host opener to its client.
     if (name === 'harness:identity' && section.text === 'You are an AI agent powered by DeepSeek Harness.')

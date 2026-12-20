@@ -127,6 +127,63 @@ const DISABLED_SKILL_ROUTE_NOTICE =
 const UNAVAILABLE_SKILL_CATALOG_NOTICE =
   'DSH Skill catalog is omitted because the `skill` tool is not available in this Agent scope; do not apply older DSH skill names.'
 
+const SKILL_CATALOG_ENTRY_LINE = /^\s*-\s+`([^`]+)`\s*:/
+
+/**
+ * Mask disabled or native-overlapping skills from a DSH `skill-catalog` snapshot string.
+ * When every listed skill is filtered out, replaces the prompt text with an empty-catalog
+ * reminder so the model is never shown an empty `<available_skills>` claiming skills exist.
+ */
+export function filterSkillCatalogText(text: string, excludedSkills: ReadonlySet<string>): string {
+  if (excludedSkills.size === 0) return text
+  const blockMatch = /<available_skills>([\s\S]*?)<\/available_skills>/.exec(text)
+  if (blockMatch === null) return text
+  const inner = blockMatch[1] ?? ''
+  const rawLines = inner.split('\n')
+  const keptLines: string[] = []
+  let keptEntryCount = 0
+  let totalEntryCount = 0
+  let skippingContinuation = false
+  for (const line of rawLines) {
+    const entryMatch = SKILL_CATALOG_ENTRY_LINE.exec(line)
+    if (entryMatch !== null) {
+      totalEntryCount += 1
+      const name = entryMatch[1]!
+      if (excludedSkills.has(name)) {
+        skippingContinuation = true
+        continue
+      }
+      skippingContinuation = false
+      keptEntryCount += 1
+      keptLines.push(line)
+      continue
+    }
+    if (skippingContinuation && line.trim() !== '') continue
+    skippingContinuation = false
+    if (line.trim() !== '') keptLines.push(line)
+  }
+  if (totalEntryCount === keptEntryCount) return text
+  if (keptEntryCount === 0) {
+    return [
+      '<system-reminder>',
+      'No DSH host skills are currently enabled for this ACP session.',
+      '',
+      '<available_skills>',
+      '</available_skills>',
+      '',
+      'Do not call the DSH `skill` tool for disabled or native workspace skills.',
+      '</system-reminder>',
+    ].join('\n')
+  }
+  const replacement = `<available_skills>\n${keptLines.join('\n')}\n</available_skills>`
+  return `${text.slice(0, blockMatch.index)}${replacement}${text.slice(blockMatch.index + blockMatch[0].length)}`
+}
+
+function isAgentInstructionsMessage(message: UserMessage): boolean {
+  const source: unknown = message.source
+  return typeof source === 'object' && source !== null && 'kind' in source && source.kind === 'agent-instructions'
+}
+
 function isSkillCatalogMessage(message: UserMessage): boolean {
   const source: unknown = message.source
   return typeof source === 'object' && source !== null && 'kind' in source && source.kind === 'skill-catalog'
@@ -160,6 +217,10 @@ interface PromptContentOptions {
   readonly modelContextSnapshots?: readonly ModelContextSnapshot[]
   /** Effective frozen request history, supplied only for an explicit blank rebind. */
   readonly reboundAgentInstructions?: readonly RequestMessage[]
+  /** Skip host-injected AGENTS.md / CLAUDE.md messages when the ACP CLI natively loads workspace instructions. */
+  readonly omitAgentInstructions?: boolean
+  /** DSH skill names to mask from skill-catalog messages and modelContextSnapshots. */
+  readonly excludedSkills?: ReadonlySet<string>
   /** Effective frozen request history, supplied only when starting an Agent session over undelivered conversation. */
   readonly undeliveredHistory?: readonly RequestMessage[]
   /** Route exposed by the final tool presentation for this model request. */
@@ -187,13 +248,36 @@ export async function prepareAcpPrompt(
   options: PromptContentOptions,
 ): Promise<{ content: acp.ContentBlock[]; projection?: AcpPromptProjection }> {
   const skillRoute = options.skillRoute ?? 'direct'
-  const snapshots = options.modelContextSnapshots ?? []
+  const excludedSkills = options.excludedSkills
+  const hasExcludedSkills = excludedSkills !== undefined && excludedSkills.size > 0
+  const snapshots = (options.modelContextSnapshots ?? []).map((snapshot) =>
+    snapshot.source === 'skill-catalog' && hasExcludedSkills
+      ? { ...snapshot, text: filterSkillCatalogText(snapshot.text, excludedSkills) }
+      : snapshot,
+  )
   const skillCatalogAvailable =
     options.skillCatalogAvailable ?? snapshots.some((snapshot) => snapshot.source === 'skill-catalog')
   const skillCatalogReferenced =
     messages.some(isSkillCatalogMessage) || snapshots.some((snapshot) => snapshot.source === 'skill-catalog')
   const canDeliverSkillCatalog = skillCatalogAvailable && skillRoute !== 'disabled'
-  const admittedMessages = messages.filter((message) => !isSkillCatalogMessage(message) || canDeliverSkillCatalog)
+  const dropAgentInstructions =
+    options.omitAgentInstructions === true && messages.some((message) => !isAgentInstructionsMessage(message))
+  const admittedMessages = messages
+    .filter(
+      (message) =>
+        (!isSkillCatalogMessage(message) || canDeliverSkillCatalog) &&
+        (!dropAgentInstructions || !isAgentInstructionsMessage(message)),
+    )
+    .map((message) =>
+      isSkillCatalogMessage(message) && hasExcludedSkills
+        ? {
+            ...message,
+            content: message.content.map((block) =>
+              block.type === 'text' ? { ...block, text: filterSkillCatalogText(block.text, excludedSkills) } : block,
+            ),
+          }
+        : message,
+    )
   const images: { readonly ref: ImageAttachmentRef }[] = []
   for (const message of admittedMessages) {
     for (const block of message.content) {
@@ -317,7 +401,7 @@ export async function prepareAcpPrompt(
     const history = undeliveredHistoryText(admittedMessages, options.undeliveredHistory)
     if (history !== undefined) blocks.unshift({ type: 'text', text: generatedContextBlock(history) })
   }
-  if (options.reboundAgentInstructions !== undefined) {
+  if (options.reboundAgentInstructions !== undefined && options.omitAgentInstructions !== true) {
     const instructions = reboundAgentInstructions(admittedMessages, options.reboundAgentInstructions)
     const instructionBlocks: acp.ContentBlock[] = []
     for (const message of instructions) {

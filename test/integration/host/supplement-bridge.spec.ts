@@ -1,0 +1,147 @@
+import { Context } from '@deepseek-ai/cordis'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import AgentRegistry from '@deepseek-ai/dsh-agent'
+import AgentLoop from '@deepseek-ai/dsh-agent-loop'
+import LlmRuntime from '@deepseek-ai/dsh-llm'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
+import { NativeToolRegistry, ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { resolveAcpSupplements } from '../../../src/contract/supplements.ts'
+import { createDshToolBridge } from '../../../src/host/tools/bridge.ts'
+import type { AcpSupplementPolicyState } from '../../../src/host/tools/supplement-policy.ts'
+
+describe('ACP supplement MCP bridge enforcement', () => {
+  const cleanups: Array<() => Promise<unknown>> = []
+  afterEach(async () => {
+    while (cleanups.length > 0) await cleanups.pop()!()
+  })
+
+  it('enforces the three-layer whitelist over MCP tools/list, guards skill("office"), and revokes tools on toggle', async () => {
+    const ctx = new Context()
+    cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(ToolRuntime)
+    ctx.tools.setRoot(new NativeToolRegistry())
+    await ctx.plugin(AgentRegistry)
+    await ctx.plugin(AgentLoop)
+
+    const skillExecute = vi.fn(async (args: { name: string }) => `loaded:${args.name}`)
+    ctx.tools.register(
+      defineTool({
+        name: 'skill',
+        description: 'Load a DSH skill.',
+        parameters: { name: { type: 'string', required: true } },
+        output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+        execute: (args) => skillExecute(args as { name: string }),
+      }),
+    )
+    for (const name of ['present', 'bash', 'document_convert', 'enter_worktree', 'mcp__playwright__open']) {
+      ctx.tools.register(
+        defineTool({
+          name,
+          description: `Tool ${name}`,
+          parameters: {},
+          output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+          execute: async () => `ran:${name}`,
+        }),
+      )
+    }
+
+    const { agent } = await ctx.agents.create({
+      sessionId: SessionId('supplement-mcp-bridge'),
+      agentOptions: { provider: 'acp-antigravity', model: 'default' },
+      meta: { cwd: process.cwd() },
+    })
+    const signal = new AbortController().signal
+    const step = ToolStep.capture(ctx.tools, agent)
+    const admission = {
+      agent,
+      toolStep: step,
+      signal,
+      turn: 1,
+      step: 1,
+      isActive: () => true,
+    }
+    const readAdmission = () => admission
+
+    let policy: AcpSupplementPolicyState = {
+      runtime: 'antigravity',
+      supportsSessionFork: false,
+      supplements: resolveAcpSupplements({ office: false }),
+      createAgentSessionEnabled: false,
+    }
+    const readPolicy = () => policy
+
+    const openClient = async () => {
+      const lease = (await createDshToolBridge(
+        ctx,
+        agent.id,
+        { mcpCapabilities: { http: true } },
+        'antigravity',
+        step.declarations,
+        readAdmission,
+        undefined,
+        readPolicy,
+      ))!
+      cleanups.push(() => lease.close())
+      const server = lease.servers[0]!
+      if (!('url' in server)) throw new Error('Expected HTTP MCP transport')
+      const client = new Client({ name: 'supplement-test', version: '1' })
+      await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+      cleanups.push(() => client.close())
+      lease.beginPrompt(signal)
+      return { lease, client }
+    }
+
+    // 1. Default AGY lease: bash/document_convert/enter_worktree hidden; skill("office") blocked
+    const first = await openClient()
+    const listed1 = (await first.client.listTools()).tools.map((tool) => tool.name).sort()
+    expect(listed1).toEqual(['mcp__playwright__open', 'present', 'skill'])
+
+    const blockedOffice = await first.client.callTool({ name: 'skill', arguments: { name: 'office' } })
+    expect(blockedOffice.isError).toBe(true)
+    expect(JSON.stringify(blockedOffice.content)).toMatch(/office/i)
+    expect(skillExecute).not.toHaveBeenCalled()
+
+    const blockedCua = await first.client.callTool({ name: 'skill', arguments: { name: 'computer-use' } })
+    expect(blockedCua.isError).toBe(true)
+    expect(JSON.stringify(blockedCua.content)).toMatch(/cua_run_code/i)
+    expect(skillExecute).not.toHaveBeenCalled()
+
+    const allowedSkill = await first.client.callTool({ name: 'skill', arguments: { name: 'custom-host-skill' } })
+    expect(allowedSkill.isError).not.toBe(true)
+    expect(skillExecute).toHaveBeenCalledWith({ name: 'custom-host-skill' })
+
+    // 2. Enabling office supplement marks existing lease for refresh
+    policy = { ...policy, supplements: resolveAcpSupplements({ office: true }) }
+    expect(first.lease.needsRefresh?.()).toBe(true)
+    first.lease.endPrompt()
+    await first.lease.drainPrompt?.()
+
+    // 3. Refreshed lease exposes document_convert and permits skill("office")
+    const second = await openClient()
+    const listed2 = (await second.client.listTools()).tools.map((tool) => tool.name).sort()
+    expect(listed2).toEqual(['document_convert', 'mcp__playwright__open', 'present', 'skill'])
+
+    const okOffice = await second.client.callTool({ name: 'skill', arguments: { name: 'office' } })
+    expect(okOffice.isError).not.toBe(true)
+    expect(skillExecute).toHaveBeenCalledWith({ name: 'office' })
+
+    // 4. Turning office back OFF revokes document_convert live on the running lease
+    policy = { ...policy, supplements: resolveAcpSupplements({ office: false }) }
+    expect(second.lease.needsRefresh?.()).toBe(true)
+    const listedAfterDisable = (await second.client.listTools()).tools.map((tool) => tool.name).sort()
+    expect(listedAfterDisable).toEqual(['mcp__playwright__open', 'present', 'skill'])
+    const rejectedDoc = await second.client.callTool({ name: 'document_convert', arguments: {} })
+    expect(rejectedDoc.isError).toBe(true)
+  })
+})

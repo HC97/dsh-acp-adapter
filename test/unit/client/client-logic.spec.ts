@@ -1041,26 +1041,16 @@ describe('catalog identity survives profile customization', () => {
   })
 })
 
-it('round trips native file and member settings through the editor and validates exact workspace paths', () => {
+it('round trips delegated member settings through the editor and clears blank values', () => {
   const original = {
     ...devinConfig,
     delegatedMode: 'smart',
-    nativeFileTools: ['read', 'edit'] as const,
-    nativeFileWorkspaces: ['/tmp/acp project'],
   }
   const draft = draftFromAgent('devin', original)
   expect(validateAgentDraft(draft, { devin: original }, 'devin').config).toMatchObject(original)
-  expect(validateAgentDraft({ ...draft, nativeFileWorkspacesText: 'project' }, {}, 'devin')).toMatchObject({
-    nativeFileWorkspaces: { key: 'errorNativeFileWorkspace' },
-  })
-  const cleared = validateAgentDraft(
-    { ...draft, delegatedMode: '', nativeFileTools: [], nativeFileWorkspacesText: '' },
-    {},
-    'devin',
-  )
+  const cleared = validateAgentDraft({ ...draft, delegatedMode: '' }, {}, 'devin')
   expect(cleared.config).toBeDefined()
-  for (const key of ['delegatedMode', 'nativeFileTools', 'nativeFileWorkspaces'])
-    expect(cleared.config).not.toHaveProperty(key)
+  expect(cleared.config).not.toHaveProperty('delegatedMode')
 })
 
 it('keeps project tool grants editable when a launcher changes and removes the last rule on save', () => {

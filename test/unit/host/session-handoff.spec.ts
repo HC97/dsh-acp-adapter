@@ -326,7 +326,7 @@ it('omits the history tool hint when a queued delivery is admitted after withdra
     f.allow,
   )
   const queued = agent.followup.mock.calls[0]![0]
-  expect(JSON.stringify(queued.content)).toContain('read_handoff_history')
+  expect(JSON.stringify(queued.content)).not.toContain('read_handoff_history')
   enabled = false
   const destination = agent as unknown as Agent
   const admitted = await f.root.waterfall(
