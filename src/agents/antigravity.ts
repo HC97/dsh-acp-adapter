@@ -78,7 +78,8 @@ export function antigravityToolIdentity(
     call.name == null ||
     call.name === tool ||
     call.name === `mcp__${serverName}__${tool}` ||
-    call.name === `${serverName}_${tool}`
+    call.name === `${serverName}_${tool}` ||
+    call.name === `mcp:${serverName}:${tool}`
   const claudeCode = plainToolRecord(metadata.claudeCode)
   const claudeIdentityValid =
     !Object.hasOwn(metadata, 'claudeCode') ||
@@ -107,8 +108,12 @@ export function antigravityToolIdentity(
 
 /** An unqualified title may identify a presentation row, never a permission. */
 export function antigravityTitledTool(title: unknown, serverName: string): string | undefined {
+  if (typeof title !== 'string') return undefined
   const prefix = `${serverName}_`
-  return typeof title === 'string' && title.startsWith(prefix) ? title.slice(prefix.length) : undefined
+  if (title.startsWith(prefix)) return title.slice(prefix.length)
+  const colonPrefix = `mcp:${serverName}:`
+  if (title.startsWith(colonPrefix)) return title.slice(colonPrefix.length)
+  return undefined
 }
 
 export function antigravityPresentationTool(call: ToolCallUpdate, serverName: string): string | undefined {
@@ -117,7 +122,8 @@ export function antigravityPresentationTool(call: ToolCallUpdate, serverName: st
     (call.name == null ||
       call.name === name ||
       call.name === `mcp__${serverName}__${name}` ||
-      call.name === `${serverName}_${name}`)
+      call.name === `${serverName}_${name}` ||
+      call.name === `mcp:${serverName}:${name}`)
     ? name
     : undefined
 }

@@ -5,7 +5,11 @@ import {
   normalizeAntigravityPresentation,
   resolveAntigravityNativeTool,
 } from '../../../src/host/tools/antigravity.ts'
-import { isAntigravityInteractionCall } from '../../../src/agents/antigravity.ts'
+import {
+  antigravityPresentationTool,
+  antigravityToolIdentity,
+  isAntigravityInteractionCall,
+} from '../../../src/agents/antigravity.ts'
 
 describe('antigravity MCP adapter and schema parsing', () => {
   it('fingerprints the executable variable consumed by the confirmed wrapper', () => {
@@ -245,6 +249,40 @@ describe('antigravity MCP adapter and schema parsing', () => {
       expect(normalized.rawOutput).toBe(
         'Encountered retryable error from model provider: Agent execution terminated due to error',
       )
+    })
+
+    it('matches eager mcp:<server>:<tool> names and titles alongside underscore and double-underscore forms', () => {
+      const serverName = 'dshteam_1234567890abcdef'
+      expect(
+        antigravityToolIdentity(
+          {
+            toolCallId: 'eager-1',
+            name: `mcp:${serverName}:todo_write`,
+            _meta: { is_mcp_tool_call: true, mcp: { server: serverName, tool: 'todo_write' } },
+          },
+          serverName,
+        ),
+      ).toEqual({ tool: 'todo_write', source: 'antigravity-meta' })
+      expect(
+        antigravityToolIdentity(
+          {
+            toolCallId: 'eager-wrong-server',
+            name: 'mcp:other_server:todo_write',
+            _meta: { is_mcp_tool_call: true, mcp: { server: serverName, tool: 'todo_write' } },
+          },
+          serverName,
+        ),
+      ).toEqual({ source: 'antigravity-meta' })
+      expect(
+        antigravityPresentationTool(
+          {
+            toolCallId: 'eager-pres',
+            title: `mcp:${serverName}:ask_user_question`,
+            name: `mcp:${serverName}:ask_user_question`,
+          },
+          serverName,
+        ),
+      ).toBe('ask_user_question')
     })
   })
 })

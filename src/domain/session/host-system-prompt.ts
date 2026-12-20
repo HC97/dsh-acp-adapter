@@ -13,6 +13,15 @@ const ACP_FILE_REFERENCE_PROMPT =
 const ACP_DELIVERABLE_PRESENT_PROMPT =
   'Call present only to publish standalone deliverable files (such as images, documents, spreadsheets, or archives) as previewable cards in DSH, not to list edited source files.'
 
+export const ACP_ASK_AND_TODO_PROMPT =
+  'Use DSH ask_user_question (instead of native ask_question, request_user_input, or request_user_input_async) for structured user questions so multi-select and custom "Other" answers work in DSH, and use DSH todo_write (instead of native update_steps or update_plan) to display and update multi-step task checklists in DSH.'
+
+export const ACP_ASK_ONLY_PROMPT =
+  'Use DSH ask_user_question (instead of native ask_question, request_user_input, or request_user_input_async) for structured user questions so multi-select and custom "Other" answers work in DSH.'
+
+export const ACP_TODO_ONLY_PROMPT =
+  'Use DSH todo_write (instead of native update_steps or update_plan) to display and update multi-step task checklists in DSH.'
+
 const NATIVE_CLI_OMITTED_SECTIONS: ReadonlySet<string> = new Set([
   'deployment:persona-prefix',
   'deployment:persona-suffix',
@@ -174,6 +183,7 @@ export function hostSystemPrompt(
       return true
     })
     .sort(([a, left], [b, right]) => left.order - right.order || (a < b ? -1 : a > b ? 1 : 0))
+  const activeSectionNames = new Set(ordered.map(([name]) => name))
   const instructions = ordered.map(([name, section]) => {
     // ACP already has its own Agent identity. Attribute only the stock Host opener to its client.
     if (name === 'harness:identity' && section.text === 'You are an AI agent powered by DeepSeek Harness.')
@@ -184,5 +194,17 @@ export function hostSystemPrompt(
     }
     return section.text
   })
+  if (filter !== undefined && allowedTools !== undefined && (legacy !== '' || sections.size > 0)) {
+    // @deepseek-ai/dsh-tool-ask-user and @deepseek-ai/dsh-tool-todo register no systemPrompt.section;
+    // inject one concise tie-breaker so AGY and Codex route questions and checklists to DSH UI controls.
+    const ask = allowedTools.has('ask_user_question') && !activeSectionNames.has('tool:ask_user_question')
+    const todo =
+      allowedTools.has('todo_write') &&
+      !activeSectionNames.has('tool:todo_write') &&
+      !activeSectionNames.has('tool:todo')
+    if (ask && todo) instructions.push(ACP_ASK_AND_TODO_PROMPT)
+    else if (ask) instructions.push(ACP_ASK_ONLY_PROMPT)
+    else if (todo) instructions.push(ACP_TODO_ONLY_PROMPT)
+  }
   return [legacy, ...instructions].filter((text) => text !== '').join('\n\n')
 }

@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { createSystemMessage, createUserMessage, type SystemMessage } from '@deepseek-ai/dsh-llm'
 import {
+  ACP_ASK_AND_TODO_PROMPT,
+  ACP_ASK_ONLY_PROMPT,
+  ACP_TODO_ONLY_PROMPT,
   hasPtcSkillDeclaration,
   hostSystemPrompt,
   shouldKeepHostSystemSection,
@@ -118,6 +121,7 @@ describe('native system prompt boundary', () => {
     expect(agyPrompt).toContain('Use present to display artifacts.')
     expect(agyPrompt).toContain('Use skill to load DSH skills.')
     expect(agyPrompt).toContain('Use todo_write for task tracking.')
+    expect(agyPrompt).toContain(ACP_ASK_ONLY_PROMPT)
     expect(agyPrompt).toContain('Playwright MCP server guidance.')
     for (const removed of [
       'Run commands with bash.',
@@ -188,7 +192,7 @@ describe('native system prompt boundary', () => {
     expect(unfiltered).toContain('use the read tool')
     expect(unfiltered).toContain('Link every mention of an existing file')
 
-    // Native CLI filter (AGY/Codex/Claude/OpenCode) with `present` allowed:
+    // Native CLI filter (AGY/Codex/Claude/OpenCode) with `present`, `ask_user_question`, and `todo_write` allowed:
     const nativeMinimal = hostSystemPrompt(
       { messages },
       { allowedTools: new Set(['present', 'ask_user_question', 'todo_write']), minimalNativeCli: true },
@@ -198,6 +202,7 @@ describe('native system prompt boundary', () => {
         'Tokens prefixed with @ (or @"..." when containing spaces) are workspace-relative or absolute paths explicitly referenced by the user in the DSH composer.',
         'The client for this conversation is DeepSeek Harness.',
         'Call present only to publish standalone deliverable files (such as images, documents, spreadsheets, or archives) as previewable cards in DSH, not to list edited source files.',
+        ACP_ASK_AND_TODO_PROMPT,
       ].join('\n\n'),
     )
     for (const removed of [
@@ -212,13 +217,19 @@ describe('native system prompt boundary', () => {
       expect(nativeMinimal).not.toContain(removed)
     }
 
-    // Without `present`, `ui:deliverable-file-references` is removed completely.
+    // Without `present`, `ui:deliverable-file-references` is removed completely; ask & todo tie-breaker stays.
     const withoutPresent = hostSystemPrompt(
       { messages },
       { allowedTools: new Set(['ask_user_question', 'todo_write']), minimalNativeCli: true },
     )
     expect(withoutPresent).not.toContain('Call present only')
+    expect(withoutPresent).toContain(ACP_ASK_AND_TODO_PROMPT)
     expect(shouldKeepHostSystemSection('ui:deliverable-file-references', new Set(['todo_write']), true)).toBe(false)
+
+    // Individual ask-only or todo-only subsets inject only the matching half:
+    const todoOnly = hostSystemPrompt({ messages }, { allowedTools: new Set(['todo_write']), minimalNativeCli: true })
+    expect(todoOnly).toContain(ACP_TODO_ONLY_PROMPT)
+    expect(todoOnly).not.toContain('ask_user_question')
 
     // Non-minimal ACP backend (e.g. Devin) still drops harness:source / app:web-surface, but keeps persona/progress.
     const devinFiltered = hostSystemPrompt(
@@ -231,5 +242,7 @@ describe('native system prompt boundary', () => {
     expect(devinFiltered).toContain('Send brief progress updates every step.')
     expect(devinFiltered).toContain('Call present only to publish standalone deliverable files')
     expect(devinFiltered).not.toContain('use the read tool')
+    expect(devinFiltered).not.toContain('ask_user_question')
+    expect(devinFiltered).not.toContain('todo_write')
   })
 })

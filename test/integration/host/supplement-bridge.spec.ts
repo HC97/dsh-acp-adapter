@@ -168,7 +168,15 @@ describe('ACP supplement MCP bridge enforcement', () => {
         execute: (args) => skillExecute(args as { name: string }),
       }),
     )
-    for (const name of ['present', 'ask_user_question', 'todo_write', 'cordis_inspect', 'web_fetch', 'bash']) {
+    for (const name of [
+      'present',
+      'ask_user_question',
+      'todo_write',
+      'cordis_inspect',
+      'web_fetch',
+      'bash',
+      'mcp__github__list_issues',
+    ]) {
       ctx.tools.register(
         defineTool({
           name,
@@ -226,13 +234,22 @@ describe('ACP supplement MCP bridge enforcement', () => {
       return { lease, client }
     }
 
-    // 1. Default AGY with 0 active host skills: exposes only 3 tools (no skill, no web_fetch, no bash)
+    // 1. Default AGY with 0 active host skills: exposes Layer-1 base + external MCP, marking only core Layer-1 tools eager
     const agyZero = await openFor('antigravity')
-    expect((await agyZero.client.listTools()).tools.map((t) => t.name).sort()).toEqual([
+    const agyZeroTools = (await agyZero.client.listTools()).tools
+    expect(agyZeroTools.map((t) => t.name).sort()).toEqual([
       'ask_user_question',
+      'mcp__github__list_issues',
       'present',
       'todo_write',
     ])
+    for (const tool of agyZeroTools) {
+      if (tool.name === 'mcp__github__list_issues') {
+        expect(tool._meta).toBeUndefined()
+      } else {
+        expect(tool._meta).toEqual({ 'antigravity/alwaysLoad': true })
+      }
+    }
     // Handshake instructions are clean and omit negative "no skill loader" text
     expect(agyZero.client.getInstructions()).toBe(
       'DSH host tools on this server follow DSH sandbox and approval rules; Agent-native tools keep their own rules.',
@@ -243,22 +260,49 @@ describe('ACP supplement MCP bridge enforcement', () => {
     agyZero.lease.endPrompt()
     await agyZero.lease.drainPrompt?.()
 
-    // 2. Codex with 0 active host skills: exposes 4 tools (adds web_fetch) and also omits duplicate prompt instructions
-    policy = { ...policy, runtime: 'codex', hasHostSkills: false }
+    // 1b. AGY with cordisInspect + host skills enabled: `skill` is eager, while `cordis_inspect` and `mcp__*` stay lazy
+    policy = {
+      ...policy,
+      supplements: resolveAcpSupplements({ cordisInspect: true }),
+      hasHostSkills: true,
+    }
+    const agyWithSkill = await openFor('antigravity')
+    const agySkillTools = (await agyWithSkill.client.listTools()).tools
+    expect(agySkillTools.find((t) => t.name === 'skill')?._meta).toEqual({ 'antigravity/alwaysLoad': true })
+    expect(agySkillTools.find((t) => t.name === 'cordis_inspect')?._meta).toBeUndefined()
+    expect(agySkillTools.find((t) => t.name === 'mcp__github__list_issues')?._meta).toBeUndefined()
+    agyWithSkill.lease.endPrompt()
+    await agyWithSkill.lease.drainPrompt?.()
+
+    // 2. Codex with 0 active host skills: exposes Layer-1 + web_fetch + external MCP without AGY-specific _meta
+    policy = {
+      ...policy,
+      runtime: 'codex',
+      supplements: resolveAcpSupplements(undefined),
+      hasHostSkills: false,
+    }
     const codexZero = await openFor('codex')
-    expect((await codexZero.client.listTools()).tools.map((t) => t.name).sort()).toEqual([
+    const codexZeroTools = (await codexZero.client.listTools()).tools
+    expect(codexZeroTools.map((t) => t.name).sort()).toEqual([
       'ask_user_question',
+      'mcp__github__list_issues',
       'present',
       'todo_write',
       'web_fetch',
     ])
+    expect(codexZeroTools.every((t) => t._meta === undefined)).toBe(true)
     expect(codexZero.lease.instructions).toBeUndefined()
     expect(codexZero.lease.omitPromptInstructions).toBe(true)
     codexZero.lease.endPrompt()
     await codexZero.lease.drainPrompt?.()
 
     // 3. Devin retains lease.instructions for mcp_list_tools discovery, WITHOUT residual subagent-tree copy
-    policy = { ...policy, runtime: 'devin', hasHostSkills: true }
+    policy = {
+      ...policy,
+      runtime: 'devin',
+      supplements: resolveAcpSupplements(undefined),
+      hasHostSkills: true,
+    }
     const devin = await openFor('devin')
     expect(devin.lease.instructions).toContain('Current DSH tools connection: MCP server dsh.')
     expect(devin.lease.instructions).not.toContain('Agent names resolve within the caller’s subagent tree')

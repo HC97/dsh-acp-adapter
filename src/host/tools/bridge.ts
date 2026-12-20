@@ -19,6 +19,7 @@ import { nativeToolProvider } from './native-tool-provider.ts'
 import { acpWorktreeUnsupported } from '../../contract/fork-messages.ts'
 import { dshPatchSyntaxError, hasDynamicToolHost, registersFileTool } from './native-file-routing.ts'
 import {
+  ANTIGRAVITY_EAGER_HOST_TOOLS,
   acpSupplementPolicyKey,
   blockedAcpSkillReason,
   isToolAllowedByAcpSupplementPolicy,
@@ -735,6 +736,9 @@ export async function createDshToolBridge(
       if (requestId !== undefined) activeCalls.get(requestId)?.abort()
     })
     server.setRequestHandler('tools/list', async () => {
+      const antigravityPeer =
+        wireProfile === 'antigravity' ||
+        (wireProfile === undefined && readSupplementPolicy?.().runtime === 'antigravity')
       const tools = [...definitions]
         .filter(([, definition]) => directory.isDefinitionLive(definition, false))
         .map(([name]) => ({
@@ -744,6 +748,9 @@ export async function createDshToolBridge(
             ...visible.get(name)!.parameters,
             type: 'object' as const,
           },
+          ...(antigravityPeer && ANTIGRAVITY_EAGER_HOST_TOOLS.has(name)
+            ? { _meta: { 'antigravity/alwaysLoad': true } }
+            : {}),
         }))
       if (liveDiagnosticTraceEnabled()) {
         collectLiveDiagnostic(() =>
