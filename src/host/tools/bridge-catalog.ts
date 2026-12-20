@@ -8,12 +8,15 @@ import { acpSupplementPolicyKey, resolveAcpSupplementTools, type ReadAcpSuppleme
 import { createTeamToolContext } from '../teams/tool-context.ts'
 
 export function bridgeInstructions(names: ReadonlyMap<string, ToolSchema>): string {
-  const skillRoute = names.has('skill')
-    ? 'Load DSH catalog skills with the listed "skill" tool.'
-    : names.has(RUN_CODE_NAME)
-      ? `Use a DSH skill only if declared in the host SDK, through "${RUN_CODE_NAME}" as documented.`
-      : 'If asked for a DSH skill, explain that this connection has no skill loader.'
-  return `Use this server's listed names and schemas for DSH tools and skills. DSH sandbox and approval rules apply here; Agent-native tools keep their own rules. Never invoke DSH skills through native skill tools or copy them into native skill directories. ${skillRoute}`
+  const base =
+    'DSH host tools on this server follow DSH sandbox and approval rules; Agent-native tools keep their own rules.'
+  if (names.has('skill')) {
+    return `${base} Load listed DSH host skills with the "skill" tool; do not invoke them through native skill loaders or copy them into native skill directories.`
+  }
+  if (names.has(RUN_CODE_NAME)) {
+    return `${base} Use a DSH skill only if declared in the host SDK, through "${RUN_CODE_NAME}" as documented; do not invoke DSH skills through native skill loaders or copy them into native skill directories.`
+  }
+  return base
 }
 
 function schemaValueKey(schemas: readonly ToolSchema[]): string {

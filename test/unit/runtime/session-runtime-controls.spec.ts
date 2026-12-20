@@ -507,3 +507,33 @@ it('keeps the injected projection when the original prompt completes after the s
   await send('follow up', 'CONTEXT_B')
   expect(heard.at(-1)).toBe('follow up')
 })
+
+it('never injects prompt-stream MCP instructions or discard notices for handshake-only leases across reconnects', async () => {
+  const lease: AcpMcpLease = {
+    omitPromptInstructions: true,
+    signal: new AbortController().signal,
+    servers: [],
+    beginPrompt() {},
+    endPrompt() {},
+    close: async () => {},
+  }
+  const runtime = await fixture(false, undefined, lease, true)
+  const send = async (input: string) => {
+    const message = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: input }] })
+    const prepared = await prepareAcpPrompt([message], {
+      imageEnabled: false,
+      signal: new AbortController().signal,
+    })
+    let text = ''
+    await runtime.prompt(prepared.content, ({ update }) => {
+      if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') text += update.content.text
+    })
+    return text
+  }
+
+  expect(await send('first turn')).toBe('first turn')
+  expect(await send('second turn')).toBe('second turn')
+  await runtime.close()
+  expect(await runtime.restore({ agentSessionId: 'parent' })).toBe('loaded')
+  expect(await send('after restore')).toBe('after restore')
+})

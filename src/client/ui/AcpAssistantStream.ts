@@ -43,6 +43,7 @@ import { ActivityAnchorSubscriptions } from './activity-anchor-subscriptions.ts'
 import {
   activityData,
   activityWindowKey,
+  hasNormalizableAcpFileLinks,
   normalizeAcpChatNodes,
   type ActivityWindow,
   type AcpNormalizationCacheEntry,
@@ -357,11 +358,15 @@ function NormalizedChat({
   const group = ctx.uiConversation.groups.forTarget('chat')
   const hasAcp =
     view !== undefined &&
-    [...anchors].some(([key, data]) => {
+    ([...anchors].some(([key, data]) => {
       if (!data.historicalLookup) return true
       const window = visibleWindows.get(key)
       return window !== undefined && !window.unavailable && window.rows.length > 0
-    })
+    }) ||
+      selectedChat.nodes.some(
+        (node) =>
+          node.kind === 'assistant-step' && activityData(node) !== undefined && hasNormalizableAcpFileLinks(node),
+      ))
   const committedProjection = projectionRef.current
   const projection = !hasAcp
     ? undefined

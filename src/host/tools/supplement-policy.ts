@@ -2,13 +2,11 @@ import { RUN_CODE_NAME } from '@deepseek-ai/dsh-tools'
 import { effectiveRuntimeOf, type AcpAgentId, type AcpStubAgentConfig } from '../../contract/agent-config.ts'
 import type { ResolvedAcpSupplements } from '../../contract/supplements.ts'
 
-/** Layer 1: Always-on DSH host base tools exposed to every ACP route. */
-export const ALWAYS_ON_HOST_TOOLS: ReadonlySet<string> = new Set([
-  'present',
-  'ask_user_question',
-  'todo_write',
-  'skill',
-])
+/** Layer 1: Always-on DSH host base tools exposed to every ACP route (skill is dynamically gated on hasHostSkills). */
+export const ALWAYS_ON_HOST_TOOLS: ReadonlySet<string> = new Set(['present', 'ask_user_question', 'todo_write'])
+
+/** Bundled DSH skills always masked in ACP sessions regardless of toggle state. */
+export const ALWAYS_EXCLUDED_ACP_SKILLS: ReadonlySet<string> = new Set(['dsh-upgrade-plugin'])
 
 /** Layer 1: DSH MCP resource tools registered by @deepseek-ai/dsh-mcp-resources. */
 export const HOST_MCP_RESOURCE_TOOLS: ReadonlySet<string> = new Set([
@@ -42,6 +40,10 @@ export interface AcpSupplementPolicyState {
   readonly supportsSessionFork: boolean
   readonly supplements: ResolvedAcpSupplements
   readonly createAgentSessionEnabled: boolean
+  /** Whether at least one non-masked DSH host skill is available (defaults to true when omitted). */
+  readonly hasHostSkills?: boolean
+  /** Whether the peer natively consumes MCP initialize.instructions (e.g. antigravity/codex/claude/opencode). */
+  readonly nativeMcpHandshake?: boolean
 }
 
 export type ReadAcpSupplementPolicy = () => AcpSupplementPolicyState
@@ -61,8 +63,9 @@ export function isHostMcpTool(name: string): boolean {
  * so ACP backends keep native priority for file/shell/search/web-search/plan/goal/subagent work.
  */
 export function isToolAllowedByAcpSupplementPolicy(name: string, policy: AcpSupplementPolicyState): boolean {
-  // Layer 1: Always-on host base + external MCP connector tools
+  // Layer 1: Always-on host base + dynamically gated skill loader + external MCP connector tools
   if (ALWAYS_ON_HOST_TOOLS.has(name) || isHostMcpTool(name)) return true
+  if (name === 'skill') return policy.hasHostSkills !== false
 
   // Layer 2: Automatic backend-gap supplements
   if (name === 'web_fetch') return policy.runtime !== 'antigravity'
@@ -114,7 +117,108 @@ export function acpSupplementPolicyKey(policy: AcpSupplementPolicyState): string
     policy.supplements.schedule,
     policy.supplements.cordisInspect,
     policy.supplements.agyReadImageFallback,
+    policy.hasHostSkills !== false,
   ])
+}
+
+/**
+ * Built-in DSH skills masked from ACP sessions under the current supplement policy.
+ * Always hides `dsh-upgrade-plugin` (requires blocked `plugin_manager` / internal app.asar),
+ * hides `office` unless office supplement is on, hides `dsh-doc` unless cordisInspect is on,
+ * and hides `computer-use` unless `cua_run_code` is active in the session.
+ */
+export function excludedAcpBuiltInSkills(
+  policy: Pick<AcpSupplementPolicyState, 'supplements'>,
+  hasCuaTool: boolean,
+): Set<string> {
+  const excluded = new Set<string>(ALWAYS_EXCLUDED_ACP_SKILLS)
+  if (!policy.supplements.office) excluded.add('office')
+  if (!policy.supplements.cordisInspect) excluded.add('dsh-doc')
+  if (!hasCuaTool) excluded.add('computer-use')
+  return excluded
+}
+
+const SKILL_CATALOG_LINE_RE = /^\s*-\s+`([^`]+)`\s*:/
+
+/** Extract listed skill names from an `<available_skills>` snapshot text; undefined if no block is present. */
+export function extractSkillCatalogNamesFromText(text: string): readonly string[] | undefined {
+  const blockMatch = /<available_skills>([\s\S]*?)<\/available_skills>/.exec(text)
+  if (blockMatch === null) return undefined
+  const names: string[] = []
+  for (const line of (blockMatch[1] ?? '').split('\n')) {
+    const match = SKILL_CATALOG_LINE_RE.exec(line)
+    if (match !== null) names.push(match[1]!)
+  }
+  return names
+}
+
+/** Extract listed skill names from the newest valid `skill-catalog` message in a message sequence. */
+export function extractSkillCatalogNamesFromMessages(
+  messages: readonly { readonly source?: unknown; readonly content?: unknown }[],
+): readonly string[] | undefined {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    const source = message?.source
+    if (typeof source !== 'object' || source === null || !('kind' in source) || source.kind !== 'skill-catalog') {
+      continue
+    }
+    const entries = (source as { readonly entries?: unknown }).entries
+    if (Array.isArray(entries)) {
+      const names: string[] = []
+      let valid = true
+      for (const entry of entries) {
+        if (typeof entry !== 'object' || entry === null || typeof (entry as { name?: unknown }).name !== 'string') {
+          valid = false
+          break
+        }
+        names.push((entry as { name: string }).name)
+      }
+      if (valid) return names
+    }
+    if (Array.isArray(message?.content)) {
+      const text = (message.content as readonly { readonly type?: unknown; readonly text?: unknown }[])
+        .flatMap((block) => (block?.type === 'text' && typeof block.text === 'string' ? [block.text] : []))
+        .join('\n')
+      const fromText = extractSkillCatalogNamesFromText(text)
+      if (fromText !== undefined) return fromText
+    }
+  }
+  return undefined
+}
+
+/** Extract listed skill names from a `skill-catalog` model-context snapshot list. */
+export function extractSkillCatalogNamesFromSnapshots(
+  snapshots: readonly { readonly source: string; readonly text: string }[] | undefined,
+): readonly string[] | undefined {
+  if (snapshots === undefined) return undefined
+  const catalog = snapshots.find((snapshot) => snapshot.source === 'skill-catalog')
+  return catalog === undefined ? undefined : extractSkillCatalogNamesFromText(catalog.text)
+}
+
+/**
+ * Determine whether the ACP session has at least one usable DSH host skill after masking
+ * built-in excluded skills and native `.agents/skills` overlaps.
+ */
+export function resolveHasHostSkills(input: {
+  readonly supplements: ResolvedAcpSupplements
+  readonly candidateTools?: Iterable<string>
+  readonly catalogSkillNames?: readonly string[]
+  readonly probedSkillNames?: readonly string[]
+  readonly nativeAgentsSkills?: ReadonlySet<string>
+}): boolean {
+  if (input.supplements.office || input.supplements.cordisInspect) return true
+  if (input.candidateTools !== undefined) {
+    for (const name of input.candidateTools) {
+      if (name === 'cua_run_code') return true
+    }
+  }
+  const skillNames = input.catalogSkillNames ?? input.probedSkillNames
+  if (skillNames === undefined) return true
+  const excluded = excludedAcpBuiltInSkills({ supplements: input.supplements }, false)
+  if (input.nativeAgentsSkills !== undefined) {
+    for (const name of input.nativeAgentsSkills) excluded.add(name)
+  }
+  return skillNames.some((name) => !excluded.has(name))
 }
 
 /**
@@ -127,6 +231,12 @@ export function blockedAcpSkillReason(
   availableTools: { has(name: string): boolean },
 ): string | undefined {
   const name = typeof skillName === 'string' ? skillName.trim() : ''
+  if (name === 'dsh-upgrade-plugin') {
+    return 'DSH skill "dsh-upgrade-plugin" is unavailable in ACP sessions because plugin_manager is withheld and host upgrades are managed outside ACP.'
+  }
+  if (name === 'dsh-doc' && !policy.supplements.cordisInspect) {
+    return 'DSH skill "dsh-doc" is disabled because DSH host runtime inspection (cordis_inspect) is turned off in ACP settings. Enable "DSH host runtime inspection" in ACP host supplements to load this skill.'
+  }
   if (name === 'office' && !policy.supplements.office) {
     return 'DSH skill "office" is disabled because the Office host supplement is turned off in ACP settings. Enable "Office document processing" in ACP host supplements to load this skill and its document_* tools.'
   }

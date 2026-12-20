@@ -46,6 +46,8 @@ export interface AcpMcpLease {
   /** Run-local HMAC alias exposed only to the opt-in live-test trace sink. */
   readonly diagnosticLeaseId?: string
   readonly instructions?: string
+  /** True when the peer reads MCP initialize.instructions natively and should not receive duplicate prompt-stream instructions. */
+  readonly omitPromptInstructions?: boolean
   readonly servers: readonly acp.McpServer[]
   /** Current, unambiguous Host definitions covered by this project's explicit OpenCode choices. */
   openCodeProjectToolNames?(): readonly string[]

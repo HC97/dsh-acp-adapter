@@ -161,4 +161,75 @@ describe('native system prompt boundary', () => {
     expect(shouldKeepHostSystemSection('tool:forge', new Set(['forge_list_prs']))).toBe(true)
     expect(shouldKeepHostSystemSection('tool:forge', agyDefault)).toBe(false)
   })
+
+  it('strips harness-dev-context leaks, prunes native CLI wrappers, and simplifies @path and present sections under ACP filter', () => {
+    const messages = [
+      section('harness:identity', 'You are an AI agent powered by DeepSeek Harness.'),
+      section('harness:source', 'The DeepSeek Harness implementation checkout is at /Applications/app.asar.'),
+      section('app:web-surface', 'When the user refers to "this page", "this GUI", or "this app" they mean this GUI.'),
+      section('deployment:persona-prefix', 'You are a coding agent running inside DSH.'),
+      section('deployment:persona-suffix', 'Always follow deployment suffix rules.'),
+      section('behavior:progress-updates', 'Send brief progress updates every step.'),
+      section(
+        'context:file-reference',
+        'Tokens prefixed with @ are paths. Anything else is a file: use the read tool when its contents are needed.',
+      ),
+      section(
+        'ui:deliverable-file-references',
+        'Use ![Description](</absolute/path/to/image.png>). Link every mention of an existing file with #L24.',
+      ),
+    ]
+
+    // Unfiltered behavior stays 100% intact for non-ACP / direct callers.
+    const unfiltered = hostSystemPrompt({ messages })
+    expect(unfiltered).toContain('app.asar')
+    expect(unfiltered).toContain('this page')
+    expect(unfiltered).toContain('You are a coding agent')
+    expect(unfiltered).toContain('use the read tool')
+    expect(unfiltered).toContain('Link every mention of an existing file')
+
+    // Native CLI filter (AGY/Codex/Claude/OpenCode) with `present` allowed:
+    const nativeMinimal = hostSystemPrompt(
+      { messages },
+      { allowedTools: new Set(['present', 'ask_user_question', 'todo_write']), minimalNativeCli: true },
+    )
+    expect(nativeMinimal).toBe(
+      [
+        'Tokens prefixed with @ (or @"..." when containing spaces) are workspace-relative or absolute paths explicitly referenced by the user in the DSH composer.',
+        'The client for this conversation is DeepSeek Harness.',
+        'Call present only to publish standalone deliverable files (such as images, documents, spreadsheets, or archives) as previewable cards in DSH, not to list edited source files.',
+      ].join('\n\n'),
+    )
+    for (const removed of [
+      'app.asar',
+      'this page',
+      'You are a coding agent',
+      'deployment suffix',
+      'progress updates',
+      'use the read tool',
+      '#L24',
+    ]) {
+      expect(nativeMinimal).not.toContain(removed)
+    }
+
+    // Without `present`, `ui:deliverable-file-references` is removed completely.
+    const withoutPresent = hostSystemPrompt(
+      { messages },
+      { allowedTools: new Set(['ask_user_question', 'todo_write']), minimalNativeCli: true },
+    )
+    expect(withoutPresent).not.toContain('Call present only')
+    expect(shouldKeepHostSystemSection('ui:deliverable-file-references', new Set(['todo_write']), true)).toBe(false)
+
+    // Non-minimal ACP backend (e.g. Devin) still drops harness:source / app:web-surface, but keeps persona/progress.
+    const devinFiltered = hostSystemPrompt(
+      { messages },
+      { allowedTools: new Set(['present']), minimalNativeCli: false },
+    )
+    expect(devinFiltered).not.toContain('app.asar')
+    expect(devinFiltered).not.toContain('this page')
+    expect(devinFiltered).toContain('You are a coding agent')
+    expect(devinFiltered).toContain('Send brief progress updates every step.')
+    expect(devinFiltered).toContain('Call present only to publish standalone deliverable files')
+    expect(devinFiltered).not.toContain('use the read tool')
+  })
 })

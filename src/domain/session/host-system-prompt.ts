@@ -3,7 +3,23 @@ import type { GenerateOptions, RequestMessage } from '@deepseek-ai/dsh-llm'
 export interface HostSystemPromptFilter {
   /** Exact DSH tool names exposed to the ACP session for this step. */
   readonly allowedTools?: ReadonlySet<string>
+  /** Omit persona and progress wrappers that duplicate native CLI system prompts. */
+  readonly minimalNativeCli?: boolean
 }
+
+const ACP_FILE_REFERENCE_PROMPT =
+  'Tokens prefixed with @ (or @"..." when containing spaces) are workspace-relative or absolute paths explicitly referenced by the user in the DSH composer.'
+
+const ACP_DELIVERABLE_PRESENT_PROMPT =
+  'Call present only to publish standalone deliverable files (such as images, documents, spreadsheets, or archives) as previewable cards in DSH, not to list edited source files.'
+
+const NATIVE_CLI_OMITTED_SECTIONS: ReadonlySet<string> = new Set([
+  'deployment:persona-prefix',
+  'deployment:persona-suffix',
+  'behavior:progress-updates',
+])
+
+const ALWAYS_OMITTED_ACP_SECTIONS: ReadonlySet<string> = new Set(['harness:source', 'app:web-surface'])
 
 const hasAnyTool = (allowed: ReadonlySet<string>, names: readonly string[]): boolean =>
   names.some((name) => allowed.has(name))
@@ -18,13 +34,20 @@ const hasToolPrefix = (allowed: ReadonlySet<string>, prefix: string): boolean =>
  * given the exact set of DSH tools bridged into this session.
  * Prevents hallucinated tool calls when DSH standard-preset tools are withheld from ACP routes.
  */
-export function shouldKeepHostSystemSection(name: string, allowedTools: ReadonlySet<string>): boolean {
+export function shouldKeepHostSystemSection(
+  name: string,
+  allowedTools: ReadonlySet<string>,
+  minimalNativeCli = false,
+): boolean {
+  if (ALWAYS_OMITTED_ACP_SECTIONS.has(name)) return false
+  if (minimalNativeCli && NATIVE_CLI_OMITTED_SECTIONS.has(name)) return false
+  if (name === 'ui:deliverable-file-references') return allowedTools.has('present')
+
   if (
     name === 'harness:identity' ||
     name === 'deployment:persona-prefix' ||
     name === 'deployment:persona-suffix' ||
     name === 'behavior:progress-updates' ||
-    name === 'ui:deliverable-file-references' ||
     name === 'context:file-reference' ||
     name === 'sidechat:policy' ||
     name.startsWith('mcp:')
@@ -141,13 +164,24 @@ export function hostSystemPrompt(
   if (options.system !== undefined) return options.system
   const { legacy, sections } = systemSources(options.messages)
   const allowedTools = filter?.allowedTools
+  const minimalNativeCli = filter?.minimalNativeCli === true
   const ordered = [...sections]
-    .filter(([name]) => allowedTools === undefined || shouldKeepHostSystemSection(name, allowedTools))
+    .filter(([name]) => {
+      if (filter === undefined) return true
+      if (allowedTools !== undefined) return shouldKeepHostSystemSection(name, allowedTools, minimalNativeCli)
+      if (ALWAYS_OMITTED_ACP_SECTIONS.has(name)) return false
+      if (minimalNativeCli && NATIVE_CLI_OMITTED_SECTIONS.has(name)) return false
+      return true
+    })
     .sort(([a, left], [b, right]) => left.order - right.order || (a < b ? -1 : a > b ? 1 : 0))
   const instructions = ordered.map(([name, section]) => {
     // ACP already has its own Agent identity. Attribute only the stock Host opener to its client.
     if (name === 'harness:identity' && section.text === 'You are an AI agent powered by DeepSeek Harness.')
       return 'The client for this conversation is DeepSeek Harness.'
+    if (filter !== undefined) {
+      if (name === 'context:file-reference') return ACP_FILE_REFERENCE_PROMPT
+      if (name === 'ui:deliverable-file-references') return ACP_DELIVERABLE_PRESENT_PROMPT
+    }
     return section.text
   })
   return [legacy, ...instructions].filter((text) => text !== '').join('\n\n')

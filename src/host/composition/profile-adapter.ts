@@ -166,13 +166,17 @@ import type {
   AcpSidecar,
 } from '../../persistence/sidecar.ts'
 import type { AcpSessionForkReason, AcpTerminalAuditData } from '../../domain/policy/events.ts'
-import { hostSystemPrompt } from '../../domain/session/host-system-prompt.ts'
+import { hostSystemPrompt, type HostSystemPromptFilter } from '../../domain/session/host-system-prompt.ts'
 import { AcpPromptContentError, prepareAcpPrompt, skillRouteForTools } from '../../domain/session/prompt-content.ts'
 import {
+  excludedAcpBuiltInSkills,
+  extractSkillCatalogNamesFromMessages,
+  extractSkillCatalogNamesFromSnapshots,
   hasNativeAgentsSkills,
   hasNativeWorkspaceInstructions,
   isNativeAgentsSkillEntry,
   resolveAcpSupplementTools,
+  resolveHasHostSkills,
   type AcpSupplementPolicyState,
 } from '../tools/supplement-policy.ts'
 import { generatedContextBlock, type AcpPromptProjection } from '../../runtime/text-block-boundary.ts'
@@ -389,6 +393,17 @@ export class AcpProfileAdapter extends LlmAdapter {
   private readonly handoffs = new Map<string, HandoffOwner>()
   private readonly recovery: ProfileRecovery
   private readonly deliveredHostInstructions = new WeakMap<AcpProfileRuntime, string>()
+  private readonly deliveredContextKinds = new WeakMap<
+    AcpProfileRuntime,
+    ReadonlySet<'runtime-context' | 'skill-catalog'>
+  >()
+  private readonly sessionSkillsCache = new Map<
+    string,
+    {
+      readonly nativeAgentsSkills: ReadonlySet<string>
+      readonly discoveredSkillNames: readonly string[]
+    }
+  >()
 
   constructor(
     readonly profileId: string,
@@ -437,7 +452,11 @@ export class AcpProfileAdapter extends LlmAdapter {
     continuity?: AcpHostContinuity,
     private readonly namedSteps?: NamedModelSteps,
     private readonly reviewIntents?: ApprovalReviewIntents,
-    private readonly readSupplementPolicy?: (capabilities?: acp.AgentCapabilities) => AcpSupplementPolicyState,
+    private readonly readSupplementPolicy?: (
+      capabilities?: acp.AgentCapabilities,
+      sessionId?: string,
+      schemas?: readonly ToolSchema[],
+    ) => AcpSupplementPolicyState,
   ) {
     super()
     this.ledger = new DispatchLedger(ledgerStore)
@@ -518,6 +537,14 @@ export class AcpProfileAdapter extends LlmAdapter {
 
   override providerInfo(provider: string): LlmProviderInfo {
     return { id: provider, name: `${this.readConfig()?.name ?? this.profileId} · ACP` }
+  }
+
+  /** Latest host-probed skill summary for a live session, consumed by the MCP bridge policy reader. */
+  cachedSessionSkills(
+    sessionId: string,
+  ):
+    { readonly nativeAgentsSkills: ReadonlySet<string>; readonly discoveredSkillNames: readonly string[] } | undefined {
+    return this.sessionSkillsCache.get(sessionId)
   }
 
   /** An idle bound connection can establish a missing capability without starting a process. */
@@ -1936,10 +1963,14 @@ export class AcpProfileAdapter extends LlmAdapter {
         }
         const setupOriginal = originalSessionSetup(options.signal, reconnectSignal, () => runtime.close())
         let promptSystem: string | undefined
+        const promptSignalForPrep = options.signal ?? new AbortController().signal
         // Capability negotiation is deliberately before session/new, restore,
         // WAL, or prompt. Invalid/unsupported input therefore cannot create an
         // ACP session or a durable dispatch record.
         try {
+          // Probe host skills before initialize() so the initial MCP bridge and
+          // connectionNeedsRefresh() already know whether any non-masked DSH host skills exist.
+          await self.probeSessionSkills(sessionKey, profile, runtimeCwd, promptSignalForPrep)
           // Only the real runtime exposes the side-effect-free initialize seam.
           // Legacy test/embedding runtimes must not be started here: start() may
           // create session/new, and doing it before fork/restore both duplicates
@@ -1990,19 +2021,15 @@ export class AcpProfileAdapter extends LlmAdapter {
           persistedRecovery = await durableSidecar.readRecoveryState(sessionKey as never)
           forceBlank = persistedRecovery?.lastUserAction === 'rebind-blank'
           const modelContextSnapshots = session?.currentModelContextSnapshots?.()
-          const promptSignalForPrep = options.signal ?? new AbortController().signal
-          const promptFilters = await self.prepareHostPromptFilters(
+          const promptFilters = self.resolveHostPromptFilters(
             sessionKey,
             profile,
             options.tools,
             runtime.agentCapabilities,
-            runtimeCwd,
-            promptSignalForPrep,
+            messages,
+            modelContextSnapshots,
           )
-          promptSystem = hostSystemPrompt(
-            options,
-            promptFilters.allowedTools === undefined ? undefined : { allowedTools: promptFilters.allowedTools },
-          )
+          promptSystem = hostSystemPrompt(options, promptFilters.hostSystemPromptFilter)
           const previous =
             runtime.acpSessionId === undefined || self.runtimeBindings.get(runtime)?.historyContinuationSource
               ? await durableSidecar.readLatestBinding(sessionKey as never)
@@ -2018,6 +2045,8 @@ export class AcpProfileAdapter extends LlmAdapter {
                 live.sessionCapabilities?.resume == null))
           const deliveredSystem =
             forceBlank || preparingHistory ? undefined : self.deliveredHostInstructions.get(runtime)
+          const priorDeliveredContextKinds =
+            forceBlank || preparingHistory ? undefined : self.deliveredContextKinds.get(runtime)
           // A session that ACP never executed may already hold conversation:
           // another plugin answered this route, or an earlier turn failed
           // before any Agent session existed. Its first Agent session receives
@@ -2037,6 +2066,12 @@ export class AcpProfileAdapter extends LlmAdapter {
             ...(deliveredSystem === promptSystem ? {} : { system: promptSystem }),
             ...(modelContextSnapshots === undefined ? {} : { modelContextSnapshots }),
             ...(promptFilters.omitAgentInstructions ? { omitAgentInstructions: true } : {}),
+            ...(promptFilters.stripHarnessDevContext ? { stripHarnessDevContext: true } : {}),
+            ...(promptFilters.stripWorkingDirectoryContext ? { stripWorkingDirectoryContext: true } : {}),
+            ...(promptFilters.omitTimeContext ? { omitTimeContext: true } : {}),
+            ...(promptFilters.suppressEmptySkillCatalog ? { suppressEmptySkillCatalog: true } : {}),
+            ...(promptFilters.suppressRedundantSnapshotWrapper ? { suppressRedundantSnapshotWrapper: true } : {}),
+            ...(priorDeliveredContextKinds === undefined ? {} : { priorDeliveredContextKinds }),
             ...(promptFilters.excludedSkills === undefined ? {} : { excludedSkills: promptFilters.excludedSkills }),
             ...(!promptFilters.omitAgentInstructions && (forceBlank || preparingHistory || undeliveredStart)
               ? { reboundAgentInstructions: options.messages }
@@ -3160,15 +3195,27 @@ export class AcpProfileAdapter extends LlmAdapter {
         let remoteSettled = false
         let steeringInstructionsPending = false
         let hostInstructionOutcome: 'pending' | 'succeeded' | 'failed' = 'pending'
+        let promptDeliveredContextKinds: ReadonlySet<'runtime-context' | 'skill-catalog'> | undefined =
+          validatedPrompt.deliveredContextKinds
         const updateDeliveredHostInstructions = (): void => {
           if (
             hostInstructionOutcome === 'succeeded' &&
             !steeringInstructionsPending &&
             !promptSignal.aborted &&
             promptSystem !== undefined
-          )
+          ) {
             self.deliveredHostInstructions.set(runtime, promptSystem)
-          else self.deliveredHostInstructions.delete(runtime)
+            if (promptDeliveredContextKinds !== undefined) {
+              self.deliveredContextKinds.set(runtime, promptDeliveredContextKinds)
+            }
+          } else {
+            self.deliveredHostInstructions.delete(runtime)
+            if (promptDeliveredContextKinds !== undefined && promptDeliveredContextKinds.size > 0) {
+              const merged = new Set(self.deliveredContextKinds.get(runtime))
+              for (const kind of promptDeliveredContextKinds) merged.add(kind)
+              self.deliveredContextKinds.set(runtime, merged)
+            }
+          }
         }
         let teammateReportEligible = true
         let teammateReportConfirmed = false
@@ -3225,22 +3272,27 @@ export class AcpProfileAdapter extends LlmAdapter {
             if (nextProof?.turn !== admissionProof?.turn) return false
             steeringReferences = admitAcpInput(self.hostRoot, sessionKey, nextMessages)
             const modelContextSnapshots = session?.currentModelContextSnapshots?.()
-            const nextFilters = await self.prepareHostPromptFilters(
+            await self.probeSessionSkills(sessionKey, profile, runtimeCwd, promptSignal)
+            const nextFilters = self.resolveHostPromptFilters(
               sessionKey,
               profile,
               nextOptions.tools,
               runtime.agentCapabilities,
-              runtimeCwd,
-              promptSignal,
+              nextMessages,
+              modelContextSnapshots,
             )
-            nextSystem = hostSystemPrompt(
-              nextOptions,
-              nextFilters.allowedTools === undefined ? undefined : { allowedTools: nextFilters.allowedTools },
-            )
+            nextSystem = hostSystemPrompt(nextOptions, nextFilters.hostSystemPromptFilter)
+            const priorDeliveredContextKinds = self.deliveredContextKinds.get(runtime)
             nextPrompt = await prepareAcpPrompt(nextMessages, {
               ...(promptSystem === nextSystem ? {} : { system: nextSystem }),
               ...(modelContextSnapshots === undefined ? {} : { modelContextSnapshots }),
               ...(nextFilters.omitAgentInstructions ? { omitAgentInstructions: true } : {}),
+              ...(nextFilters.stripHarnessDevContext ? { stripHarnessDevContext: true } : {}),
+              ...(nextFilters.stripWorkingDirectoryContext ? { stripWorkingDirectoryContext: true } : {}),
+              ...(nextFilters.omitTimeContext ? { omitTimeContext: true } : {}),
+              ...(nextFilters.suppressEmptySkillCatalog ? { suppressEmptySkillCatalog: true } : {}),
+              ...(nextFilters.suppressRedundantSnapshotWrapper ? { suppressRedundantSnapshotWrapper: true } : {}),
+              ...(priorDeliveredContextKinds === undefined ? {} : { priorDeliveredContextKinds }),
               ...(nextFilters.excludedSkills === undefined ? {} : { excludedSkills: nextFilters.excludedSkills }),
               skillRoute: skillRouteForTools(nextFilters.effectiveTools),
               imageEnabled: runtime.agentCapabilities?.promptCapabilities?.image === true,
@@ -3286,9 +3338,11 @@ export class AcpProfileAdapter extends LlmAdapter {
             const previousSuccessfulToolResultConfirmed = successfulToolResultConfirmed
             const previousRemoteCancellationHook = remoteCancellationHook
             const previousSystem = promptSystem
+            const previousContextKinds = promptDeliveredContextKinds
             const restoreSegment = reply.holdSteeringBoundary()
             restoreProjection = (): void => {
               promptSystem = previousSystem
+              promptDeliveredContextKinds = previousContextKinds
               steeringInstructionsPending = false
               updateDeliveredHostInstructions()
               remoteCancellationHook = previousRemoteCancellationHook
@@ -3349,6 +3403,7 @@ export class AcpProfileAdapter extends LlmAdapter {
             return false
           }
           promptSystem = nextSystem
+          promptDeliveredContextKinds = nextPrompt.deliveredContextKinds
           steeringInstructionsPending = false
           // The old prompt may have completed while this ACK was in flight.
           // Its settlement never waits for the steering response.
@@ -4941,6 +4996,7 @@ export class AcpProfileAdapter extends LlmAdapter {
     await this.sessionControls.close()
     this.admittedToolSchemas.clear()
     this.admittedToolSchemaOwners.clear()
+    this.sessionSkillsCache.clear()
     const keys = [...this.runtimes.keys()]
     const runtimes = [...this.runtimes.entries()]
     this.runtimes.clear()
@@ -5046,6 +5102,7 @@ export class AcpProfileAdapter extends LlmAdapter {
       if (this.admittedToolSchemaOwners.get(session.id) === owner) {
         this.admittedToolSchemaOwners.delete(session.id)
         this.admittedToolSchemas.delete(session.id)
+        this.sessionSkillsCache.delete(session.id)
       }
     } finally {
       releaseControls()
@@ -5081,6 +5138,7 @@ export class AcpProfileAdapter extends LlmAdapter {
     if (owner === undefined || this.admittedToolSchemaOwners.get(sessionId) === owner) {
       this.admittedToolSchemaOwners.delete(sessionId)
       this.admittedToolSchemas.delete(sessionId)
+      this.sessionSkillsCache.delete(sessionId)
     }
   }
 
@@ -5276,65 +5334,126 @@ export class AcpProfileAdapter extends LlmAdapter {
     }
   }
 
-  private async prepareHostPromptFilters(
+  private async probeSessionSkills(
+    sessionId: string,
+    profile: AcpStubAgentConfig,
+    cwd: string | undefined,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (this.hostRoot === undefined) return
+    const skillsService = this.hostRoot.get('skills', false) as
+      | {
+          list?: (options: {
+            readonly cwd?: string
+            readonly scope?: unknown
+            readonly signal?: AbortSignal
+          }) => Promise<readonly { readonly name: string; readonly source?: string; readonly path?: string }[]>
+        }
+      | undefined
+    if (typeof skillsService?.list !== 'function') return
+    const agent = this.hostRoot.get('agents', false)?.get(sessionId as never)
+    const deduplicateNative = hasNativeAgentsSkills(this.profileId, profile)
+    try {
+      const summaries = await skillsService.list({
+        ...(cwd ? { cwd } : {}),
+        ...(agent ? { scope: agent } : {}),
+        signal,
+      })
+      const nativeAgentsSkills = new Set<string>()
+      const discoveredSkillNames: string[] = []
+      for (const summary of summaries) {
+        discoveredSkillNames.push(summary.name)
+        if (deduplicateNative && isNativeAgentsSkillEntry(summary)) nativeAgentsSkills.add(summary.name)
+      }
+      this.sessionSkillsCache.set(sessionId, { nativeAgentsSkills, discoveredSkillNames })
+    } catch {
+      // Best-effort skill discovery and native .agents/skills deduplication; never block the turn.
+    }
+  }
+
+  private resolveHostPromptFilters(
     sessionId: string,
     profile: AcpStubAgentConfig,
     tools: readonly ToolSchema[] | undefined,
     capabilities: acp.AgentCapabilities | undefined,
-    cwd: string | undefined,
-    signal: AbortSignal,
-  ): Promise<{
+    messages: readonly UserMessage[],
+    modelContextSnapshots: readonly { readonly source: string; readonly text: string }[] | undefined,
+  ): {
     readonly allowedTools?: ReadonlySet<string>
     readonly effectiveTools: readonly ToolSchema[] | undefined
+    readonly hostSystemPromptFilter?: HostSystemPromptFilter
     readonly omitAgentInstructions: boolean
+    readonly stripHarnessDevContext: boolean
+    readonly stripWorkingDirectoryContext: boolean
+    readonly omitTimeContext: boolean
+    readonly suppressEmptySkillCatalog: boolean
+    readonly suppressRedundantSnapshotWrapper: boolean
     readonly excludedSkills?: ReadonlySet<string>
-  }> {
-    const policy = this.readSupplementPolicy?.(capabilities)
+  } {
+    const policy = this.readSupplementPolicy?.(capabilities, sessionId, tools)
+    const isNativeCli = hasNativeWorkspaceInstructions(this.profileId, profile)
+    const cachedSkills = this.sessionSkillsCache.get(sessionId)
+    const nativeAgentsSkills = hasNativeAgentsSkills(this.profileId, profile)
+      ? cachedSkills?.nativeAgentsSkills
+      : undefined
+    const catalogSkillNames =
+      extractSkillCatalogNamesFromMessages(messages) ?? extractSkillCatalogNamesFromSnapshots(modelContextSnapshots)
+    const effectiveHasHostSkills =
+      policy === undefined
+        ? undefined
+        : policy.hasHostSkills === false
+          ? false
+          : resolveHasHostSkills({
+              supplements: policy.supplements,
+              ...(tools === undefined ? {} : { candidateTools: tools.map((tool) => tool.name) }),
+              ...(catalogSkillNames === undefined ? {} : { catalogSkillNames }),
+              ...(cachedSkills === undefined ? {} : { probedSkillNames: cachedSkills.discoveredSkillNames }),
+              ...(nativeAgentsSkills === undefined ? {} : { nativeAgentsSkills }),
+            })
+    const effectivePolicy: AcpSupplementPolicyState | undefined =
+      policy === undefined
+        ? undefined
+        : {
+            ...policy,
+            ...(effectiveHasHostSkills === undefined ? {} : { hasHostSkills: effectiveHasHostSkills }),
+          }
     const allowedTools =
-      policy !== undefined && tools !== undefined
+      effectivePolicy !== undefined && tools !== undefined
         ? resolveAcpSupplementTools(
             tools.map((tool) => tool.name),
-            policy,
+            effectivePolicy,
           )
         : undefined
     const effectiveTools =
       allowedTools !== undefined && tools !== undefined ? tools.filter((tool) => allowedTools.has(tool.name)) : tools
-    const omitAgentInstructions = hasNativeWorkspaceInstructions(this.profileId, profile)
+    const hasCuaTool =
+      allowedTools !== undefined
+        ? allowedTools.has('cua_run_code')
+        : tools?.some((tool) => tool.name === 'cua_run_code') === true
     const excluded = new Set<string>()
-    if (policy !== undefined) {
-      if (!policy.supplements.office) excluded.add('office')
-      if (allowedTools !== undefined && !allowedTools.has('cua_run_code')) excluded.add('computer-use')
+    if (effectivePolicy !== undefined) {
+      for (const name of excludedAcpBuiltInSkills(effectivePolicy, hasCuaTool)) excluded.add(name)
     }
-    if (hasNativeAgentsSkills(this.profileId, profile) && this.hostRoot !== undefined) {
-      const skillsService = this.hostRoot.get('skills', false) as
-        | {
-            list?: (options: {
-              readonly cwd?: string
-              readonly scope?: unknown
-              readonly signal?: AbortSignal
-            }) => Promise<readonly { readonly name: string; readonly source?: string; readonly path?: string }[]>
-          }
-        | undefined
-      const agent = this.hostRoot.get('agents', false)?.get(sessionId as never)
-      if (typeof skillsService?.list === 'function') {
-        try {
-          const summaries = await skillsService.list({
-            ...(cwd ? { cwd } : {}),
-            ...(agent ? { scope: agent } : {}),
-            signal,
-          })
-          for (const summary of summaries) {
-            if (isNativeAgentsSkillEntry(summary)) excluded.add(summary.name)
-          }
-        } catch {
-          // Best-effort deduplication of native .agents/skills entries; never block the turn.
-        }
-      }
+    if (nativeAgentsSkills !== undefined) {
+      for (const name of nativeAgentsSkills) excluded.add(name)
     }
+    const hostSystemPromptFilter: HostSystemPromptFilter | undefined =
+      effectivePolicy !== undefined
+        ? {
+            ...(allowedTools === undefined ? {} : { allowedTools }),
+            ...(isNativeCli ? { minimalNativeCli: true } : {}),
+          }
+        : undefined
     return {
       ...(allowedTools === undefined ? {} : { allowedTools }),
       effectiveTools,
-      omitAgentInstructions,
+      ...(hostSystemPromptFilter === undefined ? {} : { hostSystemPromptFilter }),
+      omitAgentInstructions: isNativeCli,
+      stripHarnessDevContext: effectivePolicy !== undefined,
+      stripWorkingDirectoryContext: effectivePolicy !== undefined && isNativeCli,
+      omitTimeContext: isNativeCli && effectivePolicy !== undefined && !effectivePolicy.supplements.schedule,
+      suppressEmptySkillCatalog: effectivePolicy !== undefined,
+      suppressRedundantSnapshotWrapper: effectivePolicy !== undefined,
       ...(excluded.size > 0 ? { excludedSkills: excluded } : {}),
     }
   }

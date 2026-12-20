@@ -3,6 +3,8 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { UserMessage } from '@deepseek-ai/dsh-session'
 import {
   AcpPromptContentError,
+  countRemainingSkillCatalogEntries,
+  filterRuntimeContextText,
   filterSkillCatalogText,
   prepareAcpPrompt,
   reboundAgentInstructions,
@@ -631,5 +633,165 @@ describe('ACP skill catalog masking and workspace instruction deduplication', ()
     expect(combined).toContain('Solve the bug')
     expect(combined).not.toContain('Workspace AGENTS.md baseline')
     expect(combined).not.toContain('Workspace AGENTS.md current')
+  })
+
+  it('strips harness-dev-context lines and optional cwd from runtime-context, dropping empty reminders', () => {
+    const fullRuntimeContext = [
+      '<system-reminder>',
+      'The following information describes your current session:',
+      '',
+      'Current working directory: "/Users/colin/Workspace/demo".',
+      '',
+      'Current DeepSeek Harness implementation checkout: "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar".',
+      '',
+      'Current DeepSeek Harness Web GUI URL: "http://127.0.0.1:4567".',
+      '</system-reminder>',
+    ].join('\n')
+
+    expect(
+      filterRuntimeContextText(fullRuntimeContext, {
+        stripHarnessDevContext: true,
+        stripWorkingDirectory: true,
+      }),
+    ).toBe('')
+
+    const keepCwd = filterRuntimeContextText(fullRuntimeContext, {
+      stripHarnessDevContext: true,
+      stripWorkingDirectory: false,
+    })
+    expect(keepCwd).toContain('Current working directory: "/Users/colin/Workspace/demo".')
+    expect(keepCwd).not.toContain('implementation checkout')
+    expect(keepCwd).not.toContain('Web GUI URL')
+
+    const withExtra = [
+      '<system-reminder>',
+      'The following information describes your current session:',
+      '',
+      'Current working directory: "/Users/colin/Workspace/demo".',
+      '',
+      'Approval policy: on-request.',
+      '',
+      'Current DeepSeek Harness implementation checkout: "/app.asar".',
+      '</system-reminder>',
+    ].join('\n')
+    const cleanedExtra = filterRuntimeContextText(withExtra, {
+      stripHarnessDevContext: true,
+      stripWorkingDirectory: true,
+    })
+    expect(cleanedExtra).toContain('Approval policy: on-request.')
+    expect(cleanedExtra).not.toContain('Current working directory')
+    expect(cleanedExtra).not.toContain('app.asar')
+  })
+
+  it('suppresses empty skill-catalog, time-context, and redundant snapshot wrapper while emitting one revocation when prior skills turn off', async () => {
+    expect(countRemainingSkillCatalogEntries(catalogBody, new Set(['office', 'computer-use', 'workspace-lint']))).toBe(
+      1,
+    )
+    expect(
+      countRemainingSkillCatalogEntries(
+        catalogBody,
+        new Set(['office', 'computer-use', 'workspace-lint', 'dsh-host-only']),
+      ),
+    ).toBe(0)
+
+    const runtimeMsg = asContextUserMessage({
+      ...text(
+        [
+          '<system-reminder>',
+          'The following information describes your current session:',
+          '',
+          'Current working directory: "/repo".',
+          '',
+          'Current DeepSeek Harness implementation checkout: "/app.asar".',
+          '',
+          'Current DeepSeek Harness Web GUI URL: "http://127.0.0.1:4567".',
+          '</system-reminder>',
+        ].join('\n'),
+      ),
+      source: { kind: 'runtime-context' },
+    })
+    const timeMsg = asContextUserMessage({
+      ...text(
+        '<system-reminder>\nTime sampled while preparing turn 1, step 1: 2026-12-20T18:40:00Z\n</system-reminder>',
+      ),
+      source: { kind: 'time-context' },
+    })
+    const catalogMsg = skillCatalog(catalogBody)
+    const userMsg = text('Explain main.ts')
+    const allExcluded = new Set(['office', 'computer-use', 'workspace-lint', 'dsh-host-only'])
+
+    // Turn 1 with 0 remaining skills, cleaned empty runtime-context, and omitTimeContext:
+    const cleanFirstTurn = await prepareAcpPrompt([runtimeMsg, timeMsg, catalogMsg, userMsg], {
+      modelContextSnapshots: [
+        {
+          source: 'runtime-context',
+          id: String(runtimeMsg.id),
+          text: (runtimeMsg.content[0] as { text: string }).text,
+        },
+        { source: 'skill-catalog', id: String(catalogMsg.id), text: catalogBody },
+      ],
+      excludedSkills: allExcluded,
+      skillRoute: 'disabled',
+      stripHarnessDevContext: true,
+      stripWorkingDirectoryContext: true,
+      omitTimeContext: true,
+      suppressEmptySkillCatalog: true,
+      suppressRedundantSnapshotWrapper: true,
+      imageEnabled: false,
+      signal: new AbortController().signal,
+    })
+    expect(cleanFirstTurn.content).toEqual([{ type: 'text', text: 'Explain main.ts' }])
+    expect(cleanFirstTurn.projection?.prefixLength).toBe(0)
+    expect(cleanFirstTurn.deliveredContextKinds.size).toBe(0)
+
+    // Turn 1 with 1 remaining inline skill: delivers inline skill WITHOUT the redundant snapshot header
+    const withInlineSkill = await prepareAcpPrompt([runtimeMsg, catalogMsg, userMsg], {
+      modelContextSnapshots: [
+        {
+          source: 'runtime-context',
+          id: String(runtimeMsg.id),
+          text: (runtimeMsg.content[0] as { text: string }).text,
+        },
+        { source: 'skill-catalog', id: String(catalogMsg.id), text: catalogBody },
+      ],
+      excludedSkills: new Set(['office', 'computer-use', 'workspace-lint']),
+      skillRoute: 'direct',
+      stripHarnessDevContext: true,
+      stripWorkingDirectoryContext: true,
+      suppressEmptySkillCatalog: true,
+      suppressRedundantSnapshotWrapper: true,
+      imageEnabled: false,
+      signal: new AbortController().signal,
+    })
+    const inlineWire = withInlineSkill.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n')
+    expect(inlineWire).toContain('`dsh-host-only`')
+    expect(inlineWire).not.toContain('Replace prior DSH runtime-context')
+    expect(inlineWire).not.toContain('supplied below')
+    expect(withInlineSkill.deliveredContextKinds.has('skill-catalog')).toBe(true)
+
+    // Turn 2 revoking previously delivered skills: emits concise revocation notice once
+    const revokedTurn = await prepareAcpPrompt([userMsg], {
+      modelContextSnapshots: [{ source: 'skill-catalog', id: String(catalogMsg.id), text: catalogBody }],
+      excludedSkills: allExcluded,
+      skillRoute: 'disabled',
+      suppressEmptySkillCatalog: true,
+      suppressRedundantSnapshotWrapper: true,
+      priorDeliveredContextKinds: withInlineSkill.deliveredContextKinds,
+      imageEnabled: false,
+      signal: new AbortController().signal,
+    })
+    const revokedWire = revokedTurn.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n')
+    expect(revokedWire).toContain('no longer enabled')
+    expect(revokedWire).not.toContain('<available_skills>')
+    expect(revokedWire).not.toContain('Replace prior DSH runtime-context')
+    expect(revokedTurn.deliveredContextKinds.size).toBe(0)
+
+    // Keeping time-context when omitTimeContext is false (e.g. schedule enabled):
+    const withTime = await prepareAcpPrompt([timeMsg, userMsg], {
+      omitTimeContext: false,
+      imageEnabled: false,
+      signal: new AbortController().signal,
+    })
+    expect(withTime.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n')).toContain('Time sampled')
   })
 })

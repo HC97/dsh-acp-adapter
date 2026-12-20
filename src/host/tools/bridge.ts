@@ -72,6 +72,8 @@ import { createAcpLogger } from '../../domain/observability/logging.ts'
 import { uniqueOpenCodeProjectTools } from '../../runtime/process/opencode-project-permissions.ts'
 import { toolDiscoveryInstructions } from '../../agents/compatibility.ts'
 
+const NATIVE_MCP_HANDSHAKE_PROFILES: ReadonlySet<string> = new Set(['antigravity', 'codex', 'claude', 'opencode'])
+
 const TEAM_TOOLS = [
   'subagent',
   'subagent_fork',
@@ -408,7 +410,12 @@ export async function createDshToolBridge(
   if (bridge === undefined || agents === undefined) return undefined
   const { tools, agent, teamContext, definitions, visible } = bridge
   const isPtcRoot = definitions.size === 1 && definitions.has(RUN_CODE_NAME)
-  const hasTeams = teamContext !== undefined
+  const hasTeams = teamContext !== undefined && TEAM_TOOLS.some((name) => definitions.has(name))
+  const initialPolicy = readSupplementPolicy?.()
+  const omitPromptInstructions =
+    readSupplementPolicy !== undefined &&
+    (NATIVE_MCP_HANDSHAKE_PROFILES.has(wireProfile ?? '') ||
+      (wireProfile === undefined && initialPolicy?.nativeMcpHandshake === true))
   const lifetime = new AbortController()
   // OpenCode grants the MCP action by name before DSH resolves the target for each call.
   const localProjectTools = bridge.readProjectTools().filter((name) => {
@@ -1342,7 +1349,11 @@ export async function createDshToolBridge(
       if (readSupplementPolicy === undefined) return false
       return acpSupplementPolicyKey(readSupplementPolicy()) !== bridge.policyKey
     },
-    instructions: `Current DSH tools connection: MCP server ${serverName}. ${toolDiscoveryInstructions(wireProfile)} ${scopedInstructions} Keep this address and caller identity within this session.${hasTeams ? ' Agent names resolve within the caller’s subagent tree.' : ''} To yield, give a brief progress update and end your response to receive pending DSH messages.`,
+    ...(omitPromptInstructions
+      ? { omitPromptInstructions: true }
+      : {
+          instructions: `Current DSH tools connection: MCP server ${serverName}. ${toolDiscoveryInstructions(wireProfile)} ${scopedInstructions} Keep this address and caller identity within this session.${hasTeams ? ' Agent names resolve within the caller’s subagent tree.' : ''} To yield, give a brief progress update and end your response to receive pending DSH messages.`,
+        }),
     servers,
     ...(diagnosticLeaseId === undefined ? {} : { diagnosticLeaseId }),
     beginPrompt(signal, reportCallback, promptOrdinal, concludedCallback, bodySignal, successfulToolResultCallback) {

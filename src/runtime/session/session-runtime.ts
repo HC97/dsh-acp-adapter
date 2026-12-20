@@ -1121,7 +1121,13 @@ export class AcpSessionRuntime {
         try {
           const context: acp.ContentBlock[] = []
           const instructions = this.mcpLease?.instructions ?? null
-          const instructionsChanged = this.deliveredMcpInstructions !== instructions
+          const instructionsChanged =
+            this.deliveredMcpInstructions !== instructions &&
+            !(
+              this.deliveredMcpInstructions === undefined &&
+              instructions === null &&
+              this.mcpLease?.omitPromptInstructions === true
+            )
           if (instructionsChanged)
             context.push({
               type: 'text',

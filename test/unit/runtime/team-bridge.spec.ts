@@ -2135,16 +2135,16 @@ describe('session-owned native Teams MCP bridge', () => {
       const listed = (await client.listTools()).tools.map((schema) => schema.name).sort()
       expect(listed).toEqual([...expected].sort())
       const instructions = client.getInstructions() ?? ''
-      expect(instructions).toContain('listed names and schemas for DSH tools and skills')
-      expect(instructions).toContain('Never invoke DSH skills through native skill tools')
-      expect(lease.instructions).toContain('listed names and schemas for DSH tools and skills')
-      expect(lease.instructions).toContain('Never invoke DSH skills through native skill tools')
+      expect(instructions).toContain('DSH host tools on this server follow DSH sandbox and approval rules')
+      expect(lease.instructions).toContain('DSH host tools on this server follow DSH sandbox and approval rules')
       if (mode === 'native') {
-        expect(instructions).toContain('this connection has no skill loader')
-        expect(lease.instructions).toContain('this connection has no skill loader')
+        expect(instructions).not.toContain('this connection has no skill loader')
+        expect(lease.instructions).not.toContain('this connection has no skill loader')
       } else {
+        expect(instructions).toContain('do not invoke DSH skills through native skill loaders')
         expect(instructions).toContain(`through "${RUN_CODE_NAME}"`)
         expect(instructions).toContain('only if declared in the host SDK')
+        expect(lease.instructions).toContain('do not invoke DSH skills through native skill loaders')
         expect(lease.instructions).toContain(`through "${RUN_CODE_NAME}"`)
         expect(lease.instructions).toContain('only if declared in the host SDK')
       }
@@ -2251,18 +2251,21 @@ describe('session-owned native Teams MCP bridge', () => {
     },
   )
 
-  it('routes DSH skill-catalog entries through the listed skill tool and reports a missing entry point', async () => {
+  it('routes DSH skill-catalog entries through the listed skill tool and omits negative skill copy when absent', async () => {
     const withSkill = await setup(undefined, ['skill'], false)
     const skillInstructions = withSkill.client.getInstructions() ?? ''
-    expect(skillInstructions).toContain('Load DSH catalog skills with the listed "skill" tool')
-    expect(skillInstructions).toContain('listed names and schemas')
-    expect(skillInstructions).toContain('Never invoke DSH skills through native skill tools')
-    expect(withSkill.lease.instructions).toContain('Load DSH catalog skills with the listed "skill" tool')
+    expect(skillInstructions).toContain('Load listed DSH host skills with the "skill" tool')
+    expect(skillInstructions).toContain('DSH host tools on this server follow DSH sandbox and approval rules')
+    expect(skillInstructions).toContain('do not invoke them through native skill loaders')
+    expect(withSkill.lease.instructions).toContain('Load listed DSH host skills with the "skill" tool')
 
     const withoutSkill = await setup(undefined, ['file_read'], false)
     const missingInstructions = withoutSkill.client.getInstructions() ?? ''
-    expect(missingInstructions).toContain('this connection has no skill loader')
-    expect(withoutSkill.lease.instructions).toContain('this connection has no skill loader')
+    expect(missingInstructions).toBe(
+      'DSH host tools on this server follow DSH sandbox and approval rules; Agent-native tools keep their own rules.',
+    )
+    expect(missingInstructions).not.toContain('this connection has no skill loader')
+    expect(withoutSkill.lease.instructions).not.toContain('this connection has no skill loader')
   })
 
   it('stays absent without a tool runtime or a live session', async () => {

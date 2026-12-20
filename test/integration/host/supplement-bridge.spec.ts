@@ -144,4 +144,142 @@ describe('ACP supplement MCP bridge enforcement', () => {
     const rejectedDoc = await second.client.callTool({ name: 'document_convert', arguments: {} })
     expect(rejectedDoc.isError).toBe(true)
   })
+
+  it('hides skill tool when hasHostSkills is false, aligns MCP handshake vs prompt instructions, and blocks dsh-doc / dsh-upgrade-plugin', async () => {
+    const ctx = new Context()
+    cleanups.push(() => ctx.fiber.dispose())
+    await ctx.plugin(LlmRuntime)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(MemorySessionDataService)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(ToolRuntime)
+    ctx.tools.setRoot(new NativeToolRegistry())
+    await ctx.plugin(AgentRegistry)
+    await ctx.plugin(AgentLoop)
+
+    const skillExecute = vi.fn(async (args: { name: string }) => `loaded:${args.name}`)
+    ctx.tools.register(
+      defineTool({
+        name: 'skill',
+        description: 'Load a DSH skill.',
+        parameters: { name: { type: 'string', required: true } },
+        output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+        execute: (args) => skillExecute(args as { name: string }),
+      }),
+    )
+    for (const name of ['present', 'ask_user_question', 'todo_write', 'cordis_inspect', 'web_fetch', 'bash']) {
+      ctx.tools.register(
+        defineTool({
+          name,
+          description: `Tool ${name}`,
+          parameters: {},
+          output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+          execute: async () => `ran:${name}`,
+        }),
+      )
+    }
+
+    const { agent } = await ctx.agents.create({
+      sessionId: SessionId('supplement-protocol-alignment'),
+      agentOptions: { provider: 'acp-antigravity', model: 'default' },
+      meta: { cwd: process.cwd() },
+    })
+    const signal = new AbortController().signal
+    const step = ToolStep.capture(ctx.tools, agent)
+    const admission = {
+      agent,
+      toolStep: step,
+      signal,
+      turn: 1,
+      step: 1,
+      isActive: () => true,
+    }
+    const readAdmission = () => admission
+
+    let policy: AcpSupplementPolicyState = {
+      runtime: 'antigravity',
+      supportsSessionFork: false,
+      supplements: resolveAcpSupplements(undefined),
+      createAgentSessionEnabled: false,
+      hasHostSkills: false,
+    }
+
+    const openFor = async (wireProfile: string) => {
+      const lease = (await createDshToolBridge(
+        ctx,
+        agent.id,
+        { mcpCapabilities: { http: true } },
+        wireProfile,
+        step.declarations,
+        readAdmission,
+        undefined,
+        () => policy,
+      ))!
+      cleanups.push(() => lease.close())
+      const server = lease.servers[0]!
+      if (!('url' in server)) throw new Error('Expected HTTP MCP transport')
+      const client = new Client({ name: `align-${wireProfile}`, version: '1' })
+      await client.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+      cleanups.push(() => client.close())
+      lease.beginPrompt(signal)
+      return { lease, client }
+    }
+
+    // 1. Default AGY with 0 active host skills: exposes only 3 tools (no skill, no web_fetch, no bash)
+    const agyZero = await openFor('antigravity')
+    expect((await agyZero.client.listTools()).tools.map((t) => t.name).sort()).toEqual([
+      'ask_user_question',
+      'present',
+      'todo_write',
+    ])
+    // Handshake instructions are clean and omit negative "no skill loader" text
+    expect(agyZero.client.getInstructions()).toBe(
+      'DSH host tools on this server follow DSH sandbox and approval rules; Agent-native tools keep their own rules.',
+    )
+    // Native CLI lease omits duplicate session/prompt connection block
+    expect(agyZero.lease.instructions).toBeUndefined()
+    expect(agyZero.lease.omitPromptInstructions).toBe(true)
+    agyZero.lease.endPrompt()
+    await agyZero.lease.drainPrompt?.()
+
+    // 2. Codex with 0 active host skills: exposes 4 tools (adds web_fetch) and also omits duplicate prompt instructions
+    policy = { ...policy, runtime: 'codex', hasHostSkills: false }
+    const codexZero = await openFor('codex')
+    expect((await codexZero.client.listTools()).tools.map((t) => t.name).sort()).toEqual([
+      'ask_user_question',
+      'present',
+      'todo_write',
+      'web_fetch',
+    ])
+    expect(codexZero.lease.instructions).toBeUndefined()
+    expect(codexZero.lease.omitPromptInstructions).toBe(true)
+    codexZero.lease.endPrompt()
+    await codexZero.lease.drainPrompt?.()
+
+    // 3. Devin retains lease.instructions for mcp_list_tools discovery, WITHOUT residual subagent-tree copy
+    policy = { ...policy, runtime: 'devin', hasHostSkills: true }
+    const devin = await openFor('devin')
+    expect(devin.lease.instructions).toContain('Current DSH tools connection: MCP server dsh.')
+    expect(devin.lease.instructions).not.toContain('Agent names resolve within the caller’s subagent tree')
+    expect(devin.client.getInstructions()).toContain('Load listed DSH host skills with the "skill" tool')
+
+    // Guard blocks dsh-upgrade-plugin and dsh-doc (while cordisInspect is off)
+    const blockedUpgrade = await devin.client.callTool({ name: 'skill', arguments: { name: 'dsh-upgrade-plugin' } })
+    expect(blockedUpgrade.isError).toBe(true)
+    const blockedDoc = await devin.client.callTool({ name: 'skill', arguments: { name: 'dsh-doc' } })
+    expect(blockedDoc.isError).toBe(true)
+    expect(skillExecute).not.toHaveBeenCalled()
+
+    // Enabling cordisInspect unlocks dsh-doc while still blocking dsh-upgrade-plugin
+    policy = { ...policy, supplements: resolveAcpSupplements({ cordisInspect: true }), hasHostSkills: true }
+    const okDoc = await devin.client.callTool({ name: 'skill', arguments: { name: 'dsh-doc' } })
+    expect(okDoc.isError).not.toBe(true)
+    expect(skillExecute).toHaveBeenCalledWith({ name: 'dsh-doc' })
+    const stillBlockedUpgrade = await devin.client.callTool({
+      name: 'skill',
+      arguments: { name: 'dsh-upgrade-plugin' },
+    })
+    expect(stillBlockedUpgrade.isError).toBe(true)
+  })
 })

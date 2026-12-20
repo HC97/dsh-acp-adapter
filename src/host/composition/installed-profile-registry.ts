@@ -6,7 +6,13 @@ import { ACP_SUPPORT_EXPORT_ROW_LIMIT } from '../../contract/diagnostics.ts'
 import { resolveAcpSupplements } from '../../contract/supplements.ts'
 import { openCodeProjectToolSelection } from './local-profile-file-tools.ts'
 import { supportsFork } from '../../protocol/v1/connection.ts'
-import type { AcpSupplementPolicyState } from '../tools/supplement-policy.ts'
+import {
+  extractSkillCatalogNamesFromMessages,
+  hasNativeAgentsSkills,
+  hasNativeWorkspaceInstructions,
+  resolveHasHostSkills,
+  type AcpSupplementPolicyState,
+} from '../tools/supplement-policy.ts'
 import { installCreateAgentSession } from '../tools/create-agent-session.ts'
 import { currentHostVersionMismatch } from './host-version.ts'
 import { hostLocale } from './host-locale.ts'
@@ -21,7 +27,7 @@ import { installStepToolAdmissions } from '../tools/step-tool-admissions.ts'
 import { ensureHostLiveDiagnostics } from './live-diagnostics.ts'
 import { ensureHostContinuity } from './host-continuity.ts'
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
-import type { AdapterRegistrationHandle } from '@deepseek-ai/dsh-llm'
+import type { AdapterRegistrationHandle, ToolSchema } from '@deepseek-ai/dsh-llm'
 import type { AcpProbeOptions } from '../../protocol/v1/types.ts'
 import {
   acpAgentIdFromRoute,
@@ -889,7 +895,11 @@ export async function installInstalledProfileRegistry(
           }
           const projectTools = (sessionId: string) =>
             openCodeProjectToolSelection(id, activeAgents[id], subprocess, sessionCwd(sessionId))
-          const readSupplementPolicy = (capabilities?: acp.AgentCapabilities): AcpSupplementPolicyState => {
+          const readSupplementPolicy = (
+            capabilities?: acp.AgentCapabilities,
+            sessionId?: string,
+            schemas?: readonly ToolSchema[],
+          ): AcpSupplementPolicyState => {
             const profile = activeAgents[id]
             const runtime = effectiveRuntimeOf(id, profile)
             const effectiveCapabilities =
@@ -899,11 +909,46 @@ export async function installInstalledProfileRegistry(
                 return probe?.kind === 'ok' ? probe.agentCapabilities : undefined
               })()
             const supportsSessionFork = runtime === 'antigravity' ? false : supportsFork(effectiveCapabilities)
+            const supplements = resolveAcpSupplements(config.acpSupplements?.get())
+            const nativeMcpHandshake = hasNativeWorkspaceInstructions(id, profile)
+            let hasHostSkills: boolean | undefined
+            if (sessionId !== undefined) {
+              const cachedSkills = profileAdapters.get(id)?.cachedSessionSkills(sessionId)
+              let catalogSkillNames: readonly string[] | undefined
+              try {
+                const session = sessionStore?.get(sessionId)
+                if (session !== undefined) {
+                  catalogSkillNames = extractSkillCatalogNamesFromMessages(session.deriveMessages())
+                }
+              } catch {
+                catalogSkillNames = undefined
+              }
+              const candidateTools =
+                schemas?.map((schema) => schema.name) ??
+                (() => {
+                  const agent = ctx.get('agents', false)?.get(sessionId as never)
+                  const tools = ctx.get('tools', false)
+                  return agent !== undefined && tools?.get('cua_run_code', agent) !== undefined
+                    ? ['cua_run_code']
+                    : undefined
+                })()
+              hasHostSkills = resolveHasHostSkills({
+                supplements,
+                ...(candidateTools === undefined ? {} : { candidateTools }),
+                ...(catalogSkillNames === undefined ? {} : { catalogSkillNames }),
+                ...(cachedSkills === undefined ? {} : { probedSkillNames: cachedSkills.discoveredSkillNames }),
+                ...(hasNativeAgentsSkills(id, profile) && cachedSkills !== undefined
+                  ? { nativeAgentsSkills: cachedSkills.nativeAgentsSkills }
+                  : {}),
+              })
+            }
             return {
               runtime,
               supportsSessionFork,
-              supplements: resolveAcpSupplements(config.acpSupplements?.get()),
+              supplements,
               createAgentSessionEnabled: config.createAgentSessionTool?.get() === true,
+              ...(hasHostSkills === undefined ? {} : { hasHostSkills }),
+              ...(nativeMcpHandshake ? { nativeMcpHandshake: true } : {}),
             }
           }
           routeAdapter = new AcpProfileAdapter(
@@ -953,7 +998,7 @@ export async function installInstalledProfileRegistry(
                 schemas,
                 readToolAdmission,
                 reviewIntents,
-                () => readSupplementPolicy(capabilities),
+                () => readSupplementPolicy(capabilities, sessionId, schemas),
                 () => projectTools(sessionId),
               ),
             (sessionId, schemas, capabilities) =>
@@ -961,7 +1006,7 @@ export async function installInstalledProfileRegistry(
                 ctx,
                 sessionId,
                 schemas,
-                () => readSupplementPolicy(capabilities),
+                () => readSupplementPolicy(capabilities, sessionId, schemas),
                 () => projectTools(sessionId),
               ),
             controlsChanged,
