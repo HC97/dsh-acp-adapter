@@ -20,6 +20,8 @@ import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import { AcpProfileAdapter, type AcpProfileRuntime } from '../../../src/host/composition/profile-adapter.ts'
 import { installAcpSessionRuntimeCleanup } from '../../../src/host/composition/installed-profile-registry.ts'
 import { AcpSessionFacts, acpSessionView } from '../../../src/host/composition/session-facts.ts'
+import { resolveAcpSupplements } from '../../../src/contract/supplements.ts'
+import type { AcpSupplementPolicyState } from '../../../src/host/tools/supplement-policy.ts'
 import { createAcpSidecar } from '../../../src/persistence/sidecar.ts'
 import type * as acp from '@agentclientprotocol/sdk'
 
@@ -38,7 +40,7 @@ const user = (text: string) => createUserMessage({ content: [{ type: 'text', tex
 const text = (blocks: readonly acp.ContentBlock[]) =>
   blocks.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n')
 
-async function harness(lateCleanup = false) {
+async function harness(lateCleanup = false, readSupplementPolicy?: () => AcpSupplementPolicyState) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-agent-loop-'))
   cleanup.push(() => fs.rmSync(root, { recursive: true, force: true }))
   const sidecar = createAcpSidecar({ root })
@@ -86,6 +88,19 @@ async function harness(lateCleanup = false) {
     () => ({ listModels: async () => [{ id: 'scripted', name: 'Scripted', provider: 'acp-scripted-host' }] }),
     () => runtime,
     sidecar,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    readSupplementPolicy,
   )
   ctx.llm.registerAdapter(['acp-scripted-host'], adapter)
   let disposeRuntimeCleanup!: () => Promise<void>
@@ -174,5 +189,29 @@ describe('Profile lifecycle and Team instructions through the published AgentLoo
     expect(prompt).toContain('You are the root agent. Your name is "lead".')
     expect(prompt).not.toContain('only when the user explicitly asks')
     expect(h.agent.session.requestHeader()?.tools?.some((tool) => tool.name === 'interrupt_agent')).toBe(false)
+  })
+
+  it('strips required subagent:identity and Team policy through AgentLoop when ACP supplement policy withholds subagent tools', async () => {
+    const h = await harness(false, () => ({
+      runtime: 'antigravity',
+      supportsSessionFork: false,
+      supplements: resolveAcpSupplements(undefined),
+      createAgentSessionEnabled: false,
+      hasHostSkills: false,
+      nativeMcpHandshake: true,
+    }))
+    h.ctx.provide('agentTeams', { isEnabled: () => true } as never)
+    h.ctx.provide('subagents', { rootOf: () => h.agent, namesOf: () => ({ self: 'lead' }) } as never)
+    await h.ctx.plugin(TeamTools, {})
+    await h.ctx.plugin(SubagentControls, { interrupt: false })
+    h.agent.followup(user('Review this project'))
+    await h.agent.whenIdle()
+    expect(h.calls).toHaveLength(1)
+    const prompt = text(h.calls[0]!)
+    expect(prompt).toContain('Review this project')
+    expect(prompt).not.toContain('You are the root agent')
+    expect(prompt).not.toContain('send_message')
+    expect(prompt).not.toContain('list_agents')
+    expect(prompt).not.toContain('Agent Teams is available in this session')
   })
 })

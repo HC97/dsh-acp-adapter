@@ -3,6 +3,7 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { UserMessage } from '@deepseek-ai/dsh-session'
 import {
   AcpPromptContentError,
+  HOST_SKILL_LOADER_NOTICE,
   countRemainingSkillCatalogEntries,
   filterRuntimeContextText,
   filterSkillCatalogText,
@@ -793,5 +794,126 @@ describe('ACP skill catalog masking and workspace instruction deduplication', ()
       signal: new AbortController().signal,
     })
     expect(withTime.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n')).toContain('Time sampled')
+  })
+
+  it('strips withheld subagent:identity and delegation-depth lines from runtime-context while preserving policy lines', () => {
+    const rootIdentityContext = [
+      '<system-reminder>',
+      'The following information describes your current session:',
+      '',
+      'You are the root agent. Your name is "lead".',
+      '',
+      'To message other agents, use send_message({ agent: "<agent-name>", message: "..." }).',
+      'Use list_agents({}) to find your collaborator agents and their names.',
+      '',
+      'The native policy for sandboxing and approvals applies only to DSH tools.',
+      '</system-reminder>',
+    ].join('\n')
+
+    const cleanedRoot = filterRuntimeContextText(rootIdentityContext, {
+      stripSubagentContext: true,
+    })
+    expect(cleanedRoot).not.toContain('You are the root agent')
+    expect(cleanedRoot).not.toContain('send_message')
+    expect(cleanedRoot).not.toContain('list_agents')
+    expect(cleanedRoot).toContain('The native policy for sandboxing and approvals applies only to DSH tools.')
+
+    const delegatedAndDepthOnly = [
+      '<system-reminder>',
+      'Current runtime context. This snapshot supersedes earlier runtime-context snapshots.',
+      '',
+      'You are a subagent delegated by agent "lead".',
+      'Your name is "lead/worker".',
+      'The root agent of your collaboration tree is "lead".',
+      '',
+      'To message other agents, use send_message({ agent: "<agent-name>", message: "..." }).',
+      'When you finish, use send_message to send a self-contained result to the agent that delegated you. Message any agent as soon as a finding changes what it should do next; sending a message does not end your turn.',
+      'Use list_agents({}) to find your collaborator agents and their names.',
+      '',
+      'Delegation depth for `subagent`: current 1, maximum 1, remaining levels 0. Do not call `subagent` at this depth; carry out the work directly.',
+      '</system-reminder>',
+    ].join('\n')
+    expect(filterRuntimeContextText(delegatedAndDepthOnly, { stripSubagentContext: true })).toBe('')
+  })
+
+  it('inlines explicit DSH MCP skill loader guidance into non-empty direct skill catalogs without breaking snapshot dedup', async () => {
+    const partialAnnotated = filterSkillCatalogText(
+      catalogBody,
+      new Set(['office', 'computer-use', 'workspace-lint']),
+      { annotateHostSkillLoader: true },
+    )
+    expect(partialAnnotated).toContain('`dsh-host-only`')
+    expect(partialAnnotated).toContain(HOST_SKILL_LOADER_NOTICE)
+    // Idempotent when called twice:
+    expect(
+      filterSkillCatalogText(partialAnnotated, new Set(), { annotateHostSkillLoader: true }).split(
+        HOST_SKILL_LOADER_NOTICE,
+      ),
+    ).toHaveLength(2)
+
+    // Unmasked non-empty catalog also gets annotated when annotateHostSkillLoader is true:
+    const unmaskedAnnotated = filterSkillCatalogText(catalogBody, new Set(), { annotateHostSkillLoader: true })
+    expect(unmaskedAnnotated).toContain(HOST_SKILL_LOADER_NOTICE)
+
+    const catalogMsg = skillCatalog(catalogBody)
+    const runtimeWithSubagent = asContextUserMessage({
+      ...text(
+        [
+          '<system-reminder>',
+          'The following information describes your current session:',
+          '',
+          'You are the root agent. Your name is "lead".',
+          '',
+          'To message other agents, use send_message({ agent: "<agent-name>", message: "..." }).',
+          'Use list_agents({}) to find your collaborator agents and their names.',
+          '',
+          'The native policy for sandboxing and approvals applies only to DSH tools.',
+          '</system-reminder>',
+        ].join('\n'),
+      ),
+      source: { kind: 'runtime-context' },
+    })
+    const userMsg = text('Inspect runtime')
+
+    const prepared = await prepareAcpPrompt([runtimeWithSubagent, catalogMsg, userMsg], {
+      modelContextSnapshots: [
+        {
+          source: 'runtime-context',
+          id: String(runtimeWithSubagent.id),
+          text: (runtimeWithSubagent.content[0] as { text: string }).text,
+        },
+        { source: 'skill-catalog', id: String(catalogMsg.id), text: catalogBody },
+      ],
+      excludedSkills: new Set(['office', 'workspace-lint']),
+      skillRoute: 'direct',
+      stripHarnessDevContext: true,
+      stripWorkingDirectoryContext: true,
+      stripSubagentContext: true,
+      suppressEmptySkillCatalog: true,
+      suppressRedundantSnapshotWrapper: true,
+      annotateHostSkillLoader: true,
+      imageEnabled: false,
+      signal: new AbortController().signal,
+    })
+    const wire = prepared.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n')
+    expect(wire).not.toContain('You are the root agent')
+    expect(wire).not.toContain('send_message')
+    expect(wire).not.toContain('list_agents')
+    expect(wire).not.toContain('Replace prior DSH runtime-context')
+    expect(wire).toContain('The native policy for sandboxing and approvals applies only to DSH tools.')
+    expect(wire).toContain(HOST_SKILL_LOADER_NOTICE)
+
+    // PTC route uses tools.skill inside run_code and must not inject direct MCP skill loader wording:
+    const ptcPrepared = await prepareAcpPrompt([catalogMsg, userMsg], {
+      excludedSkills: new Set(['office']),
+      skillRoute: 'ptc',
+      skillCatalogAvailable: true,
+      annotateHostSkillLoader: true,
+      imageEnabled: false,
+      signal: new AbortController().signal,
+    })
+    const ptcWire = ptcPrepared.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n')
+    expect(ptcWire).not.toContain(HOST_SKILL_LOADER_NOTICE)
+    expect(ptcWire).toContain('tools.skill(...)')
   })
 })

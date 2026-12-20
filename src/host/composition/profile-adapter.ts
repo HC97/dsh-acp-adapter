@@ -2068,9 +2068,11 @@ export class AcpProfileAdapter extends LlmAdapter {
             ...(promptFilters.omitAgentInstructions ? { omitAgentInstructions: true } : {}),
             ...(promptFilters.stripHarnessDevContext ? { stripHarnessDevContext: true } : {}),
             ...(promptFilters.stripWorkingDirectoryContext ? { stripWorkingDirectoryContext: true } : {}),
+            ...(promptFilters.stripSubagentContext ? { stripSubagentContext: true } : {}),
             ...(promptFilters.omitTimeContext ? { omitTimeContext: true } : {}),
             ...(promptFilters.suppressEmptySkillCatalog ? { suppressEmptySkillCatalog: true } : {}),
             ...(promptFilters.suppressRedundantSnapshotWrapper ? { suppressRedundantSnapshotWrapper: true } : {}),
+            ...(promptFilters.annotateHostSkillLoader ? { annotateHostSkillLoader: true } : {}),
             ...(priorDeliveredContextKinds === undefined ? {} : { priorDeliveredContextKinds }),
             ...(promptFilters.excludedSkills === undefined ? {} : { excludedSkills: promptFilters.excludedSkills }),
             ...(!promptFilters.omitAgentInstructions && (forceBlank || preparingHistory || undeliveredStart)
@@ -3289,9 +3291,11 @@ export class AcpProfileAdapter extends LlmAdapter {
               ...(nextFilters.omitAgentInstructions ? { omitAgentInstructions: true } : {}),
               ...(nextFilters.stripHarnessDevContext ? { stripHarnessDevContext: true } : {}),
               ...(nextFilters.stripWorkingDirectoryContext ? { stripWorkingDirectoryContext: true } : {}),
+              ...(nextFilters.stripSubagentContext ? { stripSubagentContext: true } : {}),
               ...(nextFilters.omitTimeContext ? { omitTimeContext: true } : {}),
               ...(nextFilters.suppressEmptySkillCatalog ? { suppressEmptySkillCatalog: true } : {}),
               ...(nextFilters.suppressRedundantSnapshotWrapper ? { suppressRedundantSnapshotWrapper: true } : {}),
+              ...(nextFilters.annotateHostSkillLoader ? { annotateHostSkillLoader: true } : {}),
               ...(priorDeliveredContextKinds === undefined ? {} : { priorDeliveredContextKinds }),
               ...(nextFilters.excludedSkills === undefined ? {} : { excludedSkills: nextFilters.excludedSkills }),
               skillRoute: skillRouteForTools(nextFilters.effectiveTools),
@@ -5385,9 +5389,11 @@ export class AcpProfileAdapter extends LlmAdapter {
     readonly omitAgentInstructions: boolean
     readonly stripHarnessDevContext: boolean
     readonly stripWorkingDirectoryContext: boolean
+    readonly stripSubagentContext: boolean
     readonly omitTimeContext: boolean
     readonly suppressEmptySkillCatalog: boolean
     readonly suppressRedundantSnapshotWrapper: boolean
+    readonly annotateHostSkillLoader: boolean
     readonly excludedSkills?: ReadonlySet<string>
   } {
     const policy = this.readSupplementPolicy?.(capabilities, sessionId, tools)
@@ -5444,6 +5450,9 @@ export class AcpProfileAdapter extends LlmAdapter {
             ...(isNativeCli ? { minimalNativeCli: true } : {}),
           }
         : undefined
+    const stripSubagentContext =
+      effectivePolicy !== undefined &&
+      (allowedTools === undefined || (!allowedTools.has('send_message') && !allowedTools.has('list_agents')))
     return {
       ...(allowedTools === undefined ? {} : { allowedTools }),
       effectiveTools,
@@ -5451,9 +5460,11 @@ export class AcpProfileAdapter extends LlmAdapter {
       omitAgentInstructions: isNativeCli,
       stripHarnessDevContext: effectivePolicy !== undefined,
       stripWorkingDirectoryContext: effectivePolicy !== undefined && isNativeCli,
+      stripSubagentContext,
       omitTimeContext: isNativeCli && effectivePolicy !== undefined && !effectivePolicy.supplements.schedule,
       suppressEmptySkillCatalog: effectivePolicy !== undefined,
       suppressRedundantSnapshotWrapper: effectivePolicy !== undefined,
+      annotateHostSkillLoader: effectivePolicy !== undefined,
       ...(excluded.size > 0 ? { excludedSkills: excluded } : {}),
     }
   }

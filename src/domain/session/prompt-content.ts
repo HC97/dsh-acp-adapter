@@ -128,11 +128,24 @@ const UNAVAILABLE_SKILL_CATALOG_NOTICE =
   'DSH Skill catalog is omitted because the `skill` tool is not available in this Agent scope; do not apply older DSH skill names.'
 const REVOKED_SKILL_CATALOG_NOTICE =
   'DSH host skills previously listed in this session are no longer enabled. Do not call the DSH `skill` tool or rely on older DSH skill names.'
+export const HOST_SKILL_LOADER_NOTICE =
+  'Load listed DSH host skills via the DSH MCP `skill` tool (on the `dshteam_*` / `dsh` MCP server); do not invoke them through native skill loaders or copy them into native skill directories.'
 
 const SKILL_CATALOG_ENTRY_LINE = /^\s*-\s+`([^`]+)`\s*:/
 const HARNESS_CHECKOUT_LINE = /^\s*Current DeepSeek Harness implementation checkout:\s*.+$/
 const HARNESS_WEB_GUI_URL_LINE = /^\s*Current DeepSeek Harness Web GUI URL:\s*.+$/
 const WORKING_DIRECTORY_LINE = /^\s*Current working directory:\s*.+$/
+const SUBAGENT_CONTEXT_LINES: readonly RegExp[] = [
+  /^\s*You are the root agent\. Your name is ".+"\.\s*$/,
+  /^\s*You are a subagent delegated by agent ".+"\.\s*$/,
+  /^\s*Your name is ".+"\.\s*$/,
+  /^\s*The root agent of your collaboration tree is ".+"\.\s*$/,
+  /^\s*To message other agents, use send_message\(\{ agent: "<agent-name>", message: "\.\.\." \}\)\.\s*$/,
+  /^\s*When you finish, use send_message to send a self-contained result to the agent that delegated you\..*sending a message does not end your turn\.\s*$/,
+  /^\s*Use list_agents\(\{\}\) to find your collaborator agents and their names\.\s*$/,
+  /^\s*Your agent id is ".+"\. Your subagent tree root is unavailable\. Continue independent work; subagent discovery and messaging require an active root\.\s*$/,
+  /^\s*Delegation depth for `(?:subagent|subagent_fork|subagent_oar)`: current \d+, maximum \d+, remaining levels 0\. Do not call `(?:subagent|subagent_fork|subagent_oar)` at this depth; carry out the work directly\.\s*$/,
+]
 const RUNTIME_CONTEXT_INTRO_LINES: ReadonlySet<string> = new Set([
   'The following information describes your current session:',
   'The following information describes your current session. It replaces earlier versions of this context, including any retained in conversation summaries.',
@@ -142,15 +155,21 @@ const RUNTIME_CONTEXT_INTRO_LINES: ReadonlySet<string> = new Set([
 export interface RuntimeContextFilterOptions {
   readonly stripHarnessDevContext?: boolean
   readonly stripWorkingDirectory?: boolean
+  readonly stripSubagentContext?: boolean
+}
+
+export interface SkillCatalogFilterOptions {
+  readonly annotateHostSkillLoader?: boolean
 }
 
 /**
- * Strip DSH self-development checkout/Web-GUI bootstrap lines (and, for native CLIs
- * that receive `cwd` through `session/new`, the redundant working directory line)
- * from a `runtime-context` block. Returns `''` when no meaningful context remains.
+ * Strip DSH self-development checkout/Web-GUI bootstrap lines, withheld DSH subagent
+ * identity/messaging instructions, and (for native CLIs that receive `cwd` through
+ * `session/new`) the redundant working directory line from a `runtime-context` block.
+ * Returns `''` when no meaningful context remains.
  */
 export function filterRuntimeContextText(text: string, options: RuntimeContextFilterOptions): string {
-  if (!options.stripHarnessDevContext && !options.stripWorkingDirectory) return text
+  if (!options.stripHarnessDevContext && !options.stripWorkingDirectory && !options.stripSubagentContext) return text
   const reminderMatch = /^\s*<system-reminder>\r?\n?([\s\S]*?)\r?\n?<\/system-reminder>\s*$/.exec(text)
   const wrapped = reminderMatch !== null
   const body = wrapped ? reminderMatch[1]! : text
@@ -163,6 +182,10 @@ export function filterRuntimeContextText(text: string, options: RuntimeContextFi
       continue
     }
     if (options.stripWorkingDirectory && WORKING_DIRECTORY_LINE.test(line)) {
+      removed = true
+      continue
+    }
+    if (options.stripSubagentContext && SUBAGENT_CONTEXT_LINES.some((pattern) => pattern.test(line))) {
       removed = true
       continue
     }
@@ -203,13 +226,34 @@ export function countRemainingSkillCatalogEntries(
   return count
 }
 
+function withHostSkillLoaderNotice(text: string): string {
+  if (text.includes(HOST_SKILL_LOADER_NOTICE)) return text
+  const closingMatch = /\r?\n<\/system-reminder>\s*$/.exec(text)
+  if (closingMatch !== null) {
+    return `${text.slice(0, closingMatch.index)}\n${HOST_SKILL_LOADER_NOTICE}${text.slice(closingMatch.index)}`
+  }
+  const afterBlock = '</available_skills>'
+  const blockEnd = text.indexOf(afterBlock)
+  if (blockEnd !== -1) {
+    const cut = blockEnd + afterBlock.length
+    return `${text.slice(0, cut)}\n\n${HOST_SKILL_LOADER_NOTICE}${text.slice(cut)}`
+  }
+  return `${text}\n\n${HOST_SKILL_LOADER_NOTICE}`
+}
+
 /**
- * Mask disabled or native-overlapping skills from a DSH `skill-catalog` snapshot string.
+ * Mask disabled or native-overlapping skills from a DSH `skill-catalog` snapshot string,
+ * and optionally append explicit DSH MCP `skill` loader guidance when active skills remain.
  * When every listed skill is filtered out, replaces the prompt text with an empty-catalog
  * reminder so the model is never shown an empty `<available_skills>` claiming skills exist.
  */
-export function filterSkillCatalogText(text: string, excludedSkills: ReadonlySet<string>): string {
-  if (excludedSkills.size === 0) return text
+export function filterSkillCatalogText(
+  text: string,
+  excludedSkills: ReadonlySet<string>,
+  options?: SkillCatalogFilterOptions,
+): string {
+  const annotate = options?.annotateHostSkillLoader === true
+  if (excludedSkills.size === 0 && !annotate) return text
   const blockMatch = /<available_skills>([\s\S]*?)<\/available_skills>/.exec(text)
   if (blockMatch === null) return text
   const inner = blockMatch[1] ?? ''
@@ -236,7 +280,9 @@ export function filterSkillCatalogText(text: string, excludedSkills: ReadonlySet
     skippingContinuation = false
     if (line.trim() !== '') keptLines.push(line)
   }
-  if (totalEntryCount === keptEntryCount) return text
+  if (totalEntryCount === keptEntryCount) {
+    return annotate && keptEntryCount > 0 ? withHostSkillLoaderNotice(text) : text
+  }
   if (keptEntryCount === 0) {
     return [
       '<system-reminder>',
@@ -250,7 +296,8 @@ export function filterSkillCatalogText(text: string, excludedSkills: ReadonlySet
     ].join('\n')
   }
   const replacement = `<available_skills>\n${keptLines.join('\n')}\n</available_skills>`
-  return `${text.slice(0, blockMatch.index)}${replacement}${text.slice(blockMatch.index + blockMatch[0].length)}`
+  const rebuilt = `${text.slice(0, blockMatch.index)}${replacement}${text.slice(blockMatch.index + blockMatch[0].length)}`
+  return annotate ? withHostSkillLoaderNotice(rebuilt) : rebuilt
 }
 
 function isAgentInstructionsMessage(message: UserMessage): boolean {
@@ -320,12 +367,16 @@ interface PromptContentOptions {
   readonly stripHarnessDevContext?: boolean
   /** Strip redundant Current working directory line from runtime-context for native CLIs. */
   readonly stripWorkingDirectoryContext?: boolean
+  /** Strip withheld DSH subagent identity/send_message/list_agents instructions from runtime-context. */
+  readonly stripSubagentContext?: boolean
   /** Omit host 10-minute sampled time-context messages when schedule supplement is off. */
   readonly omitTimeContext?: boolean
   /** Omit empty skill-catalog messages/notices unless revoking a previously delivered catalog on this connection. */
   readonly suppressEmptySkillCatalog?: boolean
   /** Omit the `Replace prior DSH runtime-context...` header when no out-of-band snapshot or prior clearance is needed. */
   readonly suppressRedundantSnapshotWrapper?: boolean
+  /** Inline explicit DSH MCP `skill` loader boundary guidance into non-empty direct `<available_skills>` reminders. */
+  readonly annotateHostSkillLoader?: boolean
   /** Model-context kinds previously delivered on this ACP connection that require explicit clearing if later absent. */
   readonly priorDeliveredContextKinds?: ReadonlySet<'runtime-context' | 'skill-catalog'>
   /** DSH skill names to mask from skill-catalog messages and modelContextSnapshots. */
@@ -361,12 +412,20 @@ export async function prepareAcpPrompt(
   deliveredContextKinds: ReadonlySet<'runtime-context' | 'skill-catalog'>
 }> {
   const skillRoute = options.skillRoute ?? 'direct'
-  const excludedSkills = options.excludedSkills
-  const hasExcludedSkills = excludedSkills !== undefined && excludedSkills.size > 0
-  const cleanRuntimeContext = options.stripHarnessDevContext === true || options.stripWorkingDirectoryContext === true
+  const excludedSkills = options.excludedSkills ?? new Set<string>()
+  const annotateHostSkillLoader = options.annotateHostSkillLoader === true && skillRoute === 'direct'
+  const transformSkillCatalog = excludedSkills.size > 0 || annotateHostSkillLoader
+  const skillCatalogFilterOptions: SkillCatalogFilterOptions | undefined = annotateHostSkillLoader
+    ? { annotateHostSkillLoader: true }
+    : undefined
+  const cleanRuntimeContext =
+    options.stripHarnessDevContext === true ||
+    options.stripWorkingDirectoryContext === true ||
+    options.stripSubagentContext === true
   const runtimeFilterOptions: RuntimeContextFilterOptions = {
     ...(options.stripHarnessDevContext ? { stripHarnessDevContext: true } : {}),
     ...(options.stripWorkingDirectoryContext ? { stripWorkingDirectory: true } : {}),
+    ...(options.stripSubagentContext ? { stripSubagentContext: true } : {}),
   }
   const suppressEmptySkillCatalog = options.suppressEmptySkillCatalog === true
   const suppressRedundantSnapshotWrapper = options.suppressRedundantSnapshotWrapper === true
@@ -385,9 +444,12 @@ export async function prepareAcpPrompt(
       if (suppressEmptySkillCatalog && countRemainingSkillCatalogEntries(snapshot.text, excludedSkills) === 0) {
         continue
       }
-      snapshots.push(
-        hasExcludedSkills ? { ...snapshot, text: filterSkillCatalogText(snapshot.text, excludedSkills) } : snapshot,
-      )
+      if (transformSkillCatalog) {
+        const updated = filterSkillCatalogText(snapshot.text, excludedSkills, skillCatalogFilterOptions)
+        snapshots.push(updated === snapshot.text ? snapshot : { ...snapshot, text: updated })
+      } else {
+        snapshots.push(snapshot)
+      }
       continue
     }
     snapshots.push(snapshot)
@@ -409,11 +471,13 @@ export async function prepareAcpPrompt(
       if (!canDeliverSkillCatalog) continue
       if (suppressEmptySkillCatalog && isEmptySkillCatalogMessage(message, excludedSkills)) continue
       admittedMessages.push(
-        hasExcludedSkills
+        transformSkillCatalog
           ? {
               ...message,
               content: message.content.map((block) =>
-                block.type === 'text' ? { ...block, text: filterSkillCatalogText(block.text, excludedSkills) } : block,
+                block.type === 'text'
+                  ? { ...block, text: filterSkillCatalogText(block.text, excludedSkills, skillCatalogFilterOptions) }
+                  : block,
               ),
             }
           : message,
