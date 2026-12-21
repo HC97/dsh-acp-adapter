@@ -119,10 +119,12 @@ export function observeNativeSlotAnchors(document: Document, aliases: ReadonlyMa
 export function composeStockSlot(
   ctx: Context,
   slot:
+    | 'settings.section'
     | 'conversation.view'
     | 'conversation.input.permission'
     | 'conversation.input.overlay'
     | 'conversation.input.dock'
+    | 'conversation.input.model.options'
     | 'sidebar.right.pane.tab',
   module: string,
   cell: { id?: string | undefined; key?: string },
