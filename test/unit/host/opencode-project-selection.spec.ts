@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { openCodeProjectToolSelection } from '../../../src/host/composition/local-profile-file-tools.ts'
+import { openCodeProjectToolSelection } from '../../../src/host/composition/opencode-project-selection.ts'
 import { sharedTestSubprocess } from '../../fixtures/subprocess-seam-testing.ts'
 
 it('selects tools separately for each exact OpenCode project, including a canonical alias', async () => {
