@@ -98,9 +98,9 @@ export function accountIndicator(
   locale: string,
 ) {
   if (!view || (view.status !== 'ready' && view.status !== 'partial')) return
-  const family = /^(?:[^/]+\/)?gemini[-.]/i.test(model ?? '')
+  const family = /^(?:[^/]+\/)?(?:gemini|orchestrator)(?:[-.\s(]|$)/i.test(model ?? '')
     ? 'gemini'
-    : /^(?:[^/]+\/)?(?:claude|gpt|llama)[-.]/i.test(model ?? '')
+    : /^(?:[^/]+\/)?(?:(?:claude|gpt|llama)(?:[-.\s(]|$)|o[134](?:[-.\s]|$))/i.test(model ?? '')
       ? '3p'
       : null
   const eligible = view.windows.filter((item) => {
@@ -188,9 +188,9 @@ export function accountNotice(view: AcpAccountUsageView, t: AcpTranslate): strin
     }
     return t(pro ? 'accountDevinPro' : 'accountDevinPlan')
   }
-  if (!view.windows.length) return t('accountNoQuota')
+  if (view.windows.length > 0 || view.credits != null) return null
   if (view.plan === null) return t('accountPlanNotReported')
-  return null
+  return t('accountNoQuota')
 }
 
 function hasDevinQuota(view: AcpAccountUsageView | null) {
@@ -240,10 +240,16 @@ interface AccountUsageProps {
 function AccountDetails({
   query,
   expanded = false,
+  hideRefresh = false,
   locale = 'en',
   focusDetails,
   t,
-}: Pick<AccountUsageProps, 'locale' | 't'> & { query: AccountQuery; expanded?: boolean; focusDetails(): void }) {
+}: Pick<AccountUsageProps, 'locale' | 't'> & {
+  query: AccountQuery
+  expanded?: boolean
+  hideRefresh?: boolean | undefined
+  focusDetails(): void
+}) {
   const { view = null, phase } = query
   const updating = phase === 'reading'
   const usage = view ? accountUsageSummary(view, t, locale) : null
@@ -256,7 +262,7 @@ function AccountDetails({
         : view
           ? accountNotice(view, t)
           : t('accountUnavailable')
-  const refresh = updating ? null : refreshLabel(view, expanded, t)
+  const refresh = updating || hideRefresh ? null : refreshLabel(view, expanded, t)
   const checkedAt = view?.checkedAt
   return h(
     Fragment,
@@ -372,8 +378,10 @@ export function AccountUsageRow(props: AccountUsageProps) {
   )
 }
 
-export function AccountUsageContent(props: AccountUsageProps & { query: AccountQuery; detailsId?: string }) {
-  const { id, provider, read, links, t, query, detailsId } = props
+export function AccountUsageContent(
+  props: AccountUsageProps & { query: AccountQuery; detailsId?: string; hideRefresh?: boolean },
+) {
+  const { id, provider, read, links, t, query, detailsId, hideRefresh } = props
   const details = useRef<HTMLDivElement>(null)
   return h(
     'div',
@@ -392,6 +400,7 @@ export function AccountUsageContent(props: AccountUsageProps & { query: AccountQ
         locale: props.locale,
         query,
         expanded: !detailsId,
+        hideRefresh,
         focusDetails: () => details.current?.focus({ preventScroll: true }),
       }),
     !read && h('span', { className: styles.notice }, t('accountGuideOnly')),

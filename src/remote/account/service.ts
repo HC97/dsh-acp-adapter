@@ -17,6 +17,7 @@ import { hasAccountFields } from './fields.ts'
 
 const EMPTY = { checkedAt: null, plan: null, credits: null, windows: [] } as const
 const UNSUPPORTED: AcpAccountUsageView = { ...EMPTY, provider: null, status: 'unsupported' }
+const MEMORY_SNAPSHOT_REVISION = 'memory'
 
 interface AccountEntry {
   key: string
@@ -95,10 +96,11 @@ export class AccountUsageService {
         accountUsageProvider(id, active, this.platform, process.env) === provider
       )
     }
+    const memoryCached = provider === 'antigravity'
     // A preview never starts, joins or waits for a live account query.
     if (peek) {
       if (!entry.snapshot) return empty
-      const revision = await loginRevision(provider, profile)
+      const revision = memoryCached ? MEMORY_SNAPSHOT_REVISION : await loginRevision(provider, profile)
       return current() ? (preview(entry, revision) ?? empty) : UNSUPPORTED
     }
     if (automatic && ((provider !== 'devin' && provider !== 'codex') || !standardAccountEnvironment(profile.env)))
@@ -123,11 +125,17 @@ export class AccountUsageService {
         return this.read(id, true, false, false, authorize)
       return value
     }
-    if (!refresh && provider !== 'devin' && provider !== 'codex') return empty
+    if (!refresh && provider !== 'devin' && provider !== 'codex') {
+      if (memoryCached && entry.snapshot) {
+        const cached = preview(entry, MEMORY_SNAPSHOT_REVISION)
+        if (cached) return cached
+      }
+      return empty
+    }
     this.entries.set(id, entry)
     const request: AccountRead = { explicit: refresh, automatic }
     const run = async (): Promise<AcpAccountUsageView> => {
-      const revision = await loginRevision(provider, profile)
+      const revision = memoryCached ? MEMORY_SNAPSHOT_REVISION : await loginRevision(provider, profile)
       if (!current()) return UNSUPPORTED
       const previous = preview(entry, revision)
       const now = Date.now()
@@ -154,9 +162,9 @@ export class AccountUsageService {
         return previous
       }
       authorize?.()
-      request.checkFileStore = revision !== undefined
+      request.checkFileStore = !memoryCached && revision !== undefined
       const value = await this.query(profile, provider, entry.stop.signal, request)
-      const latest = await loginRevision(provider, profile)
+      const latest = memoryCached ? MEMORY_SNAPSHOT_REVISION : await loginRevision(provider, profile)
       if (!current()) return UNSUPPORTED
       if (revision !== latest) {
         delete entry.snapshot
@@ -166,7 +174,7 @@ export class AccountUsageService {
       authorize?.()
       if (
         latest &&
-        request.fileBacked &&
+        (memoryCached || request.fileBacked) &&
         hasAccountFields(value) &&
         value.status === 'ready' &&
         accountPreviewExpiresAt(value) > Date.now()
@@ -175,7 +183,8 @@ export class AccountUsageService {
         entry.snapshot = { revision: latest, loginDigest: request.loginDigest, value }
         return value
       }
-      if (latest && (automatic || request.explicit)) entry.failure = { revision: latest, at: Date.now() }
+      if (latest && !memoryCached && (automatic || request.explicit))
+        entry.failure = { revision: latest, at: Date.now() }
       const prior = preview(entry, latest)
       // Only a classified transport failure can leave the old snapshot visible.
       // In particular a missing meter, rejected token, new plan or unclassified

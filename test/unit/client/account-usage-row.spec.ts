@@ -179,7 +179,9 @@ it.each([
   expect(accountNotice({ ...view, provider: 'antigravity' }, t)).toBe(copy.accountNoQuota)
   const windows = [{ key: 'primary', minutes: 300, remainingPercent: 0, resetsAt: null }]
   expect(accountNotice({ ...codex, windows }, t)).toBeNull()
-  expect(accountNotice({ ...codex, windows, plan: null }, t)).toBe(copy.accountPlanNotReported)
+  expect(accountNotice({ ...codex, windows, plan: null }, t)).toBeNull()
+  expect(accountNotice({ ...codex, windows: [], credits: '10', plan: null }, t)).toBeNull()
+  expect(accountNotice({ ...codex, windows: [], credits: null, plan: null }, t)).toBe(copy.accountPlanNotReported)
 })
 
 it('shows only an applicable short window and separates seat, add-on and count-only limits', () => {
@@ -200,14 +202,49 @@ it('shows only an applicable short window and separates seat, add-on and count-o
   const agy = {
     ...base,
     provider: 'antigravity',
+    plan: null,
     windows: [
       { ...hourly, key: 'gemini-5h' },
       { key: '3p-5h', minutes: 300, remainingPercent: null, remainingCount: 8, resetsAt: null },
     ],
   } as const
-  expect(accountIndicator(agy, 'gemini-3', t, 'en')?.value).toBe(0)
-  expect(accountIndicator(agy, 'claude-test', t, 'en')).toMatchObject({ amount: '8', value: null })
-  expect(accountIndicator(agy, 'unknown', t, 'en')).toBeUndefined()
+  expect(accountNotice(agy, t)).toBeNull()
+  for (const geminiModel of [
+    'gemini',
+    'google/gemini',
+    'gemini-3',
+    'google/gemini-2.5-pro',
+    'Gemini Neon (High)',
+    'Gemini Carbon (High)',
+    'Gemini Hydrogen',
+    'Gemini Helium',
+    'Orchestrator (Neon)',
+    'Orchestrator (Carbon)',
+    'google/Orchestrator (Neon)',
+  ]) {
+    expect(accountIndicator(agy, geminiModel, t, 'en')?.value, geminiModel).toBe(0)
+  }
+  for (const thirdPartyModel of [
+    'claude-test',
+    'Claude Sonnet 4',
+    'anthropic/claude-3.5-sonnet',
+    'gpt-5',
+    'GPT 5',
+    'o1',
+    'o3-mini',
+    'o4 mini',
+    'openai/o3',
+    'llama-3.3',
+    'Llama 4',
+  ]) {
+    expect(accountIndicator(agy, thirdPartyModel, t, 'en'), thirdPartyModel).toMatchObject({
+      amount: '8',
+      value: null,
+    })
+  }
+  for (const unrecognized of ['unknown', 'o2', 'o10', 'custom-model']) {
+    expect(accountIndicator(agy, unrecognized, t, 'en'), unrecognized).toBeUndefined()
+  }
   expect(accountNotice({ ...base, status: 'partial', stale: true, reason: 'quota-failed', windows: [hourly] }, t)).toBe(
     en.accountStale,
   )

@@ -541,15 +541,106 @@ describe('Agent account reads', () => {
     expect(p.waitForExit).toHaveBeenCalled()
   })
 
-  it.skipIf(process.platform === 'win32')('keeps a macOS tier and its quota from the same login snapshot', async () => {
-    const headless = [{ id: 'gemini-5h', remaining_fraction: 0.22 }]
-    const { open } = agyReader(headless)
-    const first = await open()
-    await first.report({ plan_tier: 'Pro', quota: { 'gemini-5h': { remaining_fraction: 0.33 } } })
-    expect(await first.reading).toMatchObject({ plan: 'Pro', windows: [{ remainingPercent: 33 }] })
-    const next = await open()
-    await next.report({ plan_tier: 'Business', quota: { '3p-weekly': { remaining_fraction: 0.7 } } })
-    expect(await next.reading).toMatchObject({ plan: null, windows: [{ key: 'gemini-5h', remainingPercent: 22 }] })
+  it.skipIf(process.platform === 'win32')(
+    'returns headless Antigravity windows immediately without spawning a 5s statusLine terminal probe',
+    async () => {
+      const headless = [{ id: 'gemini-5h', window: '5h', remaining_fraction: 0.22 }]
+      const spawnTerminal = vi.fn()
+      const reader = service(new Map([['agy', agy]]), {
+        resolveExecutable: async (cmd) => cmd,
+        spawn: ({ argv }) =>
+          argv[1] === '--version'
+            ? cliOutput('1.5.25')
+            : cliOutput(
+                JSON.stringify({
+                  status: 'SUCCESS',
+                  command: { name: 'usage', data: { groups: [{ buckets: headless }] } },
+                }),
+              ),
+        spawnTerminal,
+      })
+      onTestFinished(() => reader.close())
+      const result = await reader.read('agy', true)
+      expect(result).toMatchObject({
+        status: 'ready',
+        provider: 'antigravity',
+        plan: null,
+        windows: [{ key: 'gemini-5h', minutes: 300, remainingPercent: 22 }],
+      })
+      expect(spawnTerminal).not.toHaveBeenCalled()
+    },
+  )
+
+  it('caches Antigravity memory snapshots for peek and non-refresh reads and forces live reads on refresh=true', async () => {
+    const now = 1_900_000_000_000
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    onTestFinished(() => clock.mockRestore())
+    let remaining = 0.8
+    const spawn = vi.fn(({ argv }: AcpSubprocessSpawnSpec) =>
+      argv[1] === '--version'
+        ? cliOutput('1.5.25')
+        : cliOutput(
+            JSON.stringify({
+              status: 'SUCCESS',
+              command: {
+                name: 'usage',
+                data: {
+                  groups: [
+                    {
+                      buckets: [
+                        {
+                          id: 'gemini-5h',
+                          window: '5h',
+                          remaining_fraction: remaining,
+                          reset_time: new Date(now + 3_600_000).toISOString(),
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+            }),
+          ),
+    )
+    const profiles = new Map([['agy', agy]])
+    const reader = service(profiles, { resolveExecutable: async (cmd) => cmd, spawn })
+    onTestFinished(() => reader.close())
+
+    // Cold peek and cold non-refresh do not spawn CLI.
+    expect(await reader.read('agy', false, true)).toMatchObject({ status: 'available', checkedAt: null })
+    expect(await reader.read('agy', false)).toMatchObject({ status: 'available', checkedAt: null })
+    expect(spawn).not.toHaveBeenCalled()
+
+    // Explicit refresh populates the memory snapshot.
+    const first = await reader.read('agy', true)
+    expect(first).toMatchObject({
+      status: 'ready',
+      provider: 'antigravity',
+      checkedAt: now,
+      windows: [{ key: 'gemini-5h', remainingPercent: 80 }],
+    })
+    expect(spawn).toHaveBeenCalledTimes(2)
+
+    // Subsequent peek and non-refresh hit memory cache without spawning.
+    expect(await reader.read('agy', false, true)).toEqual(first)
+    expect(await reader.read('agy', false)).toEqual(first)
+    expect(spawn).toHaveBeenCalledTimes(2)
+
+    // Manual refresh=true forces a fresh CLI query and updates cache.
+    remaining = 0.45
+    clock.mockReturnValue(now + 5_000)
+    const refreshed = await reader.read('agy', true)
+    expect(refreshed).toMatchObject({
+      status: 'ready',
+      checkedAt: now + 5_000,
+      windows: [{ key: 'gemini-5h', remainingPercent: 45 }],
+    })
+    expect(spawn).toHaveBeenCalledTimes(4)
+    expect(await reader.read('agy', false, true)).toEqual(refreshed)
+
+    // TTL expiry invalidates the memory snapshot.
+    clock.mockReturnValue(now + 11 * 60_000)
+    expect(await reader.read('agy', false, true)).toMatchObject({ status: 'available', checkedAt: null })
   })
 
   it.skipIf(process.platform === 'win32')(
