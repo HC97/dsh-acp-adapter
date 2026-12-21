@@ -100,7 +100,6 @@ async function localHost(Filesystem = OfficialLocalFileSystem, Subprocess = Loca
         step.toolStep.declarations,
         readStep,
         undefined,
-        undefined,
         readProjectTools,
       ))!
       cleanup.push(() => lease.close())
@@ -167,12 +166,10 @@ async function patchApproval(wireProfile?: string, host?: LocalHost) {
       {
         lease: () => lease,
         signal: new AbortController().signal,
-        review: undefined,
+        promptOptions: undefined,
         snapshots: new Map([['one', { toolCallId: 'one', rawInput: snapshot }]]),
         reviewedOperations: new WeakMap(),
         agent: () => undefined,
-        verifiedCwd: () => undefined,
-        isCurrent: () => true,
         rememberFeedback: (note) => feedback.push(note),
         onPermissionCheck: async (check) => {
           checks.push(check.reason)

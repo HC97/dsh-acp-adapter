@@ -1,4 +1,5 @@
 /** Browser-safe profile contract and identity rules. */
+import { ACP_CONFIG_IDENTIFIER_MAX } from './config-options.ts'
 import type { OpenCodeProjectTool } from './opencode-project-tools.ts'
 /**
  * Settings namespace storing the ACP agent list.
@@ -59,12 +60,8 @@ export interface AcpStubAgentConfig {
   runtime?: AcpConfiguredRuntime
   /** Registry identity for display metadata only; never grants runtime behavior. */
   catalogId?: string
-  /** Optional review model when AI approval is enabled. By default, use the confirmed session model. */
-  openCodeReviewModel?: string
   /** DSH tools explicitly allowed for the listed local OpenCode projects. */
   openCodeProjectTools?: readonly OpenCodeProjectTool[]
-  /** Exact native mode ID requested for fresh delegated sessions of this profile. */
-  delegatedMode?: string
 }
 
 /** One ACP agent's stored configuration (the `dsh-acp-adapter` settings per-id value). */
@@ -153,4 +150,60 @@ export function catalogIdOf(
 /** Used only when creating a catalog preset; never infer runtime from saved catalogId. */
 export function runtimeForCatalogId(id: string): AcpAgentId | undefined {
   return ACP_AGENT_IDS.find((runtime) => RUNTIME_REGISTRY_IDS[runtime] === id)
+}
+
+export function isLocalOpenCodeProfile(
+  profile: Pick<AcpAgentConfig, 'command' | 'args'>,
+  includeNpmShim = false,
+): boolean {
+  const executable = profile.command.split(/[\\/]/).at(-1)?.toLowerCase()
+  return (
+    (executable === 'opencode' || executable === 'opencode.exe' || (includeNpmShim && executable === 'opencode.cmd')) &&
+    profile.args.length === 1 &&
+    profile.args[0] === 'acp'
+  )
+}
+
+const devinStartupModes = new Set([
+  'normal',
+  'auto',
+  'accept-edits',
+  'smart',
+  'dangerous',
+  'yolo',
+  'bypass',
+  'autonomous',
+])
+
+function isDevinModelFlagValue(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= ACP_CONFIG_IDENTIFIER_MAX &&
+    value.trim() === value &&
+    !value.startsWith('-') &&
+    !/[\u0000-\u001f\u007f]/.test(value)
+  )
+}
+
+/** Recognize a direct local Devin ACP invocation. */
+export function isLocalDevinProfile(config: Pick<AcpAgentConfig, 'command' | 'args'>): boolean {
+  if (!/^devin(?:\.exe)?$/i.test(config.command.split(/[\\/]/).at(-1) ?? '')) return false
+  let acp = false
+  for (let i = 0; i < config.args.length; i++) {
+    const arg = config.args[i]!
+    if (arg === 'acp' && !acp) {
+      acp = true
+      continue
+    }
+    if (arg === '--sandbox' && !acp) continue
+    const separator = arg.indexOf('=')
+    const flag = separator < 0 ? arg : arg.slice(0, separator)
+    const value = separator < 0 ? config.args[++i] : arg.slice(separator + 1)
+    if (flag === '--model' && isDevinModelFlagValue(value)) continue
+    if (flag === '--process-model' && (value === 'daemon' || value === 'in-process')) continue
+    if (flag === '--permission-mode' && !acp && value && devinStartupModes.has(value)) continue
+    return false
+  }
+  return acp
 }

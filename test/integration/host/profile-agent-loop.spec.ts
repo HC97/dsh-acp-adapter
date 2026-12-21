@@ -99,7 +99,6 @@ async function harness(lateCleanup = false, readSupplementPolicy?: () => AcpSupp
     undefined,
     undefined,
     undefined,
-    undefined,
     readSupplementPolicy,
   )
   ctx.llm.registerAdapter(['acp-scripted-host'], adapter)

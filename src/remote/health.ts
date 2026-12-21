@@ -5,12 +5,6 @@ import { acpRemoteFailure, badRequest } from './errors.ts'
 import { probeRow, sharedProviderStatus } from './provider-health.ts'
 import type { Principal } from '@deepseek-ai/dsh-typert-protocol'
 import { acpRouteId, ACP_AGENT_ID_PATTERN, retiredAgentReason } from '../domain/session/agent-config.ts'
-import { isDevinReviewModel } from '../contract/devin-review.ts'
-import { isOpenCodeReviewModel } from '../contract/opencode-review.ts'
-import { approvalReviewAgent } from '../contract/approval-review.ts'
-import { matchesAgentPeer } from '../contract/agent-peer.ts'
-import { acpModelSelection } from '../contract/model-selection.ts'
-import { profileLaunchIdentityHash } from '../domain/session/launch-fingerprint.ts'
 import { acpProbeConfigKey, catalogIdOf } from '../domain/session/agent-config.ts'
 import { registryVersionOf } from '../domain/session/registry-versions.ts'
 import { deriveAcpAgentState } from '../domain/session/agent-state.ts'
@@ -30,7 +24,6 @@ export class AgentHealth {
       ResolvedDeps,
       | 'registry'
       | 'hostCompatible'
-      | 'localAiReview'
       | 'checkExecutable'
       | 'queryVersion'
       | 'imageInputAvailable'
@@ -162,22 +155,6 @@ export class AgentHealth {
         // 版本参考共用同一绑定事实：runtime 绑定 → catalogIdOf → 快照
         // version；普通 profile 按 agent id 直查。
         const referenceVersion = registryVersionOf(catalogIdOf(id, config))
-        const candidate = approvalReviewAgent(id, config)
-        const reviewModels =
-          candidate &&
-          this.resolved.localAiReview &&
-          hostCompatible &&
-          executable &&
-          result?.kind === 'ok' &&
-          matchesAgentPeer(candidate, result.agentInfo)
-            ? result.models.flatMap((model) => {
-                const selected = acpModelSelection(model.id)
-                const validModel = candidate === 'devin' ? isDevinReviewModel : isOpenCodeReviewModel
-                return selected.kind === 'declared-model' && validModel(selected.value)
-                  ? [{ id: selected.value, name: model.name || selected.value }]
-                  : []
-              })
-            : undefined
         return {
           id,
           name: config.name,
@@ -188,9 +165,6 @@ export class AgentHealth {
           version,
           ...(checking && { checking: true as const }),
           probe: probeRow(matchingSnapshot, referenceVersion, this.resolved.imageInputAvailable),
-          ...(reviewModels?.length ? { reviewIdentity: profileLaunchIdentityHash(id, config) } : {}),
-          ...(reviewModels && candidate === 'devin' ? { devinReviewModels: reviewModels } : {}),
-          ...(reviewModels && candidate === 'opencode' ? { openCodeReviewModels: reviewModels } : {}),
           state: deriveAcpAgentState(hostCompatible, matchingSnapshot?.result),
         }
       }),
@@ -209,7 +183,6 @@ export class AgentHealth {
     return {
       providers: access.canManageSettings(principal) ? providers : providers.map(sharedProviderStatus),
       liveSessions,
-      ...(this.resolved.localAiReview ? {} : { localReviewUnavailable: true as const }),
       ...(hostVersion === undefined
         ? {}
         : { hostVersion: { required: hostVersion.required, running: hostVersion.running } }),

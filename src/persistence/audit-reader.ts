@@ -2,7 +2,6 @@ import type { DatabaseSync, StatementSync } from 'node:sqlite'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { redactLegacyPermissionInput } from '../domain/policy/events.ts'
 import type { AcpSidecarEntry, AcpSidecarKind } from './sidecar.ts'
-import { readReviewFacts, type PermissionReviewFact } from './review-history-reader.ts'
 import { assertSafeSessionId, errorMessage, isPlainObject } from './sidecar-values.ts'
 
 /** sidecar 记录格式版本（envelope 的 `schemaVersion`）。 */
@@ -47,16 +46,6 @@ export class AuditReader {
   prepare(db: DatabaseSync): void {
     this.stmtList = db.prepare('SELECT * FROM audit WHERE dsh_session_id = ? ORDER BY seq ASC')
     this.stmtListPage = db.prepare('SELECT * FROM audit WHERE dsh_session_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?')
-  }
-
-  async readPermissionHistory<T>(
-    sessionId: SessionId,
-    project: (rows: Iterable<PermissionReviewFact>) => T,
-    beforeSeq?: number,
-  ): Promise<T> {
-    assertSafeSessionId(sessionId)
-    const db = this.openAudit(sessionId)
-    return project(db ? readReviewFacts(db, sessionId, beforeSeq) : [])
   }
 
   list(sessionId: SessionId): Promise<readonly AcpSidecarEntry[]> {

@@ -35,8 +35,6 @@ export {
 export type { AcpActivityNodeData } from './activity-definitions.ts'
 import { AcpActivityJournalHub, type ActivityJournalFeedback } from '../data/activity-journal.ts'
 import { planActivityBody, planTitle } from './PlanActivity.ts'
-import { reviewActivityElement } from './ReviewReplyActivityNode.ts'
-export { reviewActivityElement } from './ReviewReplyActivityNode.ts'
 import css from './AcpActivityNode.module.css'
 import { nativeOwner, NativeTerminalOutputNotice, type NativeToolOwner } from './native-tool-renderer.ts'
 import type { AcpLocaleKey } from './locales.ts'
@@ -366,8 +364,6 @@ export function ActivityRow(props: {
             : null,
         )
       : null
-    if (row.kind === 'review-decline' || row.kind === 'review-decision')
-      return reviewActivityElement(row, props.t, open, toggle, pendingDetail)
     if (usesNativeActivityToolProjection(row))
       return h(
         'div',
@@ -408,8 +404,6 @@ export function ActivityRow(props: {
     )
   }
   const full = current ?? row
-  if (full.kind === 'review-decline' || full.kind === 'review-decision')
-    return reviewActivityElement(full, props.t, open, toggle)
   if (full.kind === 'plan') {
     const body = planActivityBody(full.display, full.display === undefined ? detailValue(full) : undefined, props.t)
     return h(

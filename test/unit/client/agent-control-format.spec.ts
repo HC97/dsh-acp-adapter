@@ -13,8 +13,7 @@ import {
   firstTurnIntentKey,
 } from '../../../src/client/ui/agent-session-controls.ts'
 import type { AcpAgentSessionSnapshotView } from '../../../src/client/data/acp-remote.ts'
-import { createComposerReview } from '../../../src/client/data/stores/composer-review.ts'
-import { ApprovalReviewBadge } from '../../../src/client/ui/ApprovalReviewBadge.ts'
+import { createComposerSnapshot } from '../../../src/client/data/stores/composer-snapshot.ts'
 import { en, zh } from '../../../src/client/ui/locales.ts'
 import {
   beginFirstTurnIntent,
@@ -150,42 +149,17 @@ describe('ACP Agent control presentation', () => {
     expect(expandedAgentControlGroups(settings.slice(0, 1))).toEqual([])
     expect(expandedAgentControlGroups([{ ...first!, choices: [] }, ...settings.slice(1, 2)])).toEqual([])
   })
-  it.each([en, zh])('distinguishes unsupported sessions from a temporarily unavailable reviewer', (copy) => {
-    for (const [view, label] of [
-      [{ state: 'ready', model: 'test' }, copy.reviewBadgeReady],
-      [{ state: 'reviewing', model: 'test' }, copy.reviewBadgeReviewing],
-      [{ state: 'manual', reason: 'agent' }, copy.reviewBadgeUnsupported],
-      [{ state: 'manual', reason: 'environment' }, copy.reviewBadgeUnsupported],
-      [{ state: 'manual', reason: 'reconnect' }, copy.reviewBadgeUnavailable],
-      [{ state: 'manual', reason: 'version', version: '2.99.0' }, copy.reviewBadgeUnavailable],
-    ] as const) {
-      const action = () => {}
-      const interactive = ApprovalReviewBadge({ view, t: (key) => copy[key], onOpen: action })
-      expect(interactive.props).toMatchObject({
-        openOnClick: true,
-        children: { props: { 'aria-haspopup': 'dialog', onClick: action } },
-      })
-      const badge = ApprovalReviewBadge({ view, t: (key) => copy[key] })
-      expect(badge.props).toMatchObject({
-        label,
-        openOnClick: true,
-        children: { type: 'button', props: { type: 'button', 'aria-label': label } },
-      })
-    }
-  })
-
-  it('keeps review status with its session when another view of that session changes or unmounts', () => {
-    const session = createComposerReview()
-    const otherSession = createComposerReview()
-    const ready = { state: 'ready', model: 'reviewer' } as const
-    const releaseFirst = session.publish('acp-local', ready)
-    const releaseSecond = session.publish('acp-other', { state: 'manual', reason: 'agent' })
+  it('keeps composer snapshot isolated per session when another view unmounts', () => {
+    const session = createComposerSnapshot<string>()
+    const otherSession = createComposerSnapshot<string>()
+    const releaseFirst = session.publish('first')
+    const releaseSecond = session.publish('second')
     expect(otherSession.store.getSnapshot()).toBeNull()
     releaseSecond()
-    expect(session.store.getSnapshot()).toEqual({ provider: 'acp-local', view: ready })
-    const releaseCurrent = session.publish('acp-local', { state: 'model-unavailable' })
+    expect(session.store.getSnapshot()).toBe('first')
+    const releaseCurrent = session.publish('third')
     releaseFirst()
-    expect(session.store.getSnapshot()?.view.state).toBe('model-unavailable')
+    expect(session.store.getSnapshot()).toBe('third')
     releaseCurrent()
     expect(session.store.getSnapshot()).toBeNull()
   })

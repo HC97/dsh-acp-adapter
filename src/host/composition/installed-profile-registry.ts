@@ -36,9 +36,6 @@ import {
   retiredAgentReason,
 } from '../../domain/session/agent-config.ts'
 import type { AcpAgentConfig, AcpResolvedAgent } from '../../domain/session/agent-config.ts'
-import { createTeamManagement } from '../teams/management.ts'
-import { ApprovalReviewIntents } from '../subagent/approval-intent.ts'
-import { createApprovalChildrenReader, PendingChildApprovals } from '../subagent/approval-children.ts'
 import { createAcpLogger } from '../../domain/observability/logging.ts'
 import { installExternalAgentContext } from './external-agent-context.ts'
 import { externalAgentApproval } from './external-agent-approval.ts'
@@ -62,7 +59,6 @@ import { AcpRemoteService } from '../../remote/service.ts'
 import { AcpHandoffs } from '../handoff/service.ts'
 import { HandoffPickerDefault } from '../handoff/picker-default.ts'
 import { auditTimelineRowOf } from './audit-row.ts'
-import { projectApprovalReviewPage } from './review-history.ts'
 import { installAcpBackendGuard } from './backend-guard.ts'
 import { installSessionReferenceGuard } from './session-reference-guard.ts'
 import { NamedModelSteps } from './named-model-compaction.ts'
@@ -141,9 +137,6 @@ export function recoveryViewWithLocalStatus(
 export { acpSettingsSchema } from './config.ts'
 export type { AcpSettings, AcpSettingsSchema } from './config.ts'
 import type { Config } from './config.ts'
-import { checkedReviewModels } from './llm-stub.ts'
-import { approvalReviewAgent } from '../../contract/approval-review.ts'
-import type { ReviewDestination } from '../approval-review/scope.ts'
 
 async function flushClosedParent(
   store: { get(id: string): Session | undefined; flush(session: Session): Promise<boolean> },
@@ -293,7 +286,7 @@ export async function installInstalledProfileRegistry(
   }
   const isForeignProvider = (provider: string): boolean =>
     !ownsProvider(provider) && ctx.llm.listProviders().some((row) => row.id === provider)
-  const delegationPolicy = installDelegationPolicy(ctx, config, ownsProvider)
+  const delegationPolicy = installDelegationPolicy(ctx, ownsProvider)
   await installAcpForkTools(ctx, ownsProvider)
   ctx.fiber.assertActive()
   const readFacts = sessionFactsReader(ctx)
@@ -335,7 +328,6 @@ export async function installInstalledProfileRegistry(
     )
   const profileAdapters = new Map<string, AcpProfileAdapter>()
   const namedSteps = new NamedModelSteps()
-  const reviewIntents = new ApprovalReviewIntents(ctx)
   const canSwitchNamedModel = (provider: string) => {
     const profile = acpAgentIdFromRoute(provider)
     return profile !== undefined && profileAdapters.get(profile)?.supportsNamedModelSwitch(provider) === true
@@ -435,7 +427,6 @@ export async function installInstalledProfileRegistry(
   // Resolve these host-owned services lazily. The provider composition can be
   // mounted before userQuestions/agents, and a live Agent must be looked up for
   // every interactive request so DSH remains the lifecycle and audit owner.
-  const pendingChildApprovals = new PendingChildApprovals()
   const resolveNativeQuestions = (dshSessionId: string): AcpNativeQuestionBinding | undefined => {
     let userQuestions: AcpNativeUserQuestionService | undefined
     let approval: import('../../domain/policy/permissions.ts').AcpNativeApprovalService | undefined
@@ -485,7 +476,7 @@ export async function installInstalledProfileRegistry(
       ...(approval === undefined
         ? {}
         : {
-            approval: externalAgentApproval(ctx, getAgent, pendingChildApprovals),
+            approval: externalAgentApproval(ctx, getAgent),
           }),
       getAgent,
       onUnavailable: (issue) => {
@@ -542,8 +533,6 @@ export async function installInstalledProfileRegistry(
     sidecar === undefined ? undefined : (sessionId) => sidecar.readLatestBinding(sessionId),
   )
   const controlSubscribers = new Map<string, Set<() => void>>()
-  let observedReviewer: AcpProfileAdapter | undefined
-  let stopObservingReviewer: (() => void) | undefined
   const controlsChanged = (sessionId: string): void => {
     for (const notify of controlSubscribers.get(sessionId) ?? []) notify()
   }
@@ -696,16 +685,6 @@ export async function installInstalledProfileRegistry(
       // with executable=false/version=null in the Settings panel.
       subprocess,
       hostVersion: currentHostVersionMismatch,
-      approvalChildren: createApprovalChildrenReader(ctx, ownsProvider, pendingChildApprovals),
-      teamManagement: createTeamManagement(
-        ctx,
-        ownsProvider,
-        async (id) => {
-          const lookup = await sidecar.readLatestBinding(id as never)
-          return lookup?.status === 'ok' ? lookup.binding.provider : undefined
-        },
-        { sidecar, adapterFor: (provider) => profileAdapters.get(provider.slice(4)) },
-      ),
       // Header/audit facts are read-only host facts.  Keeping them here makes
       // the additive provider composition useful to the stock header utility
       // without creating a second Agent lifecycle in the provider bridge.
@@ -728,8 +707,6 @@ export async function installInstalledProfileRegistry(
         },
         listBoundProviders: () => sidecar.listBoundProviders(),
       },
-      recentApprovalReviews: (sessionId, beforeSeq) =>
-        sidecar.readPermissionHistory(sessionId as never, projectApprovalReviewPage, beforeSeq),
       auditTimeline: {
         recentStart: (sessionId, head) =>
           sidecar.supportSnapshotStart(sessionId as never, 'audit', head, ACP_SUPPORT_EXPORT_ROW_LIMIT),
@@ -997,7 +974,6 @@ export async function installInstalledProfileRegistry(
                 wireProfile,
                 schemas,
                 readToolAdmission,
-                reviewIntents,
                 () => readSupplementPolicy(capabilities, sessionId, schemas),
                 () => projectTools(sessionId),
               ),
@@ -1013,7 +989,6 @@ export async function installInstalledProfileRegistry(
             ctx[Context.root],
             continuity,
             namedSteps,
-            reviewIntents,
             readSupplementPolicy,
           )
           profileAdapters.set(id, routeAdapter)
@@ -1111,7 +1086,6 @@ export async function installInstalledProfileRegistry(
     yield own(
       ctx.effect(() => async () => {
         disposed = true
-        stopObservingReviewer?.()
         await handoffs?.close()
         await stopCreates?.()
         await nativeForkRegistrar?.drain()
@@ -1176,52 +1150,6 @@ export async function installInstalledProfileRegistry(
     }
     agents = snapshot
     onSettingsChange()
-    const reviewEnabled = config.aiApproval.get()
-    // A running review without an explicit high-risk preference predates automatic denials.
-    const highRiskAction = config.highRiskAction?.get() ?? 'ask'
-    reviewIntents.setEnabled(reviewEnabled)
-    const devinModel = config.devinReviewModel.get()
-    const selection = config.reviewSelection?.get()
-    let destination: ReviewDestination | undefined
-    if (selection) {
-      const { profileId, model, identity } = selection
-      const config = activeAgents[profileId]
-      const profile =
-        config &&
-        agents[profileId] &&
-        profileLaunchIdentityHash(profileId, config) === identity &&
-        profileLaunchIdentityHash(profileId, agents[profileId]) === identity
-          ? config
-          : undefined
-      const reviewer = profile && approvalReviewAgent(profileId, profile)
-      destination = {
-        profileId,
-        model,
-        identity,
-        profile,
-        checkedModels: () =>
-          reviewer && profile
-            ? checkedReviewModels(
-                reviewer,
-                profile,
-                profileAdapters.get(profileId)?.probeSnapshot(acpRouteId(profileId)),
-              )
-            : undefined,
-      }
-    }
-    const selectedAdapter =
-      reviewEnabled && destination?.profile ? profileAdapters.get(destination.profileId) : undefined
-    if (selectedAdapter !== observedReviewer) {
-      stopObservingReviewer?.()
-      observedReviewer = selectedAdapter
-      stopObservingReviewer = selectedAdapter?.subscribeDiscoveryChanges(() => {
-        for (const sessionId of controlSubscribers.keys()) controlsChanged(sessionId)
-      })
-    }
-    let reviewChanged = false
-    for (const adapter of profileAdapters.values())
-      if (adapter.configureApprovalReview(reviewEnabled, devinModel, destination, highRiskAction)) reviewChanged = true
-    if (reviewChanged) for (const sessionId of controlSubscribers.keys()) controlsChanged(sessionId)
   }
   refreshConfig()
   ready.resolve()

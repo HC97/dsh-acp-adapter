@@ -7,7 +7,6 @@ import { launchBrowser, newEnglishPage, type TestBrowser } from './browser.ts'
 import { openAcpPluginDetail, returnToConversation } from './plugin-panel.helpers.ts'
 import { en } from '../../src/client/ui/locales.ts'
 import { openAudit } from './audit-entry.ts'
-import { supportsLocalApprovalReview } from '../../src/contract/approval-review.ts'
 import { required } from './required.ts'
 import { launchAdapterWorld, root } from './scaffold.ts'
 
@@ -281,7 +280,6 @@ it.skipIf(Boolean(process.env.DSH_E2E_ELECTRON))(
           const detail = await openAcpPluginDetail(page)
           const panel = detail.locator('[data-dsh-acp-panel]')
           const add = panel.getByRole('button', { name: 'Add Agent', exact: true })
-          const approval = panel.getByRole('switch', { name: 'AI approval', exact: true })
           if (!hoverCapable)
             await page.screenshot({
               path: join(directory, `touch-390-settings-top-${theme}.png`),
@@ -294,25 +292,6 @@ it.skipIf(Boolean(process.env.DSH_E2E_ELECTRON))(
           await page.getByRole('menu').waitFor({ state: 'visible' })
           if (!hoverCapable) expect(await style(add, 'backgroundColor')).toBe(addBackground)
           await page.keyboard.press('Escape')
-          await activate(panel.getByText(en.approvalSettings, { exact: true }))
-          // Codex alone cannot supply a review model. An existing enabled preference can still be switched off.
-          expect(await approval.isDisabled()).toBe(true)
-          expect(await approval.getAttribute('aria-checked')).toBe('false')
-          await panel
-            .getByText(
-              supportsLocalApprovalReview(process.platform) ? en.reviewCatalogEmpty : en.aiApprovalUnavailable,
-              { exact: true },
-            )
-            .waitFor()
-          await host.ctx.settings.replace('dsh-acp-adapter', { ...agentSettings, aiApproval: true })
-          await expect.poll(() => approval.getAttribute('aria-checked')).toBe('true')
-          expect(await approval.isEnabled()).toBe(true)
-          await checkKeyboardFocus(page, approval)
-          const on = await style(approval, 'backgroundColor')
-          await activate(approval)
-          await expect.poll(() => approval.getAttribute('aria-checked')).toBe('false')
-          expect(await style(approval, 'backgroundColor')).not.toBe(on)
-          expect(await approval.isDisabled()).toBe(true)
           const card = panel.locator('[data-dsh-acp-agent="codex"]')
           const manage = card.getByRole('button', { name: /^Manage / })
           await checkHover(page, manage, hoverCapable, 'backgroundColor', evidence, theme, 'manage agent')

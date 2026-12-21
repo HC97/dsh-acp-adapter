@@ -1,5 +1,4 @@
 import { withSessionFacts } from '../../support/session-facts.ts'
-import { ApprovalReviewScope } from '../../../src/host/approval-review/scope.ts'
 import { AcpProfileAdapter } from '../../../src/host/composition/profile-adapter.ts'
 import { Config } from '../../../src/host/composition/config.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -70,9 +69,6 @@ class FakeSettingsProvider {
   onChange: () => void = () => {}
   readonly config = {
     agents: { get: () => acpSettingsSchema(this.section).agents },
-    aiApproval: { get: () => acpSettingsSchema(this.section).aiApproval },
-    highRiskAction: { get: () => acpSettingsSchema(this.section).highRiskAction },
-    devinReviewModel: { get: () => acpSettingsSchema(this.section).devinReviewModel },
   }
   private watchers: WatchCallback[] = []
 
@@ -377,49 +373,11 @@ describe('runtime 身份与配置兼容', () => {
   })
 })
 
-it('requires one explicit opt-in for existing and newly added reviewers, independent of saved models', async () => {
-  const { ctx, settings } = fakeHarness()
-  const openCode = { name: 'OpenCode', command: 'opencode', args: ['acp'], env: {} }
-  settings.seed({
-    agents: { devin: devinAgent, work: { ...openCode, openCodeReviewModel: 'local/fast' }, other: fooAgent },
-    devinAiApproval: true,
-    toolApprovalDefault: 'auto',
-  })
-  const create = vi.spyOn(ApprovalReviewScope, 'forProfile')
-  const configure = vi.spyOn(ApprovalReviewScope.prototype, 'configure')
-  const seam = { localExecution: true as const, spawn: vi.fn(), resolveExecutable: vi.fn() }
-  await installInstalledProfileRegistry(ctx, settings.config, { subprocess: { ok: true, seam } })
-  expect(create).not.toHaveBeenCalled()
-  await settings.mutate([{ op: 'set', path: ['aiApproval'], value: true }])
-  expect(create.mock.calls.map(([id]) => id).sort()).toEqual(['devin', 'work'])
-  expect(configure).toHaveBeenCalledWith(expect.objectContaining({ name: 'Devin' }), 'swe-2-high', undefined, 'ask')
-  expect(configure).toHaveBeenCalledWith(expect.objectContaining({ name: 'OpenCode' }), 'local/fast', undefined, 'ask')
-  await settings.mutate([{ op: 'set', path: ['highRiskAction'], value: 'deny' }])
-  await settings.mutate([{ op: 'set', path: ['agents', 'new-work'], value: openCode }])
-  expect(configure).toHaveBeenCalledWith(openCode, '', undefined, 'deny')
-  const scopes = create.mock.results.map(({ value }) => value as ApprovalReviewScope)
-  expect(scopes).toHaveLength(3)
-  expect(scopes.every((scope) => scope.enabled)).toBe(true)
-  await settings.mutate([{ op: 'set', path: ['aiApproval'], value: false }])
-  expect(scopes.every((scope) => !scope.enabled)).toBe(true)
-  expect(settings.config.agents.get().work?.openCodeReviewModel).toBe('local/fast')
-  expect(seam.spawn).not.toHaveBeenCalled()
-})
-
 describe('acpSettingsSchema', () => {
-  it('validates the opt-in reviewer and its exact model before publishing volatile settings', () => {
-    const enabled = Config({ aiApproval: true, devinReviewModel: 'reviewer-2' })
-    expect(enabled.aiApproval.get()).toBe(true)
-    expect(enabled.devinReviewModel.get()).toBe('reviewer-2')
-    expect(() => acpSettingsSchema({ aiApproval: 'false' })).toThrow('boolean')
-    for (const model of ['', ' bad', 'model\nname', '--cloud', 'a'.repeat(513), null]) {
-      expect(() => acpSettingsSchema({ devinReviewModel: model })).toThrow('model')
-    }
-  })
   it.each([undefined, {}, { agents: {} }, { agents: {}, searchableModelPicker: true }])(
     'resolves an empty or legacy settings section to the defaults (%j)',
     (section) => {
-      expect(acpSettingsSchema(section)).toEqual({ agents: {}, aiApproval: false, devinReviewModel: 'swe-2-high' })
+      expect(acpSettingsSchema(section)).toEqual({ agents: {} })
     },
   )
 
@@ -479,8 +437,6 @@ describe('acpSettingsSchema', () => {
     })
     expect(resolved).toEqual({
       agents: { devin: { name: 'Devin', command: 'devin', args: [], env: {} } },
-      aiApproval: false,
-      devinReviewModel: 'swe-2-high',
     })
   })
 
@@ -920,26 +876,37 @@ it('treats catalog identity as metadata while preserving host schema validation'
   expect(() => acpSettingsSchema({ agents: { custom: { ...config, catalogId: '../codex' } } })).toThrow('catalogId')
 })
 
-it('validates and preserves delegation and supplement options while silently stripping retired file-tool fields', () => {
+it('validates and preserves supplement options while silently stripping retired delegation, review, and file-tool fields', () => {
   const profile = { name: 'OpenCode', command: 'opencode', args: ['acp'], env: {} }
-  const legacy = { delegatedMode: 'build', nativeFileTools: ['read', 'grep'], nativeFileWorkspaces: ['/project'] }
+  const legacy = {
+    delegatedMode: 'build',
+    openCodeReviewModel: 'local/fast',
+    nativeFileTools: ['read', 'grep'],
+    nativeFileWorkspaces: ['/project'],
+  }
   const raw = {
     agents: { oc: { ...profile, ...legacy } },
+    aiApproval: true,
+    devinReviewModel: 'swe-2-high',
+    highRiskAction: 'deny',
+    openCodeReviewModel: 'local/fast',
     followParentMode: true,
     delegationInteraction: 'team',
+    expandAgentSettings: true,
     handoffHistoryTool: true,
     acpSupplements: { office: true, schedule: false },
   }
   const parsed = Config(raw)
-  expect(parsed.agents.get().oc).toMatchObject({ delegatedMode: 'build' })
+  expect(parsed.agents.get().oc).not.toHaveProperty('delegatedMode')
+  expect(parsed.agents.get().oc).not.toHaveProperty('openCodeReviewModel')
   expect(parsed.agents.get().oc).not.toHaveProperty('nativeFileTools')
   expect(parsed.agents.get().oc).not.toHaveProperty('nativeFileWorkspaces')
   expect(parsed).not.toHaveProperty('handoffHistoryTool')
-  expect(parsed.delegationInteraction?.get()).toBe('team')
-  expect(parsed.followParentMode?.get()).toBe(true)
+  expect(parsed).not.toHaveProperty('delegationInteraction')
+  expect(parsed).not.toHaveProperty('followParentMode')
+  expect(parsed).not.toHaveProperty('aiApproval')
+  expect(parsed).not.toHaveProperty('expandAgentSettings')
   expect(parsed.acpSupplements?.get()).toEqual({ office: true, schedule: false })
-  expect(() => Config({ agents: { oc: { ...profile, delegatedMode: 1 } } })).toThrow()
-  expect(() => Config({ ...raw, delegationInteraction: 'allow' })).toThrow()
   expect(() => Config({ ...raw, acpSupplements: { office: 'yes' } })).toThrow()
 })
 

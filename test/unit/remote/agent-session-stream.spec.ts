@@ -168,7 +168,7 @@ describe('Agent controls snapshot stream', () => {
     await stream.next()
   })
 
-  it('withholds the session review model when access is revoked during a snapshot read', async () => {
+  it('withholds the session snapshot when access is revoked during a snapshot read', async () => {
     const state = setup()
     state.bind()
     const open = Promise.withResolvers<AcpAgentSessionSnapshotView>()
@@ -177,7 +177,7 @@ describe('Agent controls snapshot stream', () => {
     const first = stream.next()
     await vi.waitFor(() => expect(state.read).toHaveBeenCalledOnce())
     state.revoke()
-    open.resolve({ ...snapshot(), approvalReview: { state: 'reviewing', model: 'review/model' } })
+    open.resolve(snapshot())
     await expect(first).rejects.toThrow(/not authorized/)
     expect(state.listeners.size).toBe(0)
   })

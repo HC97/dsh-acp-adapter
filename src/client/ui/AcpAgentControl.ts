@@ -9,7 +9,6 @@ import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-store'
 import { iconProfiles, profileIcon } from './AgentIcon.ts'
 import css from './AcpAgentControl.module.css'
 import { AgentSessionMenu } from './AgentSessionMenu.ts'
-import type { AcpSessionApprovalReviewView } from '../../contract/remote.ts'
 import type { AcpScopeSnapshot } from '../data/logic.ts'
 import { supportsAcpSessionControls } from '../../contract/model-transition.ts'
 import {
@@ -41,7 +40,7 @@ type AgentControlProps = PropsRuntime<'conversation.input.left'> &
     getDefaultSelection(): Promise<{ provider: string; model: string } | undefined>
     readonly remote: AcpRemoteLike
     readonly streamFactory: RemoteStreamFactory
-    readonly publishReview: (provider: string, view: AcpSessionApprovalReviewView) => () => void
+    readonly publishReview?: unknown
     readonly useAgentSettings: SnapshotSelectorHook<AcpScopeSnapshot>
     readonly useRouteOwnership: UseRouteOwnership
     readonly nativeStopLabel: () => string
@@ -73,7 +72,6 @@ export function AcpAgentControl({
   streamFactory,
   useRouteOwnership,
   useAgentSettings,
-  publishReview,
   nativeStopLabel,
   getDefaultSelection,
   watchDefaultProvider,
@@ -82,7 +80,7 @@ export function AcpAgentControl({
 }: AgentControlProps & { page: Document | undefined }): ReactNode {
   const projection = useProjection('modelSelection')
   const supportsPreselection = supportsAcpSessionControls(useProjection('agentPreset'))
-  const expanded = useAgentSettings((state) => state.status === 'ready' && state.value?.expandAgentSettings === true)
+  const expanded = false
   const sessionTitle = useProjection('title')
   const running = useSession((state) => state.running)
   const optionWriteAllowed = useAccess('dshAcp/setAgentSessionOption')
@@ -163,18 +161,6 @@ export function AcpAgentControl({
       void stream.dispose()
     }
   }, [selectedProvider, model, supportsPreselection, remote, streamFactory, sessionId, retry, intentKey])
-
-  useLayoutEffect(() => {
-    if (
-      !readFailed &&
-      snapshot?.freshness === 'live' &&
-      snapshot.approvalReview &&
-      !snapshot.preselection &&
-      snapshot.sessionId === sessionId &&
-      selectedProvider === `acp-${snapshot.profileId}`
-    )
-      return publishReview(selectedProvider, snapshot.approvalReview)
-  }, [readFailed, snapshot, sessionId, selectedProvider, publishReview])
 
   if (
     selectedProvider === undefined ||

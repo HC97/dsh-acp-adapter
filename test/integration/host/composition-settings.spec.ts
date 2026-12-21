@@ -21,8 +21,6 @@ class SettingsDocument {
   onChange: () => void = () => {}
   readonly config = {
     agents: { get: () => acpSettingsSchema(this.value).agents },
-    aiApproval: { get: () => acpSettingsSchema(this.value).aiApproval },
-    devinReviewModel: { get: () => acpSettingsSchema(this.value).devinReviewModel },
   }
   configure() {
     return () => {}

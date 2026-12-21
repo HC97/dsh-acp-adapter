@@ -49,7 +49,6 @@ export function AgentForm(props: {
     () => props.showCommand === true || props.initial.runtime === undefined || props.initial.command.trim() === '',
   )
   const [optionsOpen, setOptionsOpen] = useState(false)
-  const executionPreferences = useRef<HTMLDetailsElement>(null)
   const projectPermissions = useRef<HTMLDetailsElement>(null)
   const disabled = props.readOnly || busy
   const validation = validateAgentDraft(draft, props.agents, props.editingId)
@@ -222,29 +221,6 @@ export function AgentForm(props: {
           ),
         )
       : null,
-    h(
-      'details',
-      { ref: executionPreferences, className: css.preferenceDetails },
-      h(
-        'summary',
-        null,
-        h(IconChevronDownOutlineMedium, { size: 14, className: css.chevron }),
-        t('profileExecutionPreferences'),
-      ),
-      h(
-        'div',
-        { className: css.advancedFields },
-        textField({
-          t,
-          id: `dsh-acp-${scope}-delegated-mode`,
-          label: t('delegatedNativeMode'),
-          hint: t('delegatedNativeModeHint'),
-          value: draft.delegatedMode ?? '',
-          disabled,
-          onChange: (value) => edit({ delegatedMode: value }),
-        }),
-      ),
-    ),
     directOpenCode || projectTools.length > 0
       ? h(
           'details',

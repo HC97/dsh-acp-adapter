@@ -84,12 +84,6 @@ function makeWire(): AcpSectionWire {
     deleteAgent: vi.fn(),
     setSessionTool: vi.fn(async () => undefined),
     setSupplement: vi.fn(async () => undefined),
-    setDelegationInteraction: vi.fn(async () => undefined),
-    setFollowParentMode: vi.fn(async () => undefined),
-    setExpandAgentSettings: vi.fn(async () => undefined),
-    setAiApproval: vi.fn(async () => undefined),
-    setHighRiskAction: vi.fn(async () => undefined),
-    selectReviewModel: vi.fn(async () => undefined),
     countBoundSessions: vi.fn(async () => 0),
   }
 }
@@ -162,8 +156,6 @@ describe('ACP host supplements controller and UI', () => {
           status: 'ready',
           writable: true,
           agents: {},
-          aiApproval: false,
-          devinReviewModel: 'swe-2-high',
           revision: 1,
         },
         health: {
@@ -192,7 +184,10 @@ describe('ACP host supplements controller and UI', () => {
       expect(renderedText).toContain(locale.supplementsBaseTitle)
       expect(renderedText).toContain(locale.supplementsAutoTitle)
       expect(renderedText).toContain(locale.supplementsLinkedTitle)
-      expect(renderedText).toContain(locale.delegationSettings)
+      expect(renderedText).toContain(locale.createAgentSessionToolHint)
+      expect(renderedText).not.toContain(locale.delegationSettings)
+      expect(renderedText).not.toContain(locale.approvalSettings)
+      expect(allNodes(tree).filter((node) => node.type === 'details')).toHaveLength(1)
 
       const switches = allNodes(tree).filter((node) => node.type === 'Switch')
       const switchByLabel = new Map(switches.map((node) => [String(node.props.label), node]))
@@ -232,7 +227,7 @@ describe('ACP host supplements controller and UI', () => {
           maySchedule: false,
         }),
       )
-      expect(allText(enabledTree)).toContain(t('supplementsSummaryEnabled', { count: 2 }))
+      expect(allText(enabledTree)).toContain(t('supplementsSummaryEnabled', { count: 3 }))
       const enabledSwitches = new Map(
         allNodes(enabledTree)
           .filter((node) => node.type === 'Switch')
@@ -270,6 +265,6 @@ describe('ACP host supplements controller and UI', () => {
     const nodes = allNodes(tree)
     expect(nodes.some((node) => node.type === 'fieldset')).toBe(false)
     expect(nodes.some((node) => String(node.props.id ?? '').includes('native-file-workspaces'))).toBe(false)
-    expect(allText(tree)).toContain(en.delegatedNativeMode)
+    expect(allText(tree)).not.toContain(en.delegatedNativeMode)
   })
 })

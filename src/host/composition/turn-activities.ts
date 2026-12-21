@@ -8,7 +8,6 @@ import {
 } from '../../domain/subagent/external-delegation.ts'
 import { ACP_ACTIVITY_RAW_MAX, type AcpSidecar } from '../../persistence/sidecar.ts'
 import type { AcpSessionNotification } from '../../protocol/v1/types.ts'
-import type { AcpPromptOptions } from '../../runtime/session/session-runtime.ts'
 import { hostProgramCalls } from '../tools/program-call-receipts.ts'
 import { hostFileDiff, type HostFileDiff } from '../tools/file-diff-receipts.ts'
 import type { AcpProgramCalls } from '../../contract/program-calls.ts'
@@ -377,35 +376,8 @@ export function turnActivities(host: TurnActivityHost) {
     }
   }
 
-  const reviewReply: NonNullable<AcpPromptOptions['onReviewReply']> = ({
-    requestId,
-    toolCallId,
-    judgment,
-    scope,
-    reply: decision,
-    operation,
-    detail,
-    reason,
-    alternative,
-  }) => {
-    scheduleContent(() => {
-      const activityId = `review-decision:${requestId}`
-      const owner = activityOwners.get(`tool:${toolCallId}`)
-      if (owner && !activityOwners.has(activityId)) activityOwners.set(activityId, owner)
-      if (!activityPositions.has(activityId))
-        activityPositions.set(activityId, activityPositions.get(`tool:${toolCallId}`) ?? reply.position)
-      scheduleActivity({
-        activityId,
-        kind: 'review-decision',
-        status: decision === 'withdrawn' ? 'cancelled' : 'completed',
-        presentation: decision,
-        rawDetail: JSON.stringify({ judgment, scope, operation, detail, reason, alternative }),
-      })
-    })
-  }
   return {
     onUpdate,
-    reviewReply,
     scheduleActivity,
     stopWatchingTerminalOutcomes,
     finishExternalDelegations,

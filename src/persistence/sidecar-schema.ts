@@ -1,6 +1,5 @@
 import type { DatabaseSync, SQLInputValue, SQLOutputValue } from 'node:sqlite'
 import { EXTERNAL_SUBAGENT_ACTIVITY_ANCHOR } from '../contract/external-subagent.ts'
-import { reviewHistoryIndexes } from './review-history-reader.ts'
 import { independentSessionSchema } from './independent-session.ts'
 import {
   activityDetailPackingEnabled,
@@ -30,7 +29,6 @@ CREATE TABLE IF NOT EXISTS audit (
   PRIMARY KEY (dsh_session_id, record_id)
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS audit_session_seq ON audit(dsh_session_id, seq);
-${reviewHistoryIndexes}
 CREATE TABLE IF NOT EXISTS pending_permission_withdrawals (
   dsh_session_id TEXT NOT NULL,
   acp_session_id TEXT NOT NULL,

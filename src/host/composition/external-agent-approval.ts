@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { agentEvents, type Agent } from '@deepseek-ai/dsh-agent'
-import { createTeamToolContext } from '../teams/tool-context.ts'
+import { createTeamToolContext } from '../subagent/tree.ts'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import {
@@ -9,18 +9,13 @@ import {
   type AcpNativeApprovalService,
 } from '../../domain/policy/permissions.ts'
 import type {} from './external-permission-policy.ts'
-import type { PendingChildApprovals } from '../subagent/approval-children.ts'
 
 /**
  * ACP owns these requests and their durable audit. Reuse the public native
  * answerer chain and pending card, without changing the Session policy that
  * DSH tools execute under. This is never installed as the Host approval service.
  */
-export function externalAgentApproval(
-  ctx: Context,
-  getAgent: () => Agent | undefined,
-  pending?: PendingChildApprovals,
-): AcpNativeApprovalService {
+export function externalAgentApproval(ctx: Context, getAgent: () => Agent | undefined): AcpNativeApprovalService {
   type FormRequest = Parameters<NonNullable<AcpNativeApprovalService['evaluateElicitation']>>[0]
   const evaluate = async (request: AcpExternalPermissionPolicyRequest | FormRequest, binary: boolean) => {
     const agent = getAgent()
@@ -76,10 +71,6 @@ export function externalAgentApproval(
         ...(request.commandLine === undefined ? {} : { commandLine: request.commandLine }),
         ...(signal === undefined ? {} : { signal }),
       }
-      const release =
-        pending && request.requestId && typeof request.callId === 'string' && agent.session.header.origin === 'subagent'
-          ? pending.open(agent, { requestId: request.requestId, toolCallId: request.callId }, request.signal)
-          : undefined
       try {
         // Preserve native audit for sessions where its policy admits the request.
         // Delegation's `never` still governs every DSH tool, but cannot stand in
@@ -105,7 +96,7 @@ export function externalAgentApproval(
           signal?.removeEventListener('abort', onAbort)
         }
       } finally {
-        release?.()
+        /* request settled */
       }
     },
   }

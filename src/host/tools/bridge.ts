@@ -37,7 +37,6 @@ import { waitWithin } from '../../runtime/process/timeout.ts'
 import { AcpHostSettlementError, type AcpMcpLease } from '../../runtime/session/mcp-lease.ts'
 import { generatedContextBlock } from '../../runtime/text-block-boundary.ts'
 import type {} from '../composition/live-diagnostics.ts'
-import type { ApprovalReviewIntents } from '../subagent/approval-intent.ts'
 import { bridgeDefinitions, bridgeInstructions } from './bridge-catalog.ts'
 import {
   diagnosticErrorKind,
@@ -89,7 +88,6 @@ export async function createDshToolBridge(
   wireProfile?: string,
   schemas?: readonly ToolSchema[],
   readAdmission?: ReadStepToolAdmission,
-  reviewIntents?: ApprovalReviewIntents,
   readSupplementPolicy?: ReadAcpSupplementPolicy,
   readOpenCodeProjectTools?: () => readonly string[],
 ): Promise<AcpMcpLease | undefined> {
@@ -614,10 +612,6 @@ export async function createDshToolBridge(
           let result: ToolExecutionResult
           let batch: ToolBatchResult
           try {
-            const recordSpawn =
-              definition.name === 'subagent' && callAdmission
-                ? reviewIntents?.spawnResult(agent.session, callAdmission.turn, agent.session.seq, args.prompt)
-                : undefined
             batch = await agents.withInitiator(agent, () =>
               tools.execute({
                 calls: [
@@ -638,7 +632,6 @@ export async function createDshToolBridge(
             }
             result = batch.results[0].result
             if (!result.isError && !bodySignal.aborted && sameAdmission() && directory.isDefinitionLive(definition)) {
-              recordSpawn?.(result.meta)
               if (callAdmission && directory.prompt === executedPrompt)
                 revisitForgePanel(ctx, agent, definition, args.command, result, bodySignal)
             }

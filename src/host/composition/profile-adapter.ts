@@ -146,12 +146,7 @@ import {
   withDefaultPreselectionMode,
   withPreselection,
 } from './first-turn-options.ts'
-import {
-  captureDelegatedMode,
-  delegatedModeUnavailable,
-  memberModeError,
-  hasDelegatedModePolicy,
-} from './delegated-member-mode.ts'
+import { memberModeError } from './session-controls.ts'
 import { StreamHandoff } from './stream-handoff.ts'
 import type { ConfirmedNamedModelSwitch, NamedModelSteps } from './named-model-compaction.ts'
 import type { DispatchLedgerStore } from '../../runtime/session/dispatch-ledger.ts'
@@ -178,14 +173,6 @@ import { activityHostToolControlOutcome, type AcpHostToolControlOutcome } from '
 import type { AcpTerminalJobStarter } from '../../runtime/client-capabilities/terminal-job.ts'
 import { permissionCopy } from '../../domain/policy/permission-copy.ts'
 import type { AcpPromptOptions, AcpRuntimeBindingRef } from '../../runtime/session/session-runtime.ts'
-import {
-  approvalReviewAgent,
-  supportsLocalApprovalReview,
-  type ReviewHighRiskAction,
-} from '../../contract/approval-review.ts'
-import { SessionReviewActivity, type ApprovalReviewConnection } from '../approval-review/session-activity.ts'
-import { type ReviewDestination, ApprovalReviewScope } from '../approval-review/scope.ts'
-import { approvalReviewInput, type ApprovalReviewIntents } from '../subagent/approval-intent.ts'
 import { acpSelectOption, normalizeAcpConfigOptionKey } from '../../contract/config-options.ts'
 import {
   acpDeclaredModelRoute,
@@ -248,7 +235,6 @@ export interface AcpProfileRuntime {
   readonly acpSessionId?: string | undefined
   readonly nativeCommands?: AcpSessionRuntime['nativeCommands']
   readonly agentInfo?: acp.Implementation | null | undefined
-  readonly approvalReviewConnection?: ApprovalReviewConnection | undefined
   readonly agentCapabilities?: acp.AgentCapabilities | undefined
   readonly liveAgentCapabilities?: acp.AgentCapabilities | undefined
   /** Negotiated image input; absent when the owning connection is unavailable. */
@@ -306,9 +292,6 @@ export type { AcpNativeQuestionBinding } from './profile-permissions.ts'
 
 /** One independent adapter and runtime per configured ACP profile. */
 export class AcpProfileAdapter extends LlmAdapter {
-  private approvalReview: ApprovalReviewScope | undefined
-  private reviewRequested = false
-  private readonly reviewActivity = new SessionReviewActivity((id) => this.controlsChanged?.(id))
   private readonly models: ProfileModelCatalog
   private readonly runtimes = new Map<string, AcpProfileRuntime>()
   private readonly terminalOutcomes = new WeakMap<AcpProfileRuntime, HostTerminalOutcomes>()
@@ -399,7 +382,6 @@ export class AcpProfileAdapter extends LlmAdapter {
     private readonly hostRoot?: Context,
     continuity?: AcpHostContinuity,
     private readonly namedSteps?: NamedModelSteps,
-    private readonly reviewIntents?: ApprovalReviewIntents,
     private readonly readSupplementPolicy?: (
       capabilities?: acp.AgentCapabilities,
       sessionId?: string,
@@ -803,7 +785,6 @@ export class AcpProfileAdapter extends LlmAdapter {
         {
           ...this.sessionControls.liveAgentSessionSnapshot(sessionId, source ?? {}),
           ...this.nativeCommandView(sessionId),
-          ...this.approvalReviewStatus(sessionId, runtime),
           preselection: true,
           preselectionRevision: Math.max(
             session.facts.preselectionRevision ?? 0,
@@ -884,29 +865,8 @@ export class AcpProfileAdapter extends LlmAdapter {
     }
     return {
       ...view,
-      ...this.approvalReviewStatus(sessionId, this.runtimeForSession(sessionId)),
       ...this.nativeCommandView(sessionId),
     }
-  }
-
-  private approvalReviewStatus(sessionId: string, runtime: AcpProfileRuntime | undefined) {
-    const connection = runtime?.approvalReviewConnection
-    if (!this.reviewRequested || this.closing || !connection) return {}
-    const profile = this.readConfig()
-    const actor = profile && approvalReviewAgent(this.profileId, profile)
-    const model = this.approvalReview?.reviewModel || acpModelConfigOption(runtime.configOptions)?.currentValue
-    const view = this.reviewActivity.snapshot(
-      sessionId,
-      connection,
-      actor,
-      this.subprocess.ok &&
-        this.subprocess.seam.localExecution === true &&
-        supportsLocalApprovalReview(process.platform),
-      model,
-      this.approvalReview?.reviewerUnavailable === true,
-    )
-    const historyRevision = this.reviewActivity.historyRevision(sessionId)
-    return { approvalReview: historyRevision === undefined ? view : { ...view, historyRevision } }
   }
 
   recoveryStateFallback(sessionId: string): AcpRecoveryState | undefined {
@@ -946,13 +906,6 @@ export class AcpProfileAdapter extends LlmAdapter {
     const runtime = this.runtimeForSession(sessionId)
     if (runtime?.hostSettlementPending === true) return 'finishing-tools'
     return undefined
-  }
-
-  async setTeamMemberMode(sessionId: string, modeId: string): Promise<AgentSessionSnapshotView> {
-    return {
-      ...(await this.sessionControls.setTeamMemberMode(sessionId, modeId)),
-      ...this.nativeCommandView(sessionId),
-    }
   }
 
   async setAgentSessionOption(
@@ -1409,63 +1362,6 @@ export class AcpProfileAdapter extends LlmAdapter {
     return undefined
   }
 
-  private async confirmDelegatedMemberMode(
-    sessionId: string,
-    session: SessionLike | undefined,
-    generation: string,
-    runtime: AcpProfileRuntime,
-    binding: AcpBindingData,
-    onLive: () => void,
-    signal?: AbortSignal,
-  ): Promise<(() => void) | undefined> {
-    const plan = captureDelegatedMode(this.hostRoot, sessionId, session, this.profileId, (agent) => {
-      const source = this.runtimes.get(`${agent.id}:${generation}`)
-      const bound = source && this.runtimeBindings.get(source)
-      if (
-        !source?.liveAgentCapabilities ||
-        !bound ||
-        source.acpSessionId !== bound.agentSessionId ||
-        source.cancelledSessionRefreshPending ||
-        this.runtimeOwners.get(source) !== agent.session ||
-        (agent.id !== sessionId &&
-          (!binding.agent.name ||
-            bound.agent.name !== binding.agent.name ||
-            !acpLaunchFingerprintsCompatible(bound.launchFingerprint, binding.launchFingerprint)))
-      )
-        return undefined
-      return this.sessionControls.confirmedNativeMode(agent.id, source, bound, agent.id === sessionId)
-    })
-    if (!plan) return undefined
-    const assertOwner = () => {
-      if (
-        !runtime.liveAgentCapabilities ||
-        runtime.cancelledSessionRefreshPending ||
-        !session?.identity ||
-        this.runtimeOwners.get(runtime) !== session.identity ||
-        this.runtimes.get(`${sessionId}:${generation}`) !== runtime ||
-        this.runtimeBindings.get(runtime) !== binding ||
-        binding.profileId !== this.profileId ||
-        binding.provider !== `acp-${this.profileId}` ||
-        runtime.acpSessionId !== binding.agentSessionId
-      )
-        throw delegatedModeUnavailable(hostLocale(this.hostRoot))
-      plan.verify()
-    }
-    assertOwner()
-    onLive()
-    const choice = this.sessionControls.nativeModeChoice(sessionId, runtime, plan.id)
-    if (!choice) throw delegatedModeUnavailable(hostLocale(this.hostRoot))
-    const verifySetting = await confirmSessionOptions(runtime, [choice.write], signal)
-    const verify = () => {
-      assertOwner()
-      verifySetting()
-      if (!this.sessionControls.nativeModeChoice(sessionId, runtime, plan.id)?.current)
-        throw delegatedModeUnavailable(hostLocale(this.hostRoot))
-    }
-    verify()
-    return verify
-  }
-
   private async persistRuntimeSnapshot(sessionId: string, runtime: AcpProfileRuntime, strict = false): Promise<void> {
     if (this.runtimeForSession(sessionId) !== runtime) {
       if (strict) throw new Error('ACP runtime changed before its terminal snapshot could be persisted')
@@ -1737,13 +1633,6 @@ export class AcpProfileAdapter extends LlmAdapter {
       self.assertLocalWorkingDirectory(runtimeCwd)
       let runtime = self.runtimes.get(runtimeKey) ?? self.createRuntime(sessionKey, profile, runtimeCwd)
       if (self.replacedBindingKeys.has(runtime)) verifiedLaunch ??= self.runtimeBindings.get(runtime)
-      const previousOwner = self.runtimeOwners.get(runtime)
-      if (
-        previousOwner &&
-        previousOwner !== (session?.identity ?? session) &&
-        hasDelegatedModePolicy(self.hostRoot, session, self.profileId)
-      )
-        throw delegatedModeUnavailable(hostLocale(self.hostRoot))
       self.runtimes.set(runtimeKey, runtime)
       if (session !== undefined) self.runtimeOwners.set(runtime, session.identity ?? session)
       let retainHealthyRuntimeAfterNotDispatched = false
@@ -2231,13 +2120,7 @@ export class AcpProfileAdapter extends LlmAdapter {
                     runtime,
                     original,
                     signal,
-                    managedRoute ||
-                      verifiedNamed ||
-                      pendingFirstOptions ||
-                      (original.committedPromptOrdinal === 0 &&
-                        hasDelegatedModePolicy(self.hostRoot, session, self.profileId))
-                      ? { requireFreshConfig: true }
-                      : undefined,
+                    managedRoute || verifiedNamed || pendingFirstOptions ? { requireFreshConfig: true } : undefined,
                   )
                   if (restoreMethod !== 'reused') coldRestoredBinding = true
                 },
@@ -2630,7 +2513,6 @@ export class AcpProfileAdapter extends LlmAdapter {
         let managedDispatch: ManagedDispatchReceipt | undefined
         let verifyDispatchModel: (() => void) | undefined
         let verifyFirstOptions: (() => void) | undefined
-        let verifyMemberMode: (() => void) | undefined
         try {
           if (!managedRoute) {
             const bound = self.runtimeBindings.get(runtime)
@@ -2749,22 +2631,6 @@ export class AcpProfileAdapter extends LlmAdapter {
             }
           }
           if (
-            !forceBlank &&
-            bindingForModeRestore?.committedPromptOrdinal === 0 &&
-            session?.header?.origin === 'subagent'
-          ) {
-            verifyMemberMode = await self.confirmDelegatedMemberMode(
-              sessionKey,
-              session,
-              generation.id,
-              runtime,
-              bindingForModeRestore,
-              () => {
-                retainHealthyRuntimeAfterNotDispatched = true
-              },
-              options.signal,
-            )
-          } else if (
             createdFreshSession &&
             bindingForModeRestore !== undefined &&
             session?.header?.origin !== 'subagent' &&
@@ -3109,14 +2975,6 @@ export class AcpProfileAdapter extends LlmAdapter {
           if (!remoteSettled && !promptSignal.aborted)
             directoryAbort.abort(new Error('ACP interrupted for a working-directory handoff'))
         })
-        const reviewModel = () => acpModelConfigOption(runtime.configOptions)?.currentValue
-        const taskInput = (inputs: readonly UserMessage[]) =>
-          approvalReviewInput(inputs, reviewModel, () =>
-            self.approvalReview?.enabled
-              ? self.reviewIntents?.capture(sessionKey, session?.identity ?? session, inputs)
-              : undefined,
-          )
-        let reviewInput = taskInput(messages)
         handoff.resume = async (nextOptions) => {
           let nextProof: CurrentStepProof | undefined
           let nextMessages: readonly UserMessage[]
@@ -3188,7 +3046,6 @@ export class AcpProfileAdapter extends LlmAdapter {
             // The original prompt can still report completed tools while the
             // connection waits to dispatch steering. Save its facts here.
             const previousAnchor = currentAnchor
-            const previousReviewInput = reviewInput
             const previousOffset = activityIndexOffset
             const previousReportEligible = teammateReportEligible
             const previousReportConfirmed = teammateReportConfirmed
@@ -3207,7 +3064,6 @@ export class AcpProfileAdapter extends LlmAdapter {
               updateDeliveredHostInstructions()
               remoteCancellationHook = previousRemoteCancellationHook
               currentAnchor = previousAnchor
-              reviewInput = previousReviewInput
               activityIndexOffset = previousOffset
               teammateReportEligible = previousReportEligible
               teammateReportConfirmed = previousReportConfirmed
@@ -3223,7 +3079,6 @@ export class AcpProfileAdapter extends LlmAdapter {
             self.deliveredHostInstructions.delete(runtime)
             remoteCancellationHook = captureRemoteCancellationHook(nextProof)
             currentAnchor = nextProof!.anchorMessageId
-            reviewInput = taskInput(nextMessages)
             // A pending pull may contain the old segment's final text. It will
             // occupy a block in the next native reply before injected output.
             activityIndexOffset = Math.min(
@@ -3323,8 +3178,6 @@ export class AcpProfileAdapter extends LlmAdapter {
           },
           {
             onDelegationBlocked,
-            onReviewReply: activities.reviewReply,
-            ...(approvalReviewAgent(self.profileId, profile) !== undefined ? { reviewInput: () => reviewInput } : {}),
             projection: validatedPrompt.projection,
             hostBodySignal,
             ...(references && {
@@ -3346,7 +3199,6 @@ export class AcpProfileAdapter extends LlmAdapter {
             references ||
             verifyDispatchModel ||
             verifyFirstOptions ||
-            verifyMemberMode ||
             imFence ||
             launchScopes.length ||
             transferring ||
@@ -3372,11 +3224,6 @@ export class AcpProfileAdapter extends LlmAdapter {
                     verifyImContinuation()
                     verifyDispatchModel?.()
                     verifyFirstOptions?.()
-                    try {
-                      verifyMemberMode?.()
-                    } catch {
-                      throw new AcpPromptNotDispatchedError(options.signal?.aborted === true, 'agent-settings')
-                    }
                   },
                 }
               : {}),
@@ -4800,34 +4647,6 @@ export class AcpProfileAdapter extends LlmAdapter {
     }
   }
 
-  configureApprovalReview(
-    enabled: boolean,
-    devinModel: string,
-    destination?: ReviewDestination,
-    highRiskAction: ReviewHighRiskAction = 'ask',
-  ): boolean {
-    const changed = this.reviewRequested !== enabled
-    this.reviewRequested = enabled
-    const profile = this.readConfig()
-    if (this.closing || !this.subprocess.ok) return changed
-    const source = enabled && profile && approvalReviewAgent(this.profileId, profile)
-    const model =
-      source && destination
-        ? destination.model
-        : source === 'devin'
-          ? devinModel
-          : source === 'opencode'
-            ? (profile?.openCodeReviewModel ?? '')
-            : undefined
-    if (model !== undefined)
-      this.approvalReview ??= ApprovalReviewScope.forProfile(this.profileId, this.subprocess.seam, (message) =>
-        this.log?.(message),
-      )
-    if (!this.approvalReview?.configure(profile, model, destination, highRiskAction) && !changed) return false
-    this.reviewActivity.reset()
-    return true
-  }
-
   close(): Promise<void> {
     if (this.closing !== undefined) return this.closing
     const completion = Promise.withResolvers<void>()
@@ -4840,7 +4659,6 @@ export class AcpProfileAdapter extends LlmAdapter {
     const failures: unknown[] = []
     this.projectionAdmissionClosed = true
     this.settlementCloseController.abort(new DOMException('Adapter closed', 'AbortError'))
-    const reviewsClosed = this.approvalReview?.close()
     this.sessionOperationControllers.clear()
     const retireSettlement = this.settlementOwnerDisposer
     this.settlementOwnerDisposer = undefined
@@ -4909,7 +4727,6 @@ export class AcpProfileAdapter extends LlmAdapter {
       if (retireSettlement !== undefined) recordFailures(await Promise.allSettled([retireSettlement()]))
     }
     if (this.ownsContinuity) recordFailures(await Promise.allSettled([this.continuity.close()]))
-    if (reviewsClosed) recordFailures(await Promise.allSettled([reviewsClosed]))
     if (failures.length > 0) throw new AggregateError(failures, 'ACP profile cleanup failed')
   }
 
@@ -4919,7 +4736,6 @@ export class AcpProfileAdapter extends LlmAdapter {
     this.continuity.executionOwners.retain(key.slice(0, key.lastIndexOf(':')), runtime)
     this.runtimes.delete(key)
     const sessionId = key.slice(0, key.lastIndexOf(':'))
-    if (!this.runtimeForSession(sessionId)) this.reviewActivity.forget(sessionId)
     this.controlsChanged?.(sessionId)
     await runtime.close().catch(() => undefined)
   }
@@ -5016,7 +4832,6 @@ export class AcpProfileAdapter extends LlmAdapter {
           subprocess: this.subprocess,
           sidecar: this.sidecar,
           hostRoot: this.hostRoot,
-          reviewActivity: this.reviewActivity,
           settlementCloseSignal: this.settlementCloseController.signal,
           log: this.log,
           controlsChanged: this.controlsChanged,
@@ -5032,7 +4847,6 @@ export class AcpProfileAdapter extends LlmAdapter {
           sessionModeId: (id, live) =>
             effectiveAcpPermissionModeId(live ?? this.runtimeForSession(id)) ??
             this.sessionControls.fallbackPermissionModeId(id),
-          reviewScope: () => this.approvalReview,
           launchIdentity: (cfg) => this.launchIdentity(cfg),
           persistRuntimeSnapshot: (id, live) => this.persistRuntimeSnapshot(id, live),
           onCapabilityDegraded: (message) => {

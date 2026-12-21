@@ -748,20 +748,8 @@ describe('panelSettingsOf', () => {
       status: 'ready',
       writable: true,
       agents: { devin: devinConfig },
-      aiApproval: false,
-      devinReviewModel: 'swe-2-high',
       revision: 3,
     })
-    expect(
-      panelSettingsOf({
-        status: 'ready',
-        value: { agents: {}, aiApproval: true },
-        revision: 4,
-        writable: true,
-      }).aiApproval,
-    ).toBe(true)
-    const legacy = { agents: {}, devinAiApproval: true, toolApprovalDefault: 'auto' }
-    expect(panelSettingsOf({ status: 'ready', value: legacy, revision: 4, writable: true }).aiApproval).toBe(false)
     expect(panelSettingsOf({ status: 'ready', value: undefined, revision: 3, writable: false }).agents).toEqual({})
   })
 
@@ -770,8 +758,6 @@ describe('panelSettingsOf', () => {
       status: 'unavailable',
       writable: false,
       agents: {},
-      aiApproval: false,
-      devinReviewModel: 'swe-2-high',
       revision: undefined,
     })
     expect(panelSettingsOf({ status: 'loading', value: undefined, revision: undefined, writable: true }).status).toBe(
@@ -782,8 +768,6 @@ describe('panelSettingsOf', () => {
       status: 'invalid',
       writable: false,
       agents: {},
-      aiApproval: false,
-      devinReviewModel: 'swe-2-high',
       revision: 7,
     })
   })
@@ -1039,18 +1023,6 @@ describe('catalog identity survives profile customization', () => {
     }
     expect(effectiveRuntimeOf('my-custom', copiedKnownCatalog)).toBeUndefined()
   })
-})
-
-it('round trips delegated member settings through the editor and clears blank values', () => {
-  const original = {
-    ...devinConfig,
-    delegatedMode: 'smart',
-  }
-  const draft = draftFromAgent('devin', original)
-  expect(validateAgentDraft(draft, { devin: original }, 'devin').config).toMatchObject(original)
-  const cleared = validateAgentDraft({ ...draft, delegatedMode: '' }, {}, 'devin')
-  expect(cleared.config).toBeDefined()
-  expect(cleared.config).not.toHaveProperty('delegatedMode')
 })
 
 it('keeps project tool grants editable when a launcher changes and removes the last rule on save', () => {

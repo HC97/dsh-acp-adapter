@@ -8,7 +8,6 @@ import {
   type AcpBinaryApprovalMetadataItem,
   type AcpBinaryApprovalPayload,
 } from '../../contract/binary-approval.ts'
-import { devinChangesPermissionMode } from '../../contract/devin-review.ts'
 import { parseGenericMcpToolCall, type GenericMcpToolCall } from '../../contract/mcp-call.ts'
 import {
   permissionQuestionTranslation,
@@ -19,6 +18,11 @@ import { redactSecretText } from './events.ts'
 import { permissionCopy, type PermissionCopy } from './permission-copy.ts'
 
 export type AcpNativeQuestionProfile = 'antigravity'
+
+/** A plan-exit choice can change the session's future permission mode despite its wire kind. */
+export function devinChangesPermissionMode(optionId: string): boolean {
+  return optionId === 'plan_bypass' || optionId === 'bypass' || optionId === 'plan_accept_edits'
+}
 
 const dshTeamPresentation = Symbol('dsh-team-permission-presentation')
 export interface DshTeamPermissionPresentation {

@@ -1,7 +1,12 @@
-import { effectiveRuntimeOf, retiredAgentReason, type AcpAgentConfig } from './agent-config.ts'
+import {
+  effectiveRuntimeOf,
+  isLocalDevinProfile,
+  isLocalOpenCodeProfile,
+  retiredAgentReason,
+  type AcpAgentConfig,
+} from './agent-config.ts'
 import { isAnonymousCodeBuddyLaunch } from './codebuddy-profile.ts'
-import { isLocalOpenCodeReviewProfile, isOpenCodeReviewModel } from './opencode-review.ts'
-import { isLocalDevinReviewProfile } from './devin-review.ts'
+import { ACP_CONFIG_IDENTIFIER_MAX } from './config-options.ts'
 
 import type { AcpAccountProvider, AcpAccountUsageView } from './remote.ts'
 
@@ -36,15 +41,14 @@ export function accountUsageProvider(
   if (retiredAgentReason(id, config)) return undefined
   const runtime = effectiveRuntimeOf(id, config)
   const file = config.command.split(/[\\/]/).at(-1)?.toLowerCase()
-  if (!runtime && isLocalOpenCodeReviewProfile(config, platform === 'win32' || platform === undefined))
-    return 'opencode'
+  if (!runtime && isLocalOpenCodeProfile(config, platform === 'win32' || platform === undefined)) return 'opencode'
   if (
     (!runtime || runtime === 'claude') &&
     /^claude-agent-acp(?:\.(?:cmd|exe))?$/.test(file ?? '') &&
     config.args.length === 0
   )
     return 'claude'
-  if ((runtime === undefined || runtime === 'devin') && isLocalDevinReviewProfile(config)) return 'devin'
+  if ((runtime === undefined || runtime === 'devin') && isLocalDevinProfile(config)) return 'devin'
   if (
     (runtime === undefined || runtime === 'codex') &&
     /^codex-acp(?:\.(?:cmd|exe))?$/.test(file ?? '') &&
@@ -129,8 +133,15 @@ export function accountUsageLinks(
     const windows = codeBuddyUsageLinks(windowsValue(edition), windowsValue(endpoint))
     return exact.filter((link) => windows.includes(link))
   }
-  if (!runtime && isLocalOpenCodeReviewProfile(config, true)) {
-    const provider = isOpenCodeReviewModel(model) ? model.split('/')[0] : undefined
+  if (!runtime && isLocalOpenCodeProfile(config, true)) {
+    const provider =
+      typeof model === 'string' &&
+      model.length <= ACP_CONFIG_IDENTIFIER_MAX &&
+      /^[a-zA-Z0-9][\w.-]*\/[a-zA-Z0-9][\w.:/-]*$/.test(model) &&
+      !model.endsWith('/') &&
+      !model.includes('//')
+        ? model.split('/')[0]
+        : undefined
     const billedByOpenCode = provider === 'opencode' || provider === 'opencode-go'
     return [
       {

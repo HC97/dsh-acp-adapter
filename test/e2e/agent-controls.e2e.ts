@@ -8,8 +8,6 @@ import type { AcpRemoteService } from '../../src/remote/service.js'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { connectFreshWorkspace, writeComposerDraft } from '#host-support'
 import { launchAdapterWorld, root } from './scaffold.ts'
-import { createAcpSidecar } from '../../src/persistence/sidecar.ts'
-import { REVIEW_HISTORY_PAGE_SIZE } from '../../src/contract/review-history.ts'
 import { required } from './required.ts'
 
 // These use the real host and plugin UI. Only the ACP peer is deterministic/keyless.
@@ -47,8 +45,6 @@ describe.each(profiles)('Agent controls: %s', (profile) => {
           },
         }
         await host.ctx.settings.replace('dsh-acp-adapter', agentSettings)
-        const checkManualBadge = profile === 'codebuddy' && delivery === 'response'
-        if (checkManualBadge) await host.ctx.settings.replace('dsh-acp-adapter', { ...agentSettings, aiApproval: true })
         await vi.waitFor(() => expect(host.ctx.llm.listProviders().some((p) => p.id === provider)).toBe(true))
         await host.ctx.agentDefaultModel.saveSelection({ provider, model: 'mock-model-a' })
         let failNextOptionWrite = false
@@ -67,15 +63,7 @@ describe.each(profiles)('Agent controls: %s', (profile) => {
           headless: true,
           ...(process.env.DSH_E2E_BROWSER_CHANNEL ? { channel: process.env.DSH_E2E_BROWSER_CHANNEL } : {}),
         })
-        const touchReview = checkManualBadge && !process.env.DSH_E2E_ELECTRON
-        page = touchReview
-          ? await browser.newPage({
-              viewport: { width: 1680, height: 1000 },
-              locale: 'en-US',
-              timezoneId: 'Asia/Shanghai',
-              hasTouch: true,
-            })
-          : await newEnglishPage(browser)
+        page = await newEnglishPage(browser)
         await page.context().tracing.start({ screenshots: true, snapshots: true, sources: true })
         page.on('pageerror', (error) => errors.push(error.message))
         page.on('console', (message) => {
@@ -86,8 +74,6 @@ describe.each(profiles)('Agent controls: %s', (profile) => {
         await page.goto(host.authenticatedUrl)
         await connectFreshWorkspace(page, host.workspaceCwd)
         expect(await page.getByRole('button', { name: 'DSH tool approval', exact: true }).count()).toBe(0)
-        const badge = page.locator('[data-acp-review-state]')
-        expect(await badge.count()).toBe(0)
         const conversation = page
           .locator('[data-conversation-session]:visible')
           .filter({
@@ -229,115 +215,6 @@ describe.each(profiles)('Agent controls: %s', (profile) => {
           // No session/update has carried any controls: only session/new provided them.
           await controls().waitFor()
           expect(await controls().innerText()).toContain('Code')
-          if (checkManualBadge) {
-            const label = 'AI approval is not supported in this session'
-            const status = page.getByRole('button', { name: label, exact: true })
-            const tooltip = page.getByRole('tooltip').filter({ hasText: label })
-            await status.waitFor()
-            const directory = process.env.DSH_E2E_EVIDENCE_DIR ?? join(root, '.local/ui-review')
-            mkdirSync(directory, { recursive: true })
-            await page.screenshot({ path: join(directory, 'manual-approval-codebuddy-en.png') })
-            await status.focus()
-            await page.keyboard.press('Shift+Tab')
-            await page.keyboard.press('Tab')
-            expect(await status.evaluate((node) => node === document.activeElement)).toBe(true)
-            await tooltip.waitFor()
-            await page.keyboard.press('Escape')
-            await tooltip.waitFor({ state: 'hidden' })
-            expect(await status.getAttribute('aria-haspopup')).toBe('dialog')
-            if (touchReview) await status.tap()
-            else await status.click()
-            const audit = page.getByRole('dialog', { name: 'Recent AI approvals', exact: true })
-            await audit.getByText('No AI reviews have been recorded in this chat.', { exact: true }).waitFor()
-            await tooltip.waitFor({ state: 'hidden' })
-            const session = SessionId(
-              required(
-                await page
-                  .locator('[data-conversation-session]:visible')
-                  .first()
-                  .getAttribute('data-conversation-session'),
-              ),
-            )
-            const sidecar = createAcpSidecar({ root: required(host.ctx.dshHomePath)('dsh-acp') })
-            try {
-              for (let i = 0; i <= REVIEW_HISTORY_PAGE_SIZE; i++) {
-                const key = 'audit-ui-' + i
-                const withdrawn = i === REVIEW_HISTORY_PAGE_SIZE
-                await sidecar.append(session, {
-                  kind: 'permission',
-                  data: {
-                    phase: 'ai-review-result',
-                    requestId: key,
-                    attemptId: key,
-                    agentSessionId: 'fixture',
-                    toolCallId: key,
-                    model: 'fixture-reviewer',
-                    policyVersion: 'fixture',
-                    operationHash: key,
-                    durationMs: 25,
-                    operation: 'delete',
-                    detail: { paths: [`notes/draft-${i}.md`] },
-                    status: 'high',
-                    taskScope: 'conflicts',
-                    reason: 'The user requested a read-only review.',
-                  },
-                })
-                await sidecar.append(session, {
-                  kind: 'permission',
-                  data: {
-                    phase: 'decided',
-                    requestId: key,
-                    agentSessionId: 'fixture',
-                    toolCallId: key,
-                    outcome: 'selected',
-                    optionId: withdrawn ? 'allow' : 'reject',
-                    selectedOptionKind: withdrawn ? 'allow_once' : 'reject_once',
-                    decisionVia: withdrawn ? 'native-question' : 'devin-ai',
-                  },
-                })
-                if (withdrawn) {
-                  await sidecar.append(session, {
-                    kind: 'permission',
-                    data: {
-                      phase: 'decision-withdrawn',
-                      outcome: 'cancelled',
-                      requestId: key,
-                      agentSessionId: 'fixture',
-                      toolCallId: key,
-                    },
-                  })
-                }
-              }
-              await sidecar.flush()
-            } finally {
-              await sidecar.dispose()
-            }
-            await audit.getByRole('button', { name: 'Refresh', exact: true }).click()
-            const table = audit.getByRole('table')
-            const entries = table.locator('tr[data-acp-review-row]')
-            await expect.poll(() => entries.count()).toBe(REVIEW_HISTORY_PAGE_SIZE)
-            await entries.first().getByText('Withdrawn', { exact: true }).waitFor()
-            expect(await entries.first().getByText('DSH approval', { exact: true }).count()).toBe(0)
-            await entries.first().getByRole('button').focus()
-            await page.keyboard.press('Enter')
-            const details = table.locator('tr[data-acp-review-detail]')
-            await details.getByText('High risk · Conflicts with the authorized task', { exact: true }).waitFor()
-            await details.getByText('Approval decision withdrawn', { exact: true }).waitFor()
-            await details.getByText('Selection before withdrawal', { exact: true }).waitFor()
-            await details.getByText('Allowed this operation', { exact: true }).waitFor()
-            await details.getByText('Original response source', { exact: true }).waitFor()
-            await details.getByText('DSH approval', { exact: true }).waitFor()
-            await details.getByText('The user requested a read-only review.', { exact: true }).waitFor()
-            await audit.getByRole('button', { name: 'Load more', exact: true }).click()
-            await expect.poll(() => entries.count()).toBe(REVIEW_HISTORY_PAGE_SIZE + 1)
-            await entries.last().getByText('notes/draft-0.md', { exact: false }).waitFor()
-            await page.keyboard.press('Escape')
-            await audit.waitFor({ state: 'hidden' })
-            expect(await status.evaluate((node) => node === document.activeElement)).toBe(true)
-            await page.locator('[data-composer-input]').first().focus()
-            await host.ctx.settings.replace('dsh-acp-adapter', { ...agentSettings, aiApproval: false })
-            await badge.waitFor({ state: 'hidden' })
-          }
         } else {
           await composer
             .locator('[data-slot="conversation.input.permission"] button')

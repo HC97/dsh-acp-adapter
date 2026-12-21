@@ -6,7 +6,6 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from './live-diagnostics.ts'
 import { LlmError, type ToolSchema } from '@deepseek-ai/dsh-llm'
 import { acpProbeConfigKey, effectiveRuntimeOf, retiredAgentReason } from '../../contract/agent-config.ts'
-import { approvalReviewAgent } from '../../contract/approval-review.ts'
 import { sessionCompatibilityOptions } from '../../agents/compatibility.ts'
 import type { AcpStubAgentConfig } from '../../domain/session/agent-config.ts'
 import type { SessionLike } from '../../domain/session/current-step-admission.ts'
@@ -20,14 +19,11 @@ import { isAgyPreToolUseCandidate } from '../../runtime/process/agy-pre-tool-use
 import type { SubprocessSeamResolution } from '../../runtime/process/subprocess.ts'
 import type { AcpMcpLease } from '../../runtime/session/mcp-lease.ts'
 import type { AcpSessionRuntime } from '../../runtime/session/session-runtime.ts'
-import { verifyOpenCodeActorOrigin } from '../approval-review/opencode/review-config.ts'
-import type { ApprovalReviewScope } from '../approval-review/scope.ts'
-import type { SessionReviewActivity } from '../approval-review/session-activity.ts'
 import { hasLocalToolHost } from '../handoff/execution-host.ts'
 import { prepareAgentLaunch } from './agent-launch.ts'
 import { agyPreToolPolicy } from './agy-pre-tool-policy.ts'
 import { createCodeBuddyReviewRecorder } from './codebuddy-review.ts'
-import { checkedReviewModels, type AcpProbeCacheEntry } from './llm-stub.ts'
+import type { AcpProbeCacheEntry } from './llm-stub.ts'
 import { openCodeProjectToolSelection } from './opencode-project-selection.ts'
 import type { AcpProfileRuntime } from './profile-adapter.ts'
 import { profilePermissionHandlers, type AcpNativeQuestionBinding } from './profile-permissions.ts'
@@ -38,7 +34,6 @@ export interface ProfileRuntimeOptionsHost {
   readonly subprocess: SubprocessSeamResolution
   readonly sidecar: AcpSidecar | undefined
   readonly hostRoot: Context | undefined
-  readonly reviewActivity: SessionReviewActivity
   readonly settlementCloseSignal: AbortSignal
   readonly log: ((message: string, fields?: AcpLogFields) => void) | undefined
   readonly controlsChanged: ((sessionId: string) => void) | undefined
@@ -60,7 +55,6 @@ export interface ProfileRuntimeOptionsHost {
   admittedToolSchemas(sessionId: string): readonly ToolSchema[] | undefined
   runtimeForSession(sessionId: string): AcpProfileRuntime | undefined
   sessionModeId(sessionId: string, runtime?: AcpProfileRuntime): string | undefined
-  reviewScope(): ApprovalReviewScope | undefined
   launchIdentity(profile: AcpStubAgentConfig): string
   persistRuntimeSnapshot(sessionId: string, runtime: AcpProfileRuntime): Promise<void>
   onCapabilityDegraded(message: string): void
@@ -136,7 +130,6 @@ export function buildProfileRuntimeOptions(
     ...(diagnosticTrace === undefined ? {} : { diagnosticTrace }),
     onHostSettlementChanged: () => host.controlsChanged?.(sessionId),
     onPeerDisconnected: () => {
-      if (!host.runtimeForSession(sessionId)?.approvalReviewConnection) host.reviewActivity.forget(sessionId)
       host.controlsChanged?.(sessionId)
     },
     ...sessionCompatibilityOptions(runtime, profile),
@@ -177,15 +170,6 @@ export function buildProfileRuntimeOptions(
         )
       : {}),
     cwd,
-    ...(approvalReviewAgent(host.profileId, profile) === 'opencode' && processSeam?.localExecution === true
-      ? {
-          verifyReviewOrigin: async () => {
-            if (!host.reviewScope()?.enabled) return false
-            await verifyOpenCodeActorOrigin(profile, cwd)
-            return true
-          },
-        }
-      : {}),
     prepareLaunch: (config, launchCwd, preToolUse) => {
       const current = host.readConfig()
       const selected =
@@ -226,13 +210,9 @@ export function buildProfileRuntimeOptions(
         audit: appendTerminalAudit,
         onExit: (event) => terminalOutcomes.observe(event),
       }),
-    ...profilePermissionHandlers(sessionId, profile, runtime, {
-      ...(diagnosticTrace && { diagnosticTrace }),
+    ...profilePermissionHandlers(sessionId, runtime, {
       questions: () => host.resolveQuestions?.(sessionId),
       sessionModeId: () => host.sessionModeId(sessionId, getRuntime?.()),
-      reviewScope: () => host.reviewScope(),
-      reviewModels: () => checkedReviewModels('devin', profile, host.probeSnapshot(provider)),
-      reviewActivity: host.reviewActivity,
       sidecar,
       log: host.log,
     }),

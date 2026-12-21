@@ -49,14 +49,14 @@ node scripts/e2e-shards.ts
 不带过滤条件的 `pnpm test:e2e` 会运行全部已启用的场景。先检查终端里有没有遗留的真实测试开关。复现 CI 分片时使用该任务的参数，例如 `pnpm test:e2e --ci-shard 1/4`，不要附加文件或标题过滤。完整检查按耗时分为四片，每片串行执行且不重试。[原生一致性测试](native-parity.e2e.ts)的三个 Agent 各运行一次，第四片只分配其他场景。
 
 - **实验性功能**　[终端、搜索与 Forge](optional-host-tools.e2e.ts)和[用户终端](browser-terminal-access.e2e.ts)验证真实宿主权限。[自动继续](session-auto-resume.e2e.ts)和 [Ralph](ralph.e2e.ts)核对回执与取消。[辅助模型](experimental-auxiliary.e2e.ts)与[插件索引和徽章技能](experimental-catalogs.e2e.ts)使用本地提供方和回环索引。[语音、翻译与 Office](optional-input-ui.e2e.ts)和[统计](optional-statistics.e2e.ts)核对原生控件与缺失值。Web 只验 Office 不可用的情况。
-- **连接和输入框**　从[设置与添加](plugin-panel.e2e.ts)、[认证变化后重检](probe-refresh-health.e2e.ts)、[模型切换](acp-model-switch.e2e.ts)、[选项回显](composer-options.e2e.ts)或[模拟账号额度](account-plan.e2e.ts)进入。缓存时钟与刷新时机见[查询单测](../unit/client/account-query.spec.ts)。
+- **连接和输入框**　从[设置与添加](plugin-panel.e2e.ts)、[认证变化后重检](probe-refresh-health.e2e.ts)、[模型切换](acp-model-switch.e2e.ts)或[选项回显](composer-options.e2e.ts)进入。缓存时钟与刷新时机见[查询单测](../unit/client/account-query.spec.ts)。
 - **会话连续性**　用[待发输入与恢复](recovery-queue.e2e.ts)核对草稿、原会话与重发，用[宿主指令交付](host-instruction-delivery.e2e.ts)区分插话和普通消息。[长会话](long-conversation.e2e.ts)可加 `DSH_E2E_LONG_FLOW=1` 扩大脚本化负载，无需模型登录。
 - **界面与生命周期**　查看[触屏和悬停](hover-responsive.e2e.ts)、[键盘与导航](native-navigation.e2e.ts)、[插件停启](plugin-lifecycle.e2e.ts)。[活动节点](live-activity-definition.e2e.ts)直接用宿主 assembler，[插槽](native-slot-anchors.e2e.ts)用 jsdom，视觉问题需另跑浏览器。
 - **桌面**　对使用 [launchBrowser](browser.ts) 的场景，设置 `DSH_E2E_ELECTRON=/绝对路径/Electron` 可用临时用户目录验证 Electron 渲染。安装包、preload、专有协议与更新需要在目标客户端验证。见 [Windows 桌面验收](windows-desktop.md)。
 
-### Fork 与通用子会话审批专项
+### 通用子会话审批专项
 
-[分叉与审批](fork-approval-contracts.e2e.ts)验证分叉失败后没有新开会话，并检查在父页面作出的审批决定是否记入正确的子会话。分支菜单是否可见、宿主是否已建记录需分别检查。[并发审批](parent-permission-options.e2e.ts)覆盖嵌套、刷新与取消后迟到的答复。[审批成本](approval-cost.e2e.ts)按请求比对卡片、决定、执行次数和重连，统计默认写入 `.local/approval-cost/`。`catalogBytes` 是工具列表的 JSON 字节数，不能用于计算模型费用。
+[并发审批](parent-permission-options.e2e.ts)覆盖嵌套、刷新与取消后迟到的答复。[审批成本](approval-cost.e2e.ts)按请求比对卡片、决定、执行次数和重连，统计默认写入 `.local/approval-cost/`。`catalogBytes` 是工具列表的 JSON 字节数，不能用于计算模型费用。
 
 ### 如何判断结果
 
@@ -110,8 +110,7 @@ node scripts/check-devin-live.ts "$(command -v devin)"
 先确认各文件的启用条件、命令和实际认证方式。以下专项都有独立开关。
 
 - [Codex 输出](live-main-stream.e2e.ts)和[等待回执](live-codex-wait.e2e.ts)要求明确的 Codex 模型。等待回执使用脚本化子会话，每次需新的证据目录。
-- [Devin 根与子会话审批](live-managed-approval.e2e.ts)及[父级并发审批](live-parent-permission.e2e.ts)会在临时工作区尝试写入。核对实际原始选项、审批归属及文件结果。项目 Deny 不能证明企业策略已生效。
-- 真实审批类用例按要求设置 `DSH_E2E_ADAPTER_DIRECTORY` 和对应 CLI 路径。[OpenCode](live-opencode-ai-approval.e2e.ts)用本机固定应答，[Devin](live-devin-ai-review.e2e.ts)和 [CodeBuddy](live-codebuddy-ai-approval.e2e.ts)涉及真实推理。[跨 Agent 审批](live-global-approval.e2e.ts)用 `DSH_E2E_REVIEW_PAIR` 限定业务方与审查方，核对两边模型及本机推理服务。
+- [父级并发审批](live-parent-permission.e2e.ts)会在临时工作区尝试写入。核对实际原始选项、审批归属及文件结果。项目 Deny 不能证明企业策略已生效。
 
 ## 真实 Agent 续聊测试（按需开启）
 

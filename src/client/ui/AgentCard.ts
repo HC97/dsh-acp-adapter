@@ -7,9 +7,6 @@ import type { AcpAgentConfig } from '../data/logic.ts'
 import type { HealthState } from '../data/stores/panel-store.ts'
 import { profileIcon } from './AgentIcon.ts'
 import css from './AcpSection.module.css'
-import { accountUsageLinks, accountUsageProvider } from '../../contract/account-usage.ts'
-import { acpProbeConfigKey } from '../../contract/agent-config.ts'
-import { AccountUsageRow } from './AccountUsageRow.ts'
 
 import { AgentForm } from './AgentForm.ts'
 import { healthDiagnostic, stateText } from './agent-health-diagnostics.ts'
@@ -25,7 +22,6 @@ export function AgentCard(props: {
   editing: boolean
   stale: boolean
   editorOpen: boolean
-  mayReadAccount: boolean
   agents: Record<string, AcpAgentConfig>
   panel: AcpSectionWire
   picker?: DirectoryPicker | undefined
@@ -76,20 +72,6 @@ export function AgentCard(props: {
   const dot = busy ? 'ongoing' : state === 'ready' ? 'done' : retired || lastCheckFailed ? 'warning' : 'idle'
   const diagnostic = checkingAgent ? undefined : healthDiagnostic(t, config.command, healthRow, checkError)
 
-  const accountProvider = props.mayReadAccount ? accountUsageProvider(id, config) : undefined
-  const accountLinks = accountUsageLinks(id, config)
-  const account =
-    !props.readOnly && !retired && (accountProvider || accountLinks.length)
-      ? h(AccountUsageRow, {
-          key: `account:${accountProvider ?? 'guide'}:${acpProbeConfigKey(config)}`,
-          id,
-          t,
-          provider: accountProvider,
-          read: accountProvider ? panel.accountUsage : undefined,
-          locale: panel.formatLocale?.(),
-          links: accountLinks,
-        })
-      : null
   const launchFailed = healthRow?.probe.status === 'error' && healthRow.probe.failureKind === 'spawn-failure'
   const children: ReactNode[] = [
     h(
@@ -106,7 +88,6 @@ export function AgentCard(props: {
           checkingAgent ? t('refreshing') : readingHealth ? t('readingHealth') : statusText,
         ),
       ),
-      account,
       h(
         'div',
         { className: css.rowActions },

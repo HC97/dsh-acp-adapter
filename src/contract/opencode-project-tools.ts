@@ -1,6 +1,5 @@
-import { effectiveRuntimeOf, retiredAgentReason, type AcpAgentConfig } from './agent-config.ts'
+import { effectiveRuntimeOf, isLocalOpenCodeProfile, retiredAgentReason, type AcpAgentConfig } from './agent-config.ts'
 import { isNativeFileWorkspace } from './delegation.ts'
-import { isLocalOpenCodeReviewProfile } from './opencode-review.ts'
 
 /** One user-selected DSH tool in one local project's directory. */
 export interface OpenCodeProjectTool {
@@ -33,6 +32,6 @@ export function supportsOpenCodeProjectTools(
     !retiredAgentReason(id, profile) &&
     effectiveRuntimeOf(id, profile) === undefined &&
     (!/[\\/]/u.test(profile.command) || isNativeFileWorkspace(profile.command)) &&
-    isLocalOpenCodeReviewProfile(profile, includeNpmShim)
+    isLocalOpenCodeProfile(profile, includeNpmShim)
   )
 }

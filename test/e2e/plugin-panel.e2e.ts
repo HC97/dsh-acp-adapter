@@ -4,7 +4,6 @@ import { expect, it, vi } from 'vitest'
 import english from '../../locale/en.json' with { type: 'json' }
 import chinese from '../../locale/zh.json' with { type: 'json' }
 import { en, zh } from '../../src/client/ui/locales.ts'
-import { supportsLocalApprovalReview } from '../../src/contract/approval-review.ts'
 import type { AcpRemoteService } from '../../src/remote/service.js'
 import type { Page } from 'playwright'
 import { DatabaseSync } from 'node:sqlite'
@@ -283,22 +282,6 @@ it('hosts ACP configuration on the native bundle detail page', async () => {
     const version = JSON.parse(readFileSync(join(installedAdapterDirectory, 'package.json'), 'utf8')).version as string
     expect(await detail.getByText(`v${version}`, { exact: true }).count()).toBe(1)
     expect(await panel.getByText(`v${version}`, { exact: true }).count()).toBe(0)
-    await panel.getByText(en.sessionSettings, { exact: true }).click()
-    await panel.getByRole('combobox', { name: en.delegationInput, exact: true }).selectOption('team')
-    // The controlled select reverts until the Host has acknowledged its revision.
-    // Wait for the visible summary before changing a second field in that namespace.
-    await panel.locator('summary').getByText(en.delegationTeam, { exact: true }).waitFor()
-    const follow = panel.getByRole('switch', { name: en.delegationFollowMode, exact: true })
-    await follow.click()
-    await expect.poll(() => follow.getAttribute('aria-checked')).toBe('true')
-    const readAdapterSettings = () => host.ctx.settings.describe().find((row) => row.ns === 'dsh-acp-adapter')?.value
-    await expect.poll(readAdapterSettings).toMatchObject({ delegationInteraction: 'team', followParentMode: true })
-    const expanded = panel.getByRole('switch', { name: en.expandAgentSettings, exact: true })
-    expect(await expanded.getAttribute('aria-checked')).toBe('false')
-    await expanded.click()
-    await expect.poll(() => expanded.getAttribute('aria-checked')).toBe('true')
-    await expanded.click()
-    await expect.poll(() => expanded.getAttribute('aria-checked')).toBe('false')
     const components = detail.locator('[data-plugin-row]')
     await components.getByText('dsh-acp-adapter', { exact: true }).waitFor()
     expect(await components.count()).toBe(1)
@@ -308,21 +291,6 @@ it('hosts ACP configuration on the native bundle detail page', async () => {
     await panel.getByText(en.storageDescription, { exact: true }).waitFor()
     expect(await panel.getByRole('combobox', { name: 'Legacy ACP mode' }).count()).toBe(0)
     await panel.getByText(en.maintenanceSettings, { exact: true }).click()
-    await panel.getByText(en.approvalSettings, { exact: true }).click()
-    const approval = panel.getByRole('switch', { name: 'AI approval', exact: true })
-    await approval.waitFor()
-    expect(await approval.getAttribute('aria-checked')).toBe('false')
-    expect(await approval.isDisabled()).toBe(true)
-    const supportsReview = supportsLocalApprovalReview(process.platform)
-    await panel.getByText(supportsReview ? en.reviewCatalogEmpty : en.aiApprovalUnavailable, { exact: true }).waitFor()
-    expect(await approval.count()).toBe(1)
-    expect(await panel.getByRole('button', { name: 'Default DSH tool approval', exact: true }).count()).toBe(0)
-    await host.ctx.settings.mutate('dsh-acp-adapter', [{ op: 'set', path: ['aiApproval'], value: true }])
-    await expect.poll(() => approval.getAttribute('aria-checked')).toBe('true')
-    await approval.click()
-    await expect
-      .poll(() => host.ctx.settings.describe().find((row) => row.ns === 'dsh-acp-adapter')?.value)
-      .toMatchObject({ aiApproval: false })
     await page.screenshot({ path: join(evidence, 'light.png'), fullPage: true, animations: 'disabled' })
 
     const card = panel.locator('[data-dsh-acp-agent="devin"]')
@@ -339,26 +307,13 @@ it('hosts ACP configuration on the native bundle detail page', async () => {
     const savedName = originalName + '-saved'
     await name.fill(savedName)
     await page.screenshot({ path: join(evidence, 'edit.png'), fullPage: true, animations: 'disabled' })
-    await detail.getByText(en.profileExecutionPreferences, { exact: true }).click()
-    await detail.getByLabel(en.delegatedNativeMode, { exact: true }).fill('plan')
     await panel.getByRole('button', { name: 'Save', exact: true }).click()
-    await expect.poll(readAdapterSettings).toMatchObject({
-      agents: {
-        devin: {
-          delegatedMode: 'plan',
-        },
-      },
-    })
     await page.getByRole('alert').filter({ hasText: 'Saved' }).waitFor()
     await backToPluginList(detail)
     await page.getByRole('alert').filter({ hasText: 'Saved' }).waitFor()
     await returnToConversation(page)
     await openAcpPluginDetail(page)
     await card.getByText(savedName, { exact: true }).waitFor()
-    await manageAgent(panel, 'Edit')
-    await detail.getByText(en.profileExecutionPreferences, { exact: true }).click()
-    expect(await detail.getByLabel(en.delegatedNativeMode, { exact: true }).inputValue()).toBe('plan')
-    await panel.getByRole('button', { name: 'Cancel', exact: true }).click()
     await card.waitFor()
 
     await panel.getByRole('button', { name: 'Add Agent', exact: true }).click()
@@ -454,15 +409,6 @@ it('hosts ACP configuration on the native bundle detail page', async () => {
     const chineseDetail = await openAcpPluginDetail(page, 'zh')
     const chinesePanel = chineseDetail.locator('[data-dsh-acp-panel]')
     await chinesePanel.getByRole('heading', { name: 'Agent 配置', exact: true }).waitFor()
-    await chinesePanel.getByText(zh.approvalSettings, { exact: true }).click()
-    const aiApproval = chinesePanel.getByRole('switch', { name: 'AI 审批', exact: true })
-    await aiApproval.waitFor()
-    expect(await aiApproval.getAttribute('aria-checked')).toBe('false')
-    expect(await aiApproval.isDisabled()).toBe(true)
-    await chinesePanel
-      .getByText(supportsReview ? zh.reviewCatalogEmpty : zh.aiApprovalUnavailable, { exact: true })
-      .waitFor()
-    expect(await aiApproval.count()).toBe(1)
     await chineseDetail.locator('p').getByText(chinese.meta.description, { exact: true }).waitFor()
     expect(await chineseDetail.locator('img').first().getAttribute('src')).toBe(iconSource)
     await page.screenshot({ path: join(evidence, 'normal-zh.png'), fullPage: true, animations: 'disabled' })

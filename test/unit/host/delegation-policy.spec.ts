@@ -1,5 +1,3 @@
-import { memberModeError } from '../../../src/host/composition/delegated-member-mode.ts'
-import { forkLiveSession } from '../../support/session.ts'
 import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createRequire } from 'node:module'
@@ -13,9 +11,8 @@ import { subagentIdentityProjectionDefinition } from '@deepseek-ai/dsh-subagent/
 import SandboxPolicy from '@deepseek-ai/dsh-sandbox-policy'
 import Approval from '@deepseek-ai/dsh-user-approval'
 import { AcpSessionFacts } from '../../../src/host/composition/session-facts.ts'
-import type { Config } from '../../../src/host/composition/config.ts'
-import type { DelegationInteraction } from '../../../src/contract/delegation.ts'
 import { installDelegationPolicy } from '../../../src/host/composition/delegation-policy.ts'
+import { memberModeError } from '../../../src/host/composition/session-controls.ts'
 import type { AcpNativeUserQuestionService } from '../../../src/domain/policy/elicitation.ts'
 
 const requireDsh = createRequire(import.meta.resolve('@deepseek-ai/dsh/package.json'))
@@ -26,7 +23,7 @@ afterEach(async () => {
   for (const ctx of contexts.splice(0)) await ctx.fiber.dispose()
 })
 
-async function fixture(defaultMode: DelegationInteraction = 'members') {
+async function fixture() {
   const ctx = new Context()
   contexts.push(ctx)
   await ctx.plugin(SessionStore)
@@ -36,35 +33,25 @@ async function fixture(defaultMode: DelegationInteraction = 'members') {
   await ctx.plugin(SandboxPolicy)
   await ctx.plugin(Approval, { policy: 'ask' })
   await ctx.sessionProjections.register(subagentIdentityProjectionDefinition)
-  const flush = vi.fn()
-  ctx.on('session/flush', flush)
   const live = new Map<string, Agent>()
   const roots = new Map<Agent, Agent>()
-  const teams = new Set<Agent>()
   ctx.provide('agents', { get: (id: string) => live.get(id) } as never)
   const sendMessage = vi.fn(async () => 'accepted')
   ctx.provide('subagents', { rootOf: (agent: Agent) => roots.get(agent) ?? agent, sendMessage } as never)
-  ctx.provide('agentTeams', { isEnabled: (agent: Agent) => teams.has(agent) } as never)
   await ctx.plugin(NativeQuestions.default)
   const nativeQuestions = ctx.get('userQuestions') as unknown as AcpNativeUserQuestionService
   const approvalCard = vi.fn(async () => 'allowed-once' as const)
   const questionCard = vi.fn(async () => ({ answers: [{ id: 'q', selected: ['answer'] }] }))
   ctx.on('approval/request', approvalCard)
   ctx.on('user-questions/request', questionCard)
-  // A root Context allows unchecked service property access. The installed adapter
-  // runs in a plugin fiber, including when an ACP request arrives later via a callback.
+  let policy!: ReturnType<typeof installDelegationPolicy>
   await ctx.plugin({
     name: 'managed-delegation-fixture',
     inject: ['sessions', 'sessionProjections'],
     apply(scope: Context) {
-      installDelegationPolicy(
-        scope,
-        { delegationInteraction: { get: () => defaultMode } } as Config,
-        (provider) => provider === 'acp-demo',
-      )
+      policy = installDelegationPolicy(scope, (provider) => provider === 'acp-demo')
     },
   })
-  const policy = ctx.acpDelegationPolicy
   function agentFor(session: Session, provider: string, root?: Agent) {
     session.append('turn/start', { turn: 1 })
     const agent = {
@@ -95,18 +82,15 @@ async function fixture(defaultMode: DelegationInteraction = 'members') {
     policy,
     root,
     child,
-    teams,
-    agentFor,
     approval,
     question,
     approvalCard,
     questionCard,
-    flush,
     sendMessage,
   }
 }
 
-it('intercepts only managed members by default and preserves foreground and unrelated provider answerers', async () => {
+it('declines prompts for unattended ACP child sessions while keeping top-level and unrelated sessions interactive', async () => {
   const f = await fixture()
   const member = await f.child('member', 'acp-demo')
   const native = await f.child('native', 'other')
@@ -130,46 +114,6 @@ it('intercepts only managed members by default and preserves foreground and unre
   expect(await f.question(f.root)).toEqual({ answers: [{ id: 'q', selected: ['answer'] }] })
 })
 
-it('uses only the live root override, saves reset, and keeps inherited history out of an independent fork', async () => {
-  const f = await fixture()
-  const member = await f.child('member', 'acp-demo')
-  await expect(f.policy.write(member.id, 'team')).rejects.toMatchObject({ code: 'ACP_TEAM_LEAD_UNAVAILABLE' })
-  expect(await f.policy.write(f.root.id, 'team')).toEqual({ interaction: 'team', defaultInteraction: 'members' })
-  expect(f.flush).toHaveBeenCalledWith(f.root.session)
-  expect(await f.approval(f.root)).toBe('rejected')
-  const fork = f.agentFor(await forkLiveSession(f.ctx, f.root.session, SessionId('fork')), 'acp-demo')
-  expect(f.policy.read(fork.id)).toEqual({ interaction: null, defaultInteraction: 'members' })
-  expect(await f.approval(fork)).toBe('allowed-once')
-  expect(await f.policy.write(f.root.id, 'interactive')).toMatchObject({ interaction: 'interactive' })
-  expect(await f.approval(member)).toBe('allowed-once')
-  await f.policy.write(f.root.id, null)
-  expect(f.ctx.acpSessionFacts.read(f.root.session).delegationInteraction).toBe(null)
-  expect(await f.approval(member)).toBe('rejected')
-  expect(await f.approval(f.root)).toBe('allowed-once')
-})
-
-it('applies the global team setting to active leads while retaining interactive standalone runs', async () => {
-  const f = await fixture('team')
-  expect(await f.approval(f.root)).toBe('allowed-once')
-  f.teams.add(f.root)
-  expect(await f.approval(f.root)).toBe('rejected')
-  await expect(f.question(f.root)).rejects.toMatchObject({ code: 'ACP_DELEGATED_INPUT_REQUIRED' })
-  const nativeLead = f.agentFor(await createLiveSession(f.ctx, { id: SessionId('native-lead') }), 'other')
-  f.teams.add(nativeLead)
-  expect(await f.approval(nativeLead)).toBe('allowed-once')
-})
-
-it('does not acknowledge a superseded session preference while its first save is still flushing', async () => {
-  const f = await fixture()
-  const first = Promise.withResolvers<void>()
-  f.flush.mockImplementationOnce(() => first.promise)
-  const older = f.policy.write(f.root.id, 'team')
-  expect(await f.policy.write(f.root.id, 'interactive')).toMatchObject({ interaction: 'interactive' })
-  first.resolve()
-  await expect(older).rejects.toMatchObject({ code: 'ACP_TEAM_SETTING_UNCONFIRMED' })
-  expect(f.policy.read(f.root.id).interaction).toBe('interactive')
-})
-
 it('delivers an additional Host notice only from a still-owned local child to its live root', async () => {
   const f = await fixture()
   const child = await f.child('child', 'acp-demo')
@@ -186,11 +130,11 @@ it('delivers an additional Host notice only from a still-owned local child to it
 })
 
 it.each([
-  ['zh-CN', '无法确认成员 Agent 的模式'],
-  ['en', 'The delegated Agent mode could not be confirmed'],
-  [undefined, 'The delegated Agent mode could not be confirmed'],
-] as const)('localizes the delegated member turn failure with a stable code for %s', (locale, text) => {
-  const error = memberModeError(locale, 'unconfirmed')
-  expect(error.failure.code).toBe('ACP_CONFIG_UNSUPPORTED')
+  ['zh-CN', 'Agent 尚未确认保存的模式'],
+  ['en', 'Agent did not confirm the saved mode'],
+  [undefined, 'Agent did not confirm the saved mode'],
+] as const)('localizes the mode turn failure with a stable code for %s', (locale, text) => {
+  const error = memberModeError(locale, 'settingUnconfirmed')
+  expect(error.failure.code).toBe('ACP_CONFIG_SYNC_FAILED')
   expect(error.failure.message).toContain(text)
 })

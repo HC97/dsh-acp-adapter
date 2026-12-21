@@ -22,10 +22,36 @@ describe('native DSH non-interference contract', () => {
     expect(patch).not.toContain('agent-loop-acp')
     expect(patch).not.toContain('ui-model-selection')
     expect(client).not.toContain("register({ name: 'model'")
-    expect(acpSettingsSchema({ agents: {} })).toEqual({
-      agents: {},
-      aiApproval: false,
-      devinReviewModel: 'swe-2-high',
+    expect(acpSettingsSchema({ agents: {} })).toEqual({ agents: {} })
+    expect(
+      acpSettingsSchema({
+        agents: {
+          devin: {
+            name: 'Devin',
+            command: 'devin',
+            args: ['acp'],
+            delegatedMode: 'auto',
+            openCodeReviewModel: 'openai/gpt-5',
+          },
+        },
+        aiApproval: true,
+        devinReviewModel: 'swe-2-high',
+        reviewSelection: { profileId: 'devin', model: 'swe-2-high', identity: '0123456789abcdef' },
+        highRiskAction: 'deny',
+        delegationInteraction: 'team',
+        followParentMode: true,
+        expandAgentSettings: true,
+        handoffHistoryTool: true,
+      }),
+    ).toEqual({
+      agents: {
+        devin: {
+          name: 'Devin',
+          command: 'devin',
+          args: ['acp'],
+          env: {},
+        },
+      },
     })
   })
 

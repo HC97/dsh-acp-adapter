@@ -32,7 +32,6 @@ import { AgentSessionMenu } from '../../../src/client/ui/AgentSessionMenu.ts'
 import { AcpAgentControl } from '../../../src/client/ui/AcpAgentControl.ts'
 import { AcpRecoveryDock } from '../../../src/client/ui/AcpRecoveryDock.ts'
 import { ManagedModelRecovery } from '../../../src/client/ui/ManagedModelRecovery.ts'
-import { RestoreMemberModel } from '../../../src/client/ui/RestoreMemberModel.ts'
 import type { AcpAgentSessionSnapshotView, AcpRecoveryView } from '../../../src/contract/remote.ts'
 
 // Exercise selection handlers with the same grant updates used by a mounted DSH client.
@@ -84,7 +83,6 @@ function setup(owner = false) {
   const sessionAccessSource = (id: string, action: string) => state.resource('session', id, action)
   const remote = {
     setAgentSessionOption: vi.fn(async () => ({ ok: true, value: snapshot })),
-    setTeamMemberModel: vi.fn(async () => ({ ok: true, value: null })),
     retryOriginal: vi.fn(async () => ({ ok: true, value: undefined })),
     rebindRecoveryBlank: vi.fn(async () => ({ ok: true, value: undefined })),
   }
@@ -155,27 +153,6 @@ function setup(owner = false) {
     } as never)
     return nodes(control).find((node) => node.type === AgentSessionMenu)!
   }
-  const model = (status: 'inactive' | 'running' = 'inactive', pendingModel: string | null = 'b') => {
-    seed([])
-    return RestoreMemberModel({
-      ...common,
-      lead: 'lead',
-      member: {
-        sessionId: 'child',
-        profileId: 'codex',
-        name: 'Child',
-        model: 'a',
-        pendingModel,
-        modelWritable: true,
-        modelUnavailableReason: 'model-switch',
-        status,
-        description: null,
-      },
-      isCurrent: () => true,
-      reload: vi.fn(),
-      reportFailure: vi.fn(),
-    } as never)
-  }
   const openAudit = vi.fn()
   const recovery = (
     confirmRebind = false,
@@ -233,7 +210,7 @@ function setup(owner = false) {
       openIndependent: createNewSession,
     } as never)
   }
-  return { state, remote, control, model, recovery, managedRecovery, imported, createNewSession, openAudit }
+  return { state, remote, control, recovery, managedRecovery, imported, createNewSession, openAudit }
 }
 function groups(tree: Tree): { choices: { disabled: boolean; write: { kind: string } }[] }[] {
   return tree.props.groups as never
@@ -334,35 +311,6 @@ it('rechecks actual grants in an already-open mode menu and updates after revoca
   ).toBe(false)
   select(restored, 'mode')
   expect(h.remote.setAgentSessionOption).toHaveBeenCalledOnce()
-})
-
-it('rechecks lead, child and native write grants before restoring an old pending member model', () => {
-  const h = setup()
-  const action = 'dshAcp/setTeamMemberModel'
-  grants(h.state, 'lead', ['dshAcp/teamMembers', action])
-  expect(h.model()).toBeNull()
-  grants(h.state, 'child', [action])
-  expect(h.model()).toBeNull()
-  grants(h.state, 'child', [action, 'subagents/selectModelByUser'])
-  const restore = nodes(h.model())[0]!.props.onClick as () => void
-  grants(h.state, 'lead', [action])
-  restore()
-  grants(h.state, 'lead', ['dshAcp/teamMembers', action])
-  grants(h.state, 'child', [action])
-  restore()
-  expect(h.remote.setTeamMemberModel).not.toHaveBeenCalled()
-  grants(h.state, 'child', [action, 'subagents/selectModelByUser'])
-  restore()
-  restore()
-  expect(h.remote.setTeamMemberModel).toHaveBeenCalledExactlyOnceWith('lead', 'child', 'a')
-})
-
-it('exposes no override for a running member or one without a pending change', () => {
-  const h = setup(true)
-  expect(h.model('running')).toBeNull()
-  expect(h.model('inactive', null)).toBeNull()
-  expect(h.model()).not.toBeNull()
-  expect(h.remote.setTeamMemberModel).not.toHaveBeenCalled()
 })
 
 it('requires confirmation before blank rebind and rechecks grants at the final confirmation', () => {

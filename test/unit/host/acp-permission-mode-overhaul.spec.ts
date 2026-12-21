@@ -532,33 +532,15 @@ describe('ACP permission & mode overhaul', () => {
     const ask = vi.fn(async () => ({ answers: [] }))
     let liveModeId: string | undefined = 'auto'
 
-    const handlers = profilePermissionHandlers(
-      'dsh-mode-linked-session',
-      {
-        name: 'Antigravity',
-        command: 'agy',
-        args: ['acp'],
-        env: {},
-        runtime: 'antigravity',
-      },
-      'antigravity',
-      {
-        questions: () => ({
-          getAgent: () => agent,
-          userQuestions: { ask },
-        }),
-        sessionModeId: () => liveModeId,
-        reviewScope: () => undefined,
-        reviewModels: () => [],
-        reviewActivity: {
-          start: () => ({ finish: () => undefined }),
-          recorded: () => undefined,
-          forget: () => undefined,
-        } as never,
-        sidecar: undefined,
-        log: undefined,
-      },
-    )
+    const handlers = profilePermissionHandlers('dsh-mode-linked-session', 'antigravity', {
+      questions: () => ({
+        getAgent: () => agent,
+        userQuestions: { ask },
+      }),
+      sessionModeId: () => liveModeId,
+      sidecar: undefined,
+      log: undefined,
+    })
 
     const makePermissionParams = (toolName: string): acp.RequestPermissionRequest => ({
       sessionId: 'acp-mode-linked',
@@ -616,9 +598,7 @@ describe('ACP permission & mode overhaul', () => {
       liveModeId = mode
       for (const tool of actionSupplements) {
         expect(resolveVerifiedHostToolAutoApproval(tool, mode)).toBe('once')
-        expect(
-          await handlers.onPermissionRequest!(makePermissionParams(tool), undefined, undefined, undefined, tool),
-        ).toEqual({
+        expect(await handlers.onPermissionRequest!(makePermissionParams(tool), undefined, undefined, tool)).toEqual({
           outcome: { outcome: 'selected', optionId: 'once' },
         })
         expect(await handlers.onElicitationRequest!(codexForm, undefined, tool)).toEqual({
@@ -635,9 +615,7 @@ describe('ACP permission & mode overhaul', () => {
       for (const tool of actionSupplements) {
         expect(resolveVerifiedHostToolAutoApproval(tool, lowerMode)).toBe(false)
         ask.mockClear()
-        expect(
-          await handlers.onPermissionRequest!(makePermissionParams(tool), undefined, undefined, undefined, tool),
-        ).toEqual({
+        expect(await handlers.onPermissionRequest!(makePermissionParams(tool), undefined, undefined, tool)).toEqual({
           outcome: { outcome: 'cancelled' },
         })
         expect(ask).toHaveBeenCalledOnce()
@@ -654,13 +632,7 @@ describe('ACP permission & mode overhaul', () => {
       for (const readOnlyTool of readOnlySupplements) {
         expect(resolveVerifiedHostToolAutoApproval(readOnlyTool, lowerMode)).toBe('once')
         expect(
-          await handlers.onPermissionRequest!(
-            makePermissionParams(readOnlyTool),
-            undefined,
-            undefined,
-            undefined,
-            readOnlyTool,
-          ),
+          await handlers.onPermissionRequest!(makePermissionParams(readOnlyTool), undefined, undefined, readOnlyTool),
         ).toEqual({
           outcome: { outcome: 'selected', optionId: 'once' },
         })
@@ -682,7 +654,6 @@ describe('ACP permission & mode overhaul', () => {
           makePermissionParams('mcp__notion__create_page'),
           undefined,
           undefined,
-          undefined,
           'mcp__notion__create_page',
         ),
       ).toEqual({ outcome: { outcome: 'cancelled' } })
@@ -697,13 +668,7 @@ describe('ACP permission & mode overhaul', () => {
       // Unverified `cua_run_code` (verifiedToolName = undefined) in `auto` mode still asks
       ask.mockClear()
       expect(
-        await handlers.onPermissionRequest!(
-          makePermissionParams('cua_run_code'),
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-        ),
+        await handlers.onPermissionRequest!(makePermissionParams('cua_run_code'), undefined, undefined, undefined),
       ).toEqual({ outcome: { outcome: 'cancelled' } })
       expect(ask).toHaveBeenCalledOnce()
     }
@@ -830,32 +795,21 @@ describe('ACP permission & mode overhaul', () => {
         close: async () => lifetime.abort(),
       }
       const agentInstance = { id: `agent-${wireProfile}` }
-      const handlers = profilePermissionHandlers(
-        `dsh-${wireProfile}`,
-        { name: wireProfile, command: wireProfile, args: [], env: {} },
-        wireProfile,
-        {
-          questions: () => ({
-            getAgent: () => agentInstance,
-            locale: 'zh-CN',
-            approval: {
-              request: binaryApprove,
-              evaluateBinary: async () => NO_EXTERNAL_POLICY,
-              evaluateExternal: async () => NO_EXTERNAL_POLICY,
-            },
-            userQuestions: { ask: questionAsk },
-          }),
-          sessionModeId: () => liveModeId,
-          reviewScope: () => undefined,
-          reviewModels: () => undefined,
-          reviewActivity: {
-            start: () => ({ finish: () => undefined }),
-            recorded: () => undefined,
-          } as never,
-          sidecar: undefined,
-          log: undefined,
-        },
-      )
+      const handlers = profilePermissionHandlers(`dsh-${wireProfile}`, wireProfile, {
+        questions: () => ({
+          getAgent: () => agentInstance,
+          locale: 'zh-CN',
+          approval: {
+            request: binaryApprove,
+            evaluateBinary: async () => NO_EXTERNAL_POLICY,
+            evaluateExternal: async () => NO_EXTERNAL_POLICY,
+          },
+          userQuestions: { ask: questionAsk },
+        }),
+        sessionModeId: () => liveModeId,
+        sidecar: undefined,
+        log: undefined,
+      })
       const snapshots = new Map<string, acp.ToolCallUpdate>()
       const reviewedOperations = new WeakMap<acp.ToolCallUpdate, PendingPermission>()
       const sendPermission = (params: acp.RequestPermissionRequest) =>
@@ -863,13 +817,11 @@ describe('ACP permission & mode overhaul', () => {
           snapshots,
           signal: promptAbort.signal,
           handler: handlers.onPermissionRequest!,
-          review: undefined,
+          promptOptions: undefined,
           reviewedOperations,
           onPermissionCheck: undefined,
           lease: () => lease,
           agent: () => ({ name: wireProfile, version: '1.0.0' }),
-          verifiedCwd: () => '/workspace',
-          isCurrent: () => true,
           rememberFeedback: () => undefined,
         })
       return {

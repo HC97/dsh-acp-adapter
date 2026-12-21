@@ -2,8 +2,6 @@ import { createElement as h, useEffect, useState, type ReactNode } from 'react'
 import { Switch, IconChevronDownOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { resolveAcpSupplements, type AcpSupplementKey } from '../../contract/supplements.ts'
 import type { AcpPanelSnapshot } from '../data/stores/panel-store.ts'
-import { DelegationInput } from './DelegationInput.ts'
-import { ApprovalReviewPreference, approvalSummary } from './ApprovalReviewPreference.ts'
 import { StoragePreferenceSection } from './StoragePreferenceSection.ts'
 import type { AcpSectionWire, AcpTranslate } from './agent-settings-types.ts'
 import type { AcpLocaleKey } from './locales.ts'
@@ -98,17 +96,18 @@ export function AgentPreferences({
       content,
     )
   const supplements = resolveAcpSupplements(settings.acpSupplements)
+  const createAgentSessionTool = settings.createAgentSessionTool === true
   const enabledSupplementsCount = [
     supplements.office,
     supplements.schedule,
     supplements.cordisInspect,
     supplements.agyReadImageFallback,
+    createAgentSessionTool,
   ].filter(Boolean).length
   const supplementsSummary =
     enabledSupplementsCount === 0
       ? t('supplementsSummaryDefault')
       : t('supplementsSummaryEnabled', { count: enabledSupplementsCount })
-  const interaction = settings.delegationInteraction ?? 'members'
   return h(
     'div',
     { className: css.settings },
@@ -158,42 +157,15 @@ export function AgentPreferences({
           'supplementCordisInspectHint',
           supplements.cordisInspect,
         ),
-      ),
-    ),
-    group(
-      'sessionSettings',
-      t(
-        interaction === 'team'
-          ? 'delegationTeam'
-          : interaction === 'interactive'
-            ? 'delegationInteractive'
-            : 'delegationMembers',
-      ),
-      h(
-        'div',
-        { className: css.preferences },
-        toggle('expandAgentSettings', settings.expandAgentSettings === true, panel.setExpandAgentSettings),
-        h('h3', { className: css.preferencesTitle }, t('sessionTools')),
-        toggle('createAgentSessionTool', settings.createAgentSessionTool === true, (enabled) =>
-          panel.setSessionTool('createAgentSessionTool', enabled),
+        h(
+          'div',
+          { key: 'createAgentSessionTool', className: css.supplementItem },
+          toggle('createAgentSessionTool', createAgentSessionTool, (enabled) =>
+            panel.setSessionTool('createAgentSessionTool', enabled),
+          ),
+          h('p', { className: css.hint }, t('createAgentSessionToolHint')),
         ),
-        h('h3', { className: css.preferencesTitle }, t('delegationSettings')),
-        h(DelegationInput, {
-          t,
-          value: interaction,
-          disabled: readOnly || saving,
-          onChange: (value) => {
-            if (value !== null) void save(() => panel.setDelegationInteraction(value))
-          },
-        }),
-        h('p', { className: css.hint }, t(interaction === 'team' ? 'delegationTeamHint' : 'delegationInputHint')),
-        toggle('delegationFollowMode', settings.followParentMode === true, panel.setFollowParentMode),
       ),
-    ),
-    group(
-      'approvalSettings',
-      approvalSummary(snapshot, t),
-      h(ApprovalReviewPreference, { t, snapshot, panel, readOnly }),
     ),
     showMaintenance &&
       group(

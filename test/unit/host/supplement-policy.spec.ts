@@ -621,7 +621,6 @@ describe('bridgeDefinitions and hot-refresh key integration with supplement poli
       ctx,
       undefined,
       undefined,
-      undefined,
       () => makePolicy({ runtime: 'antigravity', supportsSessionFork: false }),
     )
 
@@ -809,7 +808,6 @@ describe('bridgeDefinitions and hot-refresh key integration with supplement poli
       undefined,
       undefined,
       ctx,
-      undefined,
       undefined,
       undefined,
       () => makePolicy({ runtime: 'antigravity', supportsSessionFork: false, supplements }),

@@ -25,7 +25,6 @@ import {
   validateAgentDraft,
 } from './logic.ts'
 import type { AcpProviderHealth, AcpScopeSnapshot, AgentDraft } from './logic.ts'
-import type { ApprovalReviewSelection, ReviewHighRiskAction } from '../../contract/approval-review.ts'
 import type { AcpSupplementKey } from '../../contract/supplements.ts'
 import { acpProbeConfigKey } from '../../contract/agent-config.ts'
 import type { AcpRemoteLike } from './acp-remote.ts'
@@ -162,7 +161,6 @@ export class AcpPanelController {
         checkingAgentIds: [],
         agentErrors: following?.agentErrors ?? {},
         ...(hostVersion === undefined ? {} : { hostVersion }),
-        ...(result.value?.localReviewUnavailable === true ? { localReviewUnavailable: true } : {}),
       }
       this.sink?.healthReady(this.health)
     } catch (error: unknown) {
@@ -241,10 +239,6 @@ export class AcpPanelController {
     }
     const id = draft.id.trim()
     const previous = editingId === undefined ? undefined : agents[editingId]
-    // Only the model selector changes this preference. A fresh launch probe may
-    // invalidate the catalog, but must not silently select another reviewer.
-    if (previous?.openCodeReviewModel !== undefined)
-      validation.config.openCodeReviewModel = previous.openCodeReviewModel
     const { args, openCodeProjectTools, ...profile } = validation.config
     const value = {
       ...profile,
@@ -300,52 +294,6 @@ export class AcpPanelController {
       next['agyReadImageFallback'] = false
     }
     return this.mutate([{ op: 'set', path: ['acpSupplements'], value: next }])
-  }
-
-  async setDelegationInteraction(
-    value: import('../../contract/delegation.ts').DelegationInteraction,
-  ): Promise<string | undefined> {
-    return this.mutate([{ op: 'set', path: ['delegationInteraction'], value }])
-  }
-
-  async setFollowParentMode(value: boolean): Promise<string | undefined> {
-    return this.mutate([{ op: 'set', path: ['followParentMode'], value }])
-  }
-
-  async setExpandAgentSettings(enabled: boolean): Promise<string | undefined> {
-    return this.mutate([{ op: 'set', path: ['expandAgentSettings'], value: enabled }])
-  }
-
-  async setAiApproval(enabled: boolean): Promise<string | undefined> {
-    return this.mutate(this.approvalToggleOps(enabled))
-  }
-
-  private approvalToggleOps(enabled: boolean): AcpSettingsOp[] {
-    const current = this.scopeSnapshot.value
-    const ops: AcpSettingsOp[] = [{ op: 'set', path: ['aiApproval'], value: enabled }]
-    if (current?.highRiskAction === undefined && (enabled || current?.aiApproval)) {
-      // Preserve the pre-upgrade human decision when an existing user disables and re-enables review.
-      ops.push({ op: 'set', path: ['highRiskAction'], value: current?.aiApproval ? 'ask' : 'deny' })
-    }
-    return ops
-  }
-
-  async setHighRiskAction(action: ReviewHighRiskAction): Promise<string | undefined> {
-    if (!this.scopeSnapshot.value?.aiApproval) return this.refusedMessage()
-    return this.mutate([{ op: 'set', path: ['highRiskAction'], value: action }])
-  }
-
-  async selectReviewModel(selection: ApprovalReviewSelection, enable: boolean): Promise<string | undefined> {
-    const row = this.health.rows.find((item) => item.id === selection.profileId)
-    if (
-      !Object.hasOwn(this.scopeSnapshot.value?.agents ?? {}, selection.profileId) ||
-      row?.reviewIdentity !== selection.identity ||
-      !(row.devinReviewModels ?? row.openCodeReviewModels)?.some((entry) => entry.id === selection.model)
-    )
-      return this.refusedMessage()
-    const operations: AcpSettingsOp[] = [{ op: 'set', path: ['reviewSelection'], value: { ...selection } }]
-    if (enable) operations.push(...this.approvalToggleOps(true))
-    return this.mutate(operations)
   }
 
   /**

@@ -5,7 +5,7 @@ import { hasLocalToolHost } from '../handoff/execution-host.ts'
 import { currentTool } from './current-tool.ts'
 import type { ReadStepToolAdmission } from './step-tool-admissions.ts'
 import { acpSupplementPolicyKey, resolveAcpSupplementTools, type ReadAcpSupplementPolicy } from './supplement-policy.ts'
-import { createTeamToolContext } from '../teams/tool-context.ts'
+import { createTeamToolContext } from '../subagent/tree.ts'
 
 export function bridgeInstructions(names: ReadonlyMap<string, ToolSchema>): string {
   const base =

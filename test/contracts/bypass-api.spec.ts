@@ -67,9 +67,7 @@ const PINNED_REMOTE_METHODS: readonly string[] = [
   'activitySnapshot',
   'agentSessionFollow',
   'agentSessionSnapshot',
-  'approvalChildren',
   'auditTimeline',
-  'recentApprovalReviews',
   'backendOf',
   'boundSessions',
   'clearAgentPreselection',
@@ -91,13 +89,7 @@ const PINNED_REMOTE_METHODS: readonly string[] = [
   'scheduleStorageCompaction',
   'selectBlankSessionModel',
   'setAgentSessionOption',
-  'setTeamInteraction',
-  'setTeamMemberMode',
-  'setTeamMemberModel',
   'storageUsage',
-  'teamInteraction',
-  'teamMemberModels',
-  'teamMembers',
 ]
 
 describe(' 旁路 API 消除门', () => {
@@ -111,7 +103,7 @@ describe(' 旁路 API 消除门', () => {
       }
     }
     expect(violations, `旁路 API 回归：\n  ${violations.join('\n  ')}`).toEqual([
-      'host/approval-review/opencode/review-api.ts: node:http(s)/node:net import',
+      'host/composition/opencode-project-probe.ts: node:http(s)/node:net import',
       'host/tools/bridge.ts: createServer',
       'host/tools/bridge.ts: .listen(',
       'host/tools/bridge.ts: node:http(s)/node:net import',

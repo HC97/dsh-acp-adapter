@@ -1,6 +1,5 @@
 import type * as acp from '@agentclientprotocol/sdk'
-import { isOpenCodeChildPermission, isOpenCodePeer } from '../../agents/opencode.ts'
-import { devinPermissionIdentity, isDevinMcpRequest } from '../../agents/devin.ts'
+import { devinPermissionIdentity } from '../../agents/devin.ts'
 import {
   discardPermissionResponse,
   rejectPermissionOnce,
@@ -9,7 +8,6 @@ import {
 } from '../../domain/policy/permissions.ts'
 import type { AcpMcpLease, WorktreeRefusal } from './mcp-lease.ts'
 import type { AcpPromptOptions, AcpSessionRuntimeOptions } from './session-runtime.ts'
-import { observeReviewReply } from './review-reply-activity.ts'
 
 /** ACP tool updates are top-level patches. Keep the detached fields that can
  * make a later id-only permission request understandable to the user. */
@@ -56,9 +54,8 @@ export async function raceAbort<T>(pending: Promise<T>, signal: AbortSignal | un
   }
 }
 
-type ReviewInput = ReturnType<NonNullable<AcpPromptOptions['reviewInput']>>
 interface PromptPermissionScope {
-  review: AcpPromptOptions | undefined
+  promptOptions: Pick<AcpPromptOptions, 'onDelegationBlocked'> | undefined
   signal: AbortSignal | undefined
   snapshots: Map<string, acp.ToolCallUpdate> | undefined
   reviewedOperations: WeakMap<acp.ToolCallUpdate, PendingPermission>
@@ -67,8 +64,6 @@ interface PromptPermissionScope {
   lease(): AcpMcpLease | undefined
   worktreeRefusal?(tool: string, call: acp.ToolCallUpdate): WorktreeRefusal | undefined
   agent(): acp.Implementation | null | undefined
-  verifiedCwd(): string | undefined
-  isCurrent(input: ReviewInput): boolean
   rememberFeedback(feedback: AcpPermissionFeedback): void
 }
 
@@ -104,12 +99,10 @@ async function decidePermission(
   toolCall: acp.ToolCallUpdate,
   signal: AbortSignal,
 ): Promise<acp.RequestPermissionResponse> {
-  const { snapshots, review, handler } = scope
+  const { snapshots, promptOptions, handler } = scope
   const cancelled = (): acp.RequestPermissionResponse => ({ outcome: { outcome: 'cancelled' } })
   const hasDirectInput = params.toolCall.rawInput !== undefined
   const request = { ...params, toolCall }
-  const input = review?.reviewInput?.()
-  const receipt = review?.onReviewReply && input ? observeReviewReply(review.onReviewReply) : undefined
   const lease = scope.lease()
   const currentPeerIdentity = () => {
     const previous = snapshots?.get(params.toolCall.toolCallId)
@@ -172,39 +165,12 @@ async function decidePermission(
   // a late answer cannot authorize a retired capability.
   const approvalSignal =
     ownedByBridge && lease !== undefined ? AbortSignal.any([inspectionSignal, lease.signal]) : inspectionSignal
-  const sessionModel = input?.model?.()
-  const intent = input?.capture?.()
   let denial: AcpPermissionFeedback | undefined
   const pending = handler(
     { ...request, toolCall: lease?.presentTool?.(request.toolCall) ?? request.toolCall },
     approvalSignal,
     (feedback) => {
       denial = feedback
-    },
-    input && {
-      ...(receipt && { onRecorded: receipt.recorded }),
-      task: intent?.task ?? input.task,
-      ...(intent && { intentCurrent: intent.current }),
-      sessionModel,
-      verifiedActorCwd: scope.verifiedCwd(),
-      agent: scope.agent(),
-      toolCall: request.toolCall,
-      current: () => {
-        if (!scope.isCurrent(input)) return false
-        if (isOpenCodePeer(scope.agent()?.name) && sessionModel !== input.model?.()) return false
-        return !approvalSignal.aborted
-      },
-      humanOnly:
-        isOpenCodeChildPermission(
-          scope.agent()?.name,
-          params._meta,
-          params.toolCall._meta,
-          request.toolCall._meta,
-          snapshots?.get(request.toolCall.toolCallId)?._meta,
-        ) ||
-        (verifiedToolName === undefined && isDevinMcpRequest(scope.agent(), request.toolCall)) ||
-        (inspected !== undefined &&
-          (inspected.reason === 'identity-unmatched' ? inspected.titleMatchesCurrentTool === true : !verifiedToolName)),
     },
     verifiedToolName,
   )
@@ -216,7 +182,6 @@ async function decidePermission(
     decisionRevoked() ||
     !permissionResponseCurrent(response)
   ) {
-    // If cancellation won the race, the review scope still owns any outstanding audit write.
     // A selected answer that arrives after this point must also carry its withdrawal.
     if (response.outcome.outcome === 'cancelled') void pending.then(discardPermissionResponse).catch(() => {})
     return discardPermissionResponse(response)
@@ -228,8 +193,7 @@ async function decidePermission(
       (response.outcome.outcome === 'selected' && response.outcome.optionId === denial.selectedOptionId))
   ) {
     scope.rememberFeedback(denial)
-    if (denial.unattended) review?.onDelegationBlocked?.(denial.text)
+    if (denial.unattended) promptOptions?.onDelegationBlocked?.(denial.text)
   }
-  receipt?.delivered(response)
   return response
 }
