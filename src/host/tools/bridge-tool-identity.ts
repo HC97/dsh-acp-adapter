@@ -311,7 +311,9 @@ export function bridgeToolIdentity(
       source !== 'devin-title' &&
       source !== 'antigravity-title' &&
       !(wireProfile === 'codebuddy' && codeBuddyConflictsWithTool(call, serverName, definition.name, definitions)) &&
-      !(wireProfile === 'codex' && codexConflictsWithTool(call, serverName, definition.name, request._meta))
+      !(
+        wireProfile === 'codex' && codexConflictsWithTool(call, serverName, definition.name, request._meta, definitions)
+      )
     return {
       ...facts,
       toolName: definition.name,

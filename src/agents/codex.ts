@@ -102,6 +102,7 @@ export function codexConflictsWithTool(
   serverName: string,
   tool: string,
   requestMeta?: unknown,
+  knownTools?: KnownToolLookup,
 ): boolean {
   const input = plainToolRecord(call.rawInput)
   if (input !== undefined) {
@@ -114,12 +115,14 @@ export function codexConflictsWithTool(
         input,
         serverName,
         requestMeta ?? { is_mcp_tool_approval: true },
-        undefined,
+        knownTools,
         { allowMissingArguments: true },
       )
       if (envelope?.conflict || (envelope?.tool !== undefined && envelope.tool !== tool)) return true
     } else {
-      const envelope = mcpDispatcherEnvelope(input, serverName, requestMeta, undefined, { allowMissingArguments: true })
+      const envelope = mcpDispatcherEnvelope(input, serverName, requestMeta, knownTools, {
+        allowMissingArguments: true,
+      })
       if (envelope !== undefined) {
         if (envelope.conflict || (envelope.tool !== undefined && envelope.tool !== tool)) return true
       } else if (

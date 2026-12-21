@@ -146,8 +146,9 @@ export function mcpDispatcherEnvelope(
     for (const key of presentToolKeys) {
       const raw = input[key]
       if (typeof raw !== 'string' || raw.length === 0) return { conflict: true }
-      if (explicitForeignQualifiedMcpTool(raw, serverName)) return { conflict: true }
-      const normalized = qualifiedMcpTool(serverName, raw, knownTools) ?? raw
+      const isAdvertisedBridgedConnector = raw.startsWith('mcp__') && knownTools?.has(raw) === true
+      if (!isAdvertisedBridgedConnector && explicitForeignQualifiedMcpTool(raw, serverName)) return { conflict: true }
+      const normalized = isAdvertisedBridgedConnector ? raw : (qualifiedMcpTool(serverName, raw, knownTools) ?? raw)
       if (resolvedTool === undefined) resolvedTool = normalized
       else if (resolvedTool !== normalized) return { conflict: true }
     }

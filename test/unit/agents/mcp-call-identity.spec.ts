@@ -219,9 +219,25 @@ describe('protocol-level MCP call model and tool identity', () => {
       ).toBeUndefined()
       expect(
         parseGenericMcpToolCall({
-          rawInput: { server: 'dsh_host', toolName: 'mcp__other__cua_run_code', arguments: {} },
+          rawInput: { server: 'github', toolName: 'mcp__other__cua_run_code', arguments: {} },
         }),
       ).toBeUndefined()
+      expect(
+        parseGenericMcpToolCall({
+          rawInput: { server: 'dsh_host', toolName: 'mcp:other:cua_run_code', arguments: {} },
+        }),
+      ).toBeUndefined()
+      expect(
+        parseGenericMcpToolCall({
+          rawInput: { server: 'dsh_host', tool: 'mcp__linear__list_issues', arguments: { team: 'ENG' } },
+        }),
+      ).toMatchObject({
+        server: 'dsh_host',
+        tool: 'mcp__linear__list_issues',
+        arguments: { team: 'ENG' },
+        hasArguments: true,
+        shape: 'router-envelope',
+      })
       expect(
         parseGenericMcpToolCall({
           rawInput: { toolName: 'mcp__dsh_host__cua_run_code', params: {}, CommandLine: 'ls' },

@@ -135,6 +135,10 @@ export interface GenericMcpToolCall {
   readonly shape?: 'router-envelope' | 'meta-qualified' | 'direct-qualified'
 }
 
+function isDshHostBridgeServer(server: string): boolean {
+  return server === 'dsh_host' || server === 'dsh' || /^dshteam_[0-9a-f]{16}$/.test(server)
+}
+
 function splitStrictQualifiedMcpString(value: unknown): { server: string; tool: string } | undefined {
   if (typeof value !== 'string') return undefined
   const trimmed = value.trim()
@@ -222,8 +226,13 @@ export function parseGenericMcpToolCall(call: {
         const val = input[key]
         if (typeof val !== 'string' || val.trim() === '') return undefined
         const split = splitStrictQualifiedMcpString(val)
-        if (split !== undefined && server !== undefined && split.server !== server) return undefined
-        const normalized = server ? (qualifiedMcpToolName(server, val) ?? val) : val
+        const isBridgedDshConnector =
+          server !== undefined && isDshHostBridgeServer(server) && val.startsWith('mcp__') && split?.server !== server
+        if (split !== undefined && server !== undefined && split.server !== server && !isBridgedDshConnector) {
+          return undefined
+        }
+        const normalized =
+          server !== undefined && !isBridgedDshConnector ? (qualifiedMcpToolName(server, val) ?? val) : val
         if (tool === undefined) tool = normalized
         else if (tool !== normalized) return undefined
       }
