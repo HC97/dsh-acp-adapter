@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { independentSessionNavigation } from '../../../src/client/coordinator/native-session-navigation.ts'
+import { ACP_BINARY_APPROVAL_CARD_KEY } from '../../../src/contract/binary-approval.ts'
 import { apply, inject } from '../../../src/client/index.ts'
 
 describe('client contribution', () => {
@@ -182,6 +183,41 @@ describe('client contribution', () => {
     expect(slotEntries.get('conversation.input.model')).toEqual([
       { name: 'conversation.input.model', priority: 0, id: 'native-model-selector' },
     ])
+    const composerEntries = (slotEntries.get('conversation.composer') ?? []) as Array<{
+      priority?: number
+      select?: (owner: { pendingInteraction?: unknown }) => unknown
+    }>
+    const binaryApprovalSlot = composerEntries.find(
+      (entry) =>
+        entry.priority === -1 &&
+        entry.select?.({
+          pendingInteraction: {
+            kind: 'approval',
+            key: 'approval:1',
+            answer: async () => {},
+            displayReason: {
+              en: 'cua_run_code',
+              zh: 'cua_run_code',
+              [ACP_BINARY_APPROVAL_CARD_KEY]: JSON.stringify({
+                version: 1,
+                en: { headline: 'cua_run_code' },
+                zh: { headline: 'cua_run_code' },
+              }),
+            },
+          },
+        }) != null,
+    )
+    expect(binaryApprovalSlot).toBeDefined()
+    expect(
+      binaryApprovalSlot!.select?.({
+        pendingInteraction: {
+          kind: 'approval',
+          key: 'approval:native',
+          answer: async () => {},
+          displayReason: { en: 'Run bash', zh: '执行 bash' },
+        },
+      }),
+    ).toBeNull()
     const recovery = injections.find((entry) => (entry as { id?: string }).id === 'dsh-acp-recovery') as {
       inject(): { createNewSession: ReturnType<typeof independentSessionNavigation> }
     }
