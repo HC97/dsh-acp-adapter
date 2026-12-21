@@ -82,6 +82,7 @@ import type { AcpPanelStoreActions } from './data/stores/panel-store.ts'
 import { AcpSection } from './ui/AcpSection.ts'
 import { AcpPermissionQuestion, createAcpPermissionQuestionStore } from './ui/acp-permission-question.ts'
 import { isAcpPermissionQuestion } from './ui/permission-question-carrier.ts'
+import { AcpBinaryApproval, isAcpBinaryApproval } from './ui/acp-binary-approval.ts'
 import { nativeRequestAttribute, revealChildRequest } from './ui/reveal-child-request.ts'
 import { actionableChildRequest, teamRequestSource } from './ui/team-approval-actions.ts'
 import type { AcpSectionWire } from './ui/AcpSection.ts'
@@ -317,6 +318,22 @@ async function registerUi(ctx: ClientContext): Promise<void> {
       },
       (props) =>
         AcpPermissionQuestion({
+          ...props,
+          language: ctx.locale.resolveText({ en: 'en', zh: 'zh' }) === 'zh' ? 'zh' : 'en',
+        }),
+    ),
+  )
+  ctx.slots.inject('conversation.composer', () =>
+    ctx.slots.register(
+      {
+        name: 'conversation.composer',
+        priority: -1,
+        select: ({ pendingInteraction }: ComposerChainProps) =>
+          isAcpBinaryApproval(pendingInteraction) ? pendingInteraction : null,
+        locale: 'acpActivity',
+      },
+      (props) =>
+        AcpBinaryApproval({
           ...props,
           language: ctx.locale.resolveText({ en: 'en', zh: 'zh' }) === 'zh' ? 'zh' : 'en',
         }),

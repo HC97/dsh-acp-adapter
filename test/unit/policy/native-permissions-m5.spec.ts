@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest'
 import type * as acp from '@agentclientprotocol/sdk'
 import {
+  ACP_BINARY_APPROVAL_CARD_KEY,
+  decodeAcpBinaryApprovalDisplayReason,
+} from '../../../src/contract/binary-approval.ts'
+import {
   createAcpNativePermissionHandler,
   withDshTeamPermissionPresentation,
   type AcpNativeApprovalService,
@@ -89,7 +93,7 @@ describe('native ACP permission bridge', () => {
   it.each([undefined, 'en', 'zh', 'zh-CN'])(
     'preserves operation and choice facts in the native approval reason for locale %s',
     async (locale) => {
-      const approval = { request: vi.fn(async () => 'allowed-once' as const) }
+      const approval = { request: vi.fn<AcpNativeApprovalService['request']>(async () => 'allowed-once') }
       const handler = createAcpNativePermissionHandler({
         approval,
         ...(locale === undefined ? {} : { locale }),
@@ -103,10 +107,26 @@ describe('native ACP permission bridge', () => {
       }
       expect(approval.request).toHaveBeenCalledWith(
         expect.objectContaining({
-          displayReason,
+          displayReason: expect.objectContaining({
+            ...displayReason,
+            [ACP_BINARY_APPROVAL_CARD_KEY]: expect.any(String),
+          }),
           reason: locale?.startsWith('zh') ? displayReason.zh : displayReason.en,
         }),
       )
+      expect(decodeAcpBinaryApprovalDisplayReason(approval.request.mock.calls[0]![0].displayReason)).toEqual({
+        version: 1,
+        en: {
+          headline: 'Run command',
+          codeBlocks: [{ label: 'Command', language: 'sh', content: 'echo hello' }],
+          choiceNotes: ['Choosing Reject cancels this request.'],
+        },
+        zh: {
+          headline: 'Run command',
+          codeBlocks: [{ label: '命令', language: 'sh', content: 'echo hello' }],
+          choiceNotes: ['选择「拒绝」会取消本次请求。'],
+        },
+      })
     },
   )
 
@@ -742,9 +762,17 @@ describe('native ACP permission bridge', () => {
       ...params(options),
       toolCall: { toolCallId: 'read', kind: 'read', title, locations: [{ path: 'source.md' }, { path: 'notes.md' }] },
     })
-    expect(approval.request.mock.calls[0]![0].displayReason).toEqual({
-      en: title + '\nLocations: source.md · notes.md',
-      zh: title + '\n位置: source.md · notes.md',
+    expect(approval.request.mock.calls[0]![0].displayReason).toEqual(
+      expect.objectContaining({
+        en: title + '\nLocations: source.md · notes.md',
+        zh: title + '\n位置: source.md · notes.md',
+        [ACP_BINARY_APPROVAL_CARD_KEY]: expect.any(String),
+      }),
+    )
+    expect(decodeAcpBinaryApprovalDisplayReason(approval.request.mock.calls[0]![0].displayReason)).toEqual({
+      version: 1,
+      en: { headline: title, metadata: [{ label: 'Locations', value: 'source.md · notes.md' }] },
+      zh: { headline: title, metadata: [{ label: '位置', value: 'source.md · notes.md' }] },
     })
   })
 
