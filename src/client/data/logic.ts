@@ -8,12 +8,9 @@
  */
 
 import { hasPlainPrototype } from '@deepseek-ai/dsh-util-values'
-import { isNativeFileWorkspace, type DelegationInteraction } from '../../contract/delegation.ts'
+import { isNativeFileWorkspace } from '../../contract/delegation.ts'
 import type { AcpSupplementsConfig } from '../../contract/supplements.ts'
-import type { ApprovalReviewSelection, ReviewHighRiskAction } from '../../contract/approval-review.ts'
 import { antigravityCliLoginHint, catalogEntryOf } from './catalog.ts'
-import { DEFAULT_DEVIN_REVIEW_MODEL, isDevinReviewModel } from '../../contract/devin-review.ts'
-import { isOpenCodeReviewModel } from '../../contract/opencode-review.ts'
 import {
   isOpenCodeProjectToolName,
   supportsOpenCodeProjectTools,
@@ -39,15 +36,8 @@ export type { AcpSupplementKey, AcpSupplementsConfig } from '../../contract/supp
 /** Resolved `dsh-acp-adapter` settings section. */
 export interface AcpSettings {
   agents: Record<string, AcpAgentConfig>
-  aiApproval?: boolean
-  delegationInteraction?: DelegationInteraction
-  followParentMode?: boolean
   createAgentSessionTool?: boolean
   acpSupplements?: AcpSupplementsConfig
-  expandAgentSettings?: boolean
-  highRiskAction?: ReviewHighRiskAction
-  reviewSelection?: ApprovalReviewSelection
-  devinReviewModel?: string
 }
 
 /** Env var name: POSIX shell identifier. */
@@ -71,7 +61,6 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 /** The agent editor's staged text: what is on screen is exactly what a save parses. */
 export interface AgentDraft {
   openCodeProjectTools?: OpenCodeProjectTool[]
-  delegatedMode?: string
   id: string
   name: string
   command: string
@@ -151,7 +140,6 @@ export function draftFromAgent(id: string, config: AcpAgentConfig): AgentDraft {
     (effectiveRuntimeOf(id, config) !== undefined || catalogEntryOf(id) === undefined)
       ? {}
       : { catalogId: catalogIdOf(id, config) }),
-    ...(config.delegatedMode && { delegatedMode: config.delegatedMode }),
     ...(config.openCodeProjectTools?.length && {
       openCodeProjectTools: config.openCodeProjectTools.map((row) => ({ ...row })),
     }),
@@ -357,7 +345,6 @@ export function validateAgentDraft(
       ...(projectTools.length && {
         openCodeProjectTools: projectTools.map(({ directory, tool }) => ({ directory, tool })),
       }),
-      ...(draft.delegatedMode?.trim() && { delegatedMode: draft.delegatedMode.trim() }),
       // 掩码键原样合回（用户同名重填的显式行优先 = 轮换值）
       env: { ...draft.maskedEnv, ...parsedEnv.env },
       ...(loginHint === '' ? {} : { loginHint }),
@@ -395,15 +382,8 @@ export interface PanelSettingsState {
   status: 'loading' | 'invalid' | 'unavailable' | 'ready'
   writable: boolean
   agents: Record<string, AcpAgentConfig>
-  aiApproval: boolean
-  delegationInteraction?: DelegationInteraction
-  followParentMode?: boolean
   createAgentSessionTool?: boolean
   acpSupplements?: AcpSupplementsConfig
-  expandAgentSettings?: boolean
-  highRiskAction?: ReviewHighRiskAction
-  reviewSelection?: ApprovalReviewSelection
-  devinReviewModel: string
   revision: number | undefined
 }
 
@@ -420,20 +400,11 @@ export function panelSettingsOf(snapshot: AcpScopeSnapshot): PanelSettingsState 
   return {
     status,
     writable: snapshot.writable,
-    ...(snapshot.value?.delegationInteraction && { delegationInteraction: snapshot.value.delegationInteraction }),
-    ...(snapshot.value?.followParentMode !== undefined && { followParentMode: snapshot.value.followParentMode }),
     agents: snapshot.value?.agents ?? {},
-    aiApproval: snapshot.value?.aiApproval === true,
     ...(snapshot.value?.createAgentSessionTool !== undefined && {
       createAgentSessionTool: snapshot.value.createAgentSessionTool,
     }),
     ...(snapshot.value?.acpSupplements !== undefined && { acpSupplements: snapshot.value.acpSupplements }),
-    ...(snapshot.value?.expandAgentSettings !== undefined && {
-      expandAgentSettings: snapshot.value.expandAgentSettings,
-    }),
-    ...(snapshot.value?.highRiskAction && { highRiskAction: snapshot.value.highRiskAction }),
-    ...(snapshot.value?.reviewSelection && { reviewSelection: snapshot.value.reviewSelection }),
-    devinReviewModel: snapshot.value?.devinReviewModel ?? DEFAULT_DEVIN_REVIEW_MODEL,
     revision: snapshot.revision,
   }
 }
@@ -491,9 +462,6 @@ export type AcpProbePhase = 'initialize' | 'session'
 
 /** One provider row of the dshAcp Remote `health` view (src/contract/remote.ts). */
 export interface AcpProviderHealth {
-  reviewIdentity?: string
-  openCodeReviewModels?: readonly { id: string; name: string }[]
-  devinReviewModels?: readonly { id: string; name: string }[]
   id: string
   name: string
   command: string
@@ -573,20 +541,6 @@ function decodeHealthRow(raw: unknown): AcpProviderHealth | undefined {
   if (checking !== undefined && checking !== true) return undefined
   const probeRow = decodeProbeRow(probe)
   if (probeRow === undefined) return undefined
-  const validChoices = (
-    choices: unknown,
-    valid: (id: unknown) => boolean,
-  ): choices is { id: string; name: string }[] | undefined =>
-    choices === undefined ||
-    (Array.isArray(choices) &&
-      choices.every((choice) => isPlainObject(choice) && valid(choice['id']) && typeof choice['name'] === 'string'))
-  const reviewIdentity = raw['reviewIdentity']
-  if (reviewIdentity !== undefined && (typeof reviewIdentity !== 'string' || !/^[a-f0-9]{16}$/.test(reviewIdentity)))
-    return undefined
-  const choices = raw['devinReviewModels']
-  const openCodeChoices = raw['openCodeReviewModels']
-  if (!validChoices(choices, isDevinReviewModel) || !validChoices(openCodeChoices, isOpenCodeReviewModel))
-    return undefined
   return {
     id,
     name,
@@ -598,9 +552,6 @@ function decodeHealthRow(raw: unknown): AcpProviderHealth | undefined {
     state: state as AcpAgentConfigState,
     ...(checking && { checking }),
     probe: probeRow,
-    ...(reviewIdentity && { reviewIdentity }),
-    ...(choices === undefined ? {} : { devinReviewModels: choices }),
-    ...(openCodeChoices === undefined ? {} : { openCodeReviewModels: openCodeChoices }),
     ...(unavailableReason === undefined ? {} : { unavailableReason }),
   }
 }

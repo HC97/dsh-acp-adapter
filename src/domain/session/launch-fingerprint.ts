@@ -23,9 +23,8 @@
 import { createHash } from 'node:crypto'
 import { basename } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { effectiveRuntimeOf, type AcpStubAgentConfig } from './agent-config.ts'
+import { effectiveRuntimeOf, isLocalDevinProfile, type AcpStubAgentConfig } from './agent-config.ts'
 import { windowsPathForComparison } from '../../contract/windows-path.ts'
-import { isLocalDevinReviewProfile } from '../../contract/devin-review.ts'
 import { executableOverrideEnvFor } from '../../agents/compatibility.ts'
 import { ACP_NATIVE_XDG_ENV_KEYS } from '../policy/sandbox.ts'
 import { acpCanonicalHash16, type AcpLaunchFingerprint } from '../../persistence/sidecar.ts'
@@ -141,7 +140,7 @@ export function acpLaunchFingerprint(input: AcpLaunchFingerprintInput): AcpLaunc
   if (windows) {
     // Local native CLIs use the Windows user home. Devin also stores native account and
     // session data under AppData. For other Agents, track AppData selected by the profile.
-    const devin = runtime === 'devin' || isLocalDevinReviewProfile(input.config)
+    const devin = runtime === 'devin' || isLocalDevinProfile(input.config)
     stateKeys.push('USERPROFILE', ...WINDOWS_DATA_KEYS.filter((key) => devin || Object.hasOwn(explicit, key)))
   }
   const overrideEnv = executableOverrideEnvFor(runtime)

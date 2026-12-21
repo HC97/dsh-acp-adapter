@@ -16,7 +16,6 @@
 export type AcpAccountProvider = 'codex' | 'devin' | 'antigravity' | 'claude' | 'opencode'
 
 export type { AcpStorageView } from './storage.ts'
-export type { AcpReviewHistoryEntry, AcpReviewHistoryResponse } from './review-history.ts'
 export type { AcpCreatedAgentSession } from './created-agent-session.ts'
 export type { AcpHandoffCommand, AcpHandoffTarget, AcpHandoffView } from './handoff.ts'
 
@@ -209,13 +208,6 @@ export type AcpProbePhaseView = 'initialize' | 'session'
  * **密钥边界** 只回显 command/args/loginHint，env 永不在响应里（钉版）。
  */
 export interface AcpProviderHealth {
-  /** @deprecated Older Hosts may report a version-specific restriction. */
-  readonly reviewVersionUnsupported?: true
-  /** Verified launch configuration for an explicit review selection. Settings managers only. */
-  readonly reviewIdentity?: string
-  /** Available review models from a verified local peer. */
-  readonly openCodeReviewModels?: readonly { readonly id: string; readonly name: string }[]
-  readonly devinReviewModels?: readonly { readonly id: string; readonly name: string }[]
   readonly id: string
   readonly name: string
   readonly command: string
@@ -286,8 +278,6 @@ export interface AcpHealthView {
   readonly liveSessions: readonly AcpLiveSessionContinuity[] | null
   /** Present only when this Host runs a DSH version other than the one the adapter is built for. */
   readonly hostVersion?: AcpHostVersionMismatchView
-  /** This Host cannot run an isolated review process on its execution backend. */
-  readonly localReviewUnavailable?: true
 }
 
 export interface AcpHostVersionMismatchView {
@@ -620,22 +610,8 @@ export interface AcpSessionControlsTarget {
   readonly preselectionRevision?: number
 }
 
-/** Current eligibility and activity for this connection, independent of past audit events. */
-type ReviewAvailability =
-  | { readonly state: 'ready' | 'reviewing'; readonly model: string }
-  | { readonly state: 'manual'; readonly reason: 'agent' | 'environment' | 'reconnect' }
-  /** @deprecated Earlier Hosts reported fixed-version restrictions here. */
-  | { readonly state: 'manual'; readonly reason: 'version'; readonly version: string }
-  | { readonly state: 'model-unavailable' }
-
-export type AcpSessionApprovalReviewView = ReviewAvailability & {
-  /** Session-local invalidation for committed review facts. Open views reread the durable ledger. */
-  readonly historyRevision?: number
-}
-
 export interface AcpAgentSessionSnapshotView {
   readonly nativeCommands?: AcpNativeCommandDirectory
-  readonly approvalReview?: AcpSessionApprovalReviewView
   /** Only a discovery hint. No write has been acknowledged by this conversation's Agent. */
   readonly preselection?: true
   readonly preselectionRevision?: number
@@ -686,45 +662,3 @@ export const ACP_AGENT_CONFIG_STATES = [
   'incompatible',
 ] as const
 export type AcpAgentConfigState = (typeof ACP_AGENT_CONFIG_STATES)[number]
-
-/** A live ACP descendant whose exact runtime ownership was verified by the Host. */
-export interface AcpApprovalChildView {
-  readonly sessionId: string
-  readonly parentSessionId: string
-  readonly name: string
-  readonly mode: 'continuable' | 'one-shot'
-  /** Optional display identity for the one live binary ACP approval. Never authorizes an answer. */
-  readonly pendingApproval?: { readonly requestId: string; readonly toolCallId: string }
-  /** Direct-child to descendant path; never includes unrelated or inherited history. */
-  readonly path: readonly { readonly sessionId: string; readonly name: string }[]
-}
-
-export type { DelegationInteraction } from './delegation.ts'
-export interface AcpTeamInteractionView {
-  readonly interaction: import('./delegation.ts').DelegationInteraction | null
-  readonly defaultInteraction: import('./delegation.ts').DelegationInteraction
-  readonly availableBeforeMembers: boolean
-}
-
-/** ACP team management facts; unknown model state is explicit, never inherited from the Lead. */
-export interface AcpTeamMemberView {
-  readonly profileId: string | null
-  readonly sessionId: string
-  readonly name: string
-  readonly status: 'running' | 'inactive'
-  readonly model: string | null
-  readonly pendingModel?: string | null
-  readonly modelWritable?: boolean
-  readonly modelUnavailableReason?: 'model-switch' | null
-  readonly description: string | null
-}
-
-/** Model choices belong to one member's existing ACP profile. */
-export interface AcpTeamMemberModelsView {
-  readonly currentModel: string | null
-  readonly pendingModel: string | null
-  readonly models: readonly { readonly id: string; readonly name: string }[]
-  readonly writable: boolean
-  /** Only restoring currentModel is supported after this member has started. */
-  readonly unavailableReason?: 'model-switch'
-}

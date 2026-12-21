@@ -6,7 +6,6 @@ import type {
   AcpAgentSessionOptionWrite as AgentSessionOptionWrite,
   AcpAgentModeView as AgentSessionModeView,
 } from '../../contract/remote.ts'
-import { memberModeError } from './delegated-member-mode.ts'
 import { effectiveAcpPermissionModeId, teamModeChoices } from '../../contract/session-modes.ts'
 import { acpConfigOptionKind, acpSelectOption, isAcpModelOrReasoningOption } from '../../contract/config-options.ts'
 import { modeIntentBindingKey } from '../../persistence/sidecar.ts'
@@ -59,6 +58,34 @@ interface SessionControlAccess<Runtime extends SessionControlRuntime> {
   restoreCancelledRuntime(sessionId: string, runtime: Runtime): Promise<void>
   persistSnapshot(sessionId: string, runtime: Runtime): Promise<void>
   changed(sessionId: string): void
+}
+
+const modeErrors = {
+  unsupported: {
+    code: 'ACP_CONFIG_UNSUPPORTED',
+    en: 'The saved mode is no longer supported; choose another mode before continuing',
+    zh: 'Agent 已不支持保存的模式。请选择其他模式后继续。',
+  },
+  controlUnavailable: {
+    code: 'ACP_CONFIG_UNSUPPORTED',
+    en: 'Agent mode control is unavailable',
+    zh: '当前无法切换 Agent 模式。',
+  },
+  settingUnconfirmed: {
+    code: 'ACP_CONFIG_SYNC_FAILED',
+    en: 'Agent did not confirm the saved mode',
+    zh: 'Agent 尚未确认保存的模式。',
+  },
+  restoreUnsupported: {
+    code: 'ACP_CONFIG_UNSUPPORTED',
+    en: 'The Agent no longer supports the selected mode. Choose a supported mode to continue; no prompt was sent.',
+    zh: 'Agent 已不支持所选模式，本次消息尚未发送。请选择受支持的模式后继续。',
+  },
+} as const
+
+export function memberModeError(locale: string | undefined, reason: keyof typeof modeErrors) {
+  const { code, en, zh } = modeErrors[reason]
+  return LlmError.fromFailure({ code, message: /^zh(?:[-_]|$)/i.test(locale ?? '') ? zh : en })
 }
 
 function sameOptionWrite(left: AgentSessionOptionWrite, right: AgentSessionOptionWrite): boolean {
@@ -391,6 +418,7 @@ export class SessionControls<Runtime extends SessionControlRuntime> {
     signal?.throwIfAborted()
     if (this.access.runtime(sessionId) === undefined) {
       const owner = this.access.sessionOwner(sessionId)
+      this.assertAdmission(owner)
       const snapshot = await this.agentSessionSnapshot(sessionId)
       signal?.throwIfAborted()
       this.assertSessionOwner(sessionId, owner)

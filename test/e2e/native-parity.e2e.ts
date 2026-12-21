@@ -3168,22 +3168,10 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
       expect(await panel.locator('[data-acp-team-management]').count()).toBe(0)
       await closeSessionPanel(page)
 
-      // The model menu owns delegation. For a native lead it must read both
-      // policy and existing members before deciding whether to offer the pane.
-      const [preference, members] = await Promise.all([
-        page.waitForResponse((reply) => new URL(reply.url()).pathname === '/api/dshAcp/teamInteraction'),
-        page.waitForResponse((reply) => new URL(reply.url()).pathname === '/api/dshAcp/teamMembers'),
-        page
-          .getByRole('button', { name: /^Select model/ })
-          .first()
-          .click(),
-      ])
-      expect(preference.ok()).toBe(true)
-      expect(await preference.json()).toMatchObject({
-        result: { ok: true, value: { availableBeforeMembers: false } },
-      })
-      expect(members.ok()).toBe(true)
-      expect(await members.json()).toMatchObject({ result: { ok: true, value: [] } })
+      await page
+        .getByRole('button', { name: /^Select model/ })
+        .first()
+        .click()
       const menu = page.locator('[data-model-menu]')
       await menu.waitFor({ state: 'visible' })
       expect(await menu.locator('[data-model-menu-pane="acp-delegation"]').count()).toBe(0)

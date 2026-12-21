@@ -37,8 +37,6 @@ async function fixture() {
       async apply(scope: Context) {
         await installInstalledProfileRegistry(scope, {
           agents: { get: () => ({}) },
-          aiApproval: { get: () => false },
-          devinReviewModel: { get: () => 'swe-2-high' },
         })
       },
     })

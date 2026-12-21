@@ -58,7 +58,6 @@ type AgentControlProps = PropsRuntime<'conversation.input.left'> &
     getDefaultSelection(): Promise<{ provider: string; model: string } | undefined>
     readonly remote: AcpRemoteLike
     readonly streamFactory: RemoteStreamFactory
-    readonly publishReview?: unknown
     readonly useAgentSettings?: SnapshotSelectorHook<AcpScopeSnapshot>
     readonly useRouteOwnership: UseRouteOwnership
     readonly nativeStopLabel: () => string

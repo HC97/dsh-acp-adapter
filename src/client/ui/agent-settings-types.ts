@@ -1,11 +1,9 @@
-import { type DelegationInteraction } from '../../contract/delegation.ts'
 import type { RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { AgentDraft } from '../data/logic.ts'
 import type { AcpLocaleKey } from './locales.ts'
 import type { AcpPanelSnapshot } from '../data/stores/panel-store.ts'
 import { type AcpAccountUsageView } from '../../contract/account-usage.ts'
 import type { AcpStorageView } from '../../contract/remote.ts'
-import type { ApprovalReviewSelection, ReviewHighRiskAction } from '../../contract/approval-review.ts'
 import type { AcpSupplementKey } from '../../contract/supplements.ts'
 
 /** The section's translate seat (slot renderer binds it from the entry's `locale` declaration). */
@@ -28,12 +26,6 @@ export interface AcpSectionWire {
   notifyOutcome?(outcome: 'saved' | 'save-failed' | 'deleted' | 'delete-failed'): void
   setSessionTool(name: 'createAgentSessionTool', enabled: boolean): Promise<string | undefined>
   setSupplement(key: AcpSupplementKey, enabled: boolean): Promise<string | undefined>
-  setDelegationInteraction(value: DelegationInteraction): Promise<string | undefined>
-  setFollowParentMode(value: boolean): Promise<string | undefined>
-  setExpandAgentSettings(enabled: boolean): Promise<string | undefined>
-  setAiApproval(enabled: boolean): Promise<string | undefined>
-  setHighRiskAction(action: ReviewHighRiskAction): Promise<string | undefined>
-  selectReviewModel(selection: ApprovalReviewSelection, enable: boolean): Promise<string | undefined>
   /**
    * 删除确认提示：该 profile 的既有会话 binding 计数；undefined = 计数不可
    * 得（RPC 失败/畸形），提示影响未知并提供重试。

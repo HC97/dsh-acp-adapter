@@ -89,7 +89,6 @@ describe('ACP supplement MCP bridge enforcement', () => {
         'antigravity',
         step.declarations,
         readAdmission,
-        undefined,
         readPolicy,
       ))!
       cleanups.push(() => lease.close())
@@ -221,7 +220,6 @@ describe('ACP supplement MCP bridge enforcement', () => {
         wireProfile,
         step.declarations,
         readAdmission,
-        undefined,
         () => policy,
       ))!
       cleanups.push(() => lease.close())

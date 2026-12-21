@@ -13,7 +13,6 @@
  */
 
 import type { AcpProviderHealth, PanelSettingsState } from '../logic.ts'
-import { DEFAULT_DEVIN_REVIEW_MODEL } from '../../../contract/devin-review.ts'
 import { defineStore } from '@deepseek-ai/dsh-client-store'
 import type { ActionsDecl, BakedActions, StoreHandle } from '@deepseek-ai/dsh-client-store'
 
@@ -30,7 +29,6 @@ export interface HealthState {
   agentErrors: Record<string, string>
   /** The Host runs another DSH version than this adapter is built for. */
   hostVersion?: { required: string; running: string }
-  localReviewUnavailable?: true
 }
 
 /** The panel store's published snapshot. */
@@ -46,8 +44,6 @@ const initialPanelState = (): AcpPanelSnapshot => ({
     status: 'loading',
     writable: false,
     agents: {},
-    aiApproval: false,
-    devinReviewModel: DEFAULT_DEVIN_REVIEW_MODEL,
     revision: undefined,
   },
   health: {

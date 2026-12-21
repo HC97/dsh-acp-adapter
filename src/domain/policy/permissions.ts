@@ -9,10 +9,8 @@ import {
   type AcpExternalPolicyExplanation,
   type AcpExternalPolicyRequest,
 } from '../../contract/permission-policy.ts'
-import { devinChangesPermissionMode } from '../../contract/devin-review.ts'
 import { resolveVerifiedHostToolAutoApproval } from '../../contract/supplements.ts'
 import { isAntigravityInteractionCall } from '../../agents/antigravity.ts'
-import { automaticOnceOption, reviewPermissionRisk, type PermissionRiskReviewer } from './permission-review.ts'
 import type {
   AcpNativeQuestionUnavailable,
   AcpNativeUserQuestionService,
@@ -33,6 +31,7 @@ import {
   buildPermissionQuestionPayload,
   commandArgumentsOf,
   commandOf,
+  devinChangesPermissionMode,
   getDshTeamPermissionPresentation,
   recordValue,
   safeText,
@@ -109,9 +108,6 @@ export interface AcpNativePermissionBridgeDeps {
   readonly nativeQuestionProfile?: AcpNativeQuestionProfile
   /** Resolved by the adapter runtime, never from Agent-supplied metadata. */
   readonly permissionProfile?: string | undefined
-  readonly riskReviewer?: PermissionRiskReviewer
-  /** The Host user explicitly chose to answer this class of DSH tool requests. */
-  readonly humanReviewOnly?: true | 'review-unavailable' | 'review-model-unavailable'
   readonly getAgent: () => unknown
   /** Applies until the answer returns. Historical refusal feedback follows the Session owner. */
   readonly requestCurrent?: () => boolean
@@ -122,17 +118,26 @@ export interface AcpNativePermissionBridgeDeps {
   readonly now?: () => number
 }
 
-// Kept on the local response only. The ACP SDK serializes just the protocol fields.
-const withdrawSelection = Symbol('withdraw-selected-permission')
-const validateMachineSelection = Symbol('validate-machine-selection')
-type PendingPermissionResponse = acp.RequestPermissionResponse & {
-  [withdrawSelection]?: () => Promise<unknown>
-  [validateMachineSelection]?: () => boolean
+function automaticOnceOption(
+  options: acp.RequestPermissionRequest['options'],
+  kind: 'allow_once' | 'reject_once',
+  devin: boolean,
+) {
+  const choices = options.filter((option) => option.kind === kind)
+  if (choices.length !== 1) return undefined
+  const choice = choices[0]!
+  if (kind === 'allow_once' && devin && devinChangesPermissionMode(choice.optionId)) return undefined
+  return choice
 }
 
-/** A machine selection depends on the review evidence remaining valid until the wire reply. */
-export function permissionResponseCurrent(response: PendingPermissionResponse): boolean {
-  return response[validateMachineSelection]?.() !== false
+// Kept on the local response only. The ACP SDK serializes just the protocol fields.
+const withdrawSelection = Symbol('withdraw-selected-permission')
+type PendingPermissionResponse = acp.RequestPermissionResponse & {
+  [withdrawSelection]?: () => Promise<unknown>
+}
+
+export function permissionResponseCurrent(_response: PendingPermissionResponse): boolean {
+  return true
 }
 
 export function validatePermissionResponse(response: PendingPermissionResponse) {
@@ -189,13 +194,7 @@ export function createAcpNativePermissionHandler(
       deps.nativeQuestionProfile === 'antigravity' && isAntigravityInteractionCall(params.toolCall)
     let evaluate: AcpNativeApprovalService['evaluateExternal']
     const realDevin = deps.permissionProfile === 'devin' && !deps.syntheticApproval
-    const reviewable = realDevin || (!deps.syntheticApproval && deps.permissionProfile === undefined)
-    const reviewer =
-      reviewable && !deps.humanReviewOnly && deps.riskReviewer?.actor === (realDevin ? 'devin' : 'opencode')
-        ? deps.riskReviewer
-        : undefined
-    let humanCard = reviewable && (reviewer !== undefined || deps.humanReviewOnly !== undefined)
-    let reviewCall = params.toolCall
+    let humanCard = false
     let agent: unknown
     try {
       assertBounds(params.toolCall.toolCallId, params.options)
@@ -218,7 +217,6 @@ export function createAcpNativePermissionHandler(
         // snapshot, including while the first durable append is pending.
         const team = getDshTeamPermissionPresentation(params.toolCall)
         params = structuredClone(params)
-        reviewCall = reviewer?.toolCall === undefined ? params.toolCall : structuredClone(reviewer.toolCall)
         if (team !== undefined) params.toolCall = withDshTeamPermissionPresentation(params.toolCall, team)
       }
     } catch {
@@ -269,9 +267,6 @@ export function createAcpNativePermissionHandler(
     )
       return cancelForAuditFailure()
     let humanPolicyReason: ((text: PermissionCopy) => string) | undefined
-    if (humanCard && deps.humanReviewOnly === 'review-unavailable') humanPolicyReason = (text) => text.reviewUnavailable
-    if (humanCard && deps.humanReviewOnly === 'review-model-unavailable')
-      humanPolicyReason = (text) => text.reviewFailures['model-unavailable']
     let denialReason: string | undefined
     let presentation: AcpPermissionPresentation | undefined
     const decide = async (
@@ -373,7 +368,7 @@ export function createAcpNativePermissionHandler(
       if (outcome === 'allow-once' || outcome === 'deny-once') {
         const kind = outcome === 'allow-once' ? 'allow_once' : 'reject_once'
         const option = automaticOnceOption(params.options, kind, realDevin)
-        if (option && (outcome === 'deny-once' || !deps.humanReviewOnly))
+        if (option)
           return decide({ outcome: 'selected', optionId: option.optionId, selectedOptionKind: kind }, 'external-policy')
         // An ambiguous allow needs the full human choice; an unrepresentable
         // denial must never offer a later human grant as a fallback.
@@ -382,57 +377,10 @@ export function createAcpNativePermissionHandler(
       }
     }
 
-    if (reviewer !== undefined && !policyDeferredToHuman && humanPolicyReason === undefined) {
-      const via = reviewer.agent === 'devin' ? 'devin-ai' : 'opencode-ai'
-      const outcome = await reviewPermissionRisk(
-        reviewer,
-        params,
-        reviewCall,
-        id,
-        current,
-        deps.audit === undefined ? undefined : append,
-        deps.now ?? Date.now,
-        signal,
-      )
-      if (outcome.kind === 'cancel' || !current()) return decide({ outcome: 'cancelled', note: 'cancelled' }, via)
-      if (outcome.kind === 'allow' || outcome.kind === 'deny') {
-        const response = await decide(
-          {
-            outcome: 'selected',
-            optionId: outcome.optionId,
-            selectedOptionKind: outcome.kind === 'deny' ? 'reject_once' : 'allow_once',
-          },
-          via,
-          'ask',
-        )
-        if (response.outcome.outcome === 'selected') {
-          Object.defineProperty(response, validateMachineSelection, {
-            value: () => current() && reviewer.modelAvailable?.() !== false && reviewer.intentCurrent?.() !== false,
-          })
-          if (!permissionResponseCurrent(response)) return discardPermissionResponse(response)
-          if (outcome.kind === 'deny') {
-            const tool = safeText(params.toolCall.name ?? params.toolCall.title ?? params.toolCall.kind ?? copy.acpTool)
-            const explanation = outcome.alternative
-              ? copy.reviewAlternative(outcome.reason, outcome.alternative)
-              : outcome.reason
-            deps.onPolicyDenial?.({
-              text: copy.reviewDenial(tool, safeText(params.toolCall.toolCallId), explanation),
-              selectedOptionId: outcome.optionId,
-              isCurrentOwner: () => deps.getAgent() === agent,
-            })
-          }
-          return response
-        }
-        if (!current()) return response
-        humanPolicyReason = (text) => text.reviewAuditUnavailable
-      } else humanPolicyReason = outcome.reason
-    }
-
     const autoApprovalScope =
       deps.verifiedToolName !== undefined &&
       !deps.syntheticApproval &&
       !policyDeferredToHuman &&
-      !deps.humanReviewOnly &&
       humanPolicyReason === undefined &&
       !(deps.isUnattended?.() && deps.verifiedToolName === 'ask_user_question')
         ? resolveVerifiedHostToolAutoApproval(deps.verifiedToolName, deps.sessionModeId)

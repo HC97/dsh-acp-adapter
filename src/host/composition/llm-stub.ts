@@ -19,7 +19,6 @@ import type * as acp from '@agentclientprotocol/sdk'
 import { acpProbeConfigKey, acpProbeFresh } from '../../domain/session/agent-config.ts'
 import type { AcpStubAgentConfig } from '../../domain/session/agent-config.ts'
 import { effectiveRuntimeOf, retiredAgentReason } from '../../contract/agent-config.ts'
-import { matchesAgentPeer, type ReviewAgent } from '../../contract/agent-peer.ts'
 import { modelProbeOptions, supportsAgentManagedModels } from '../../agents/compatibility.ts'
 import { acpConfigOptionsSnapshot } from '../../domain/session/acp-config-options.ts'
 import { acpCanonicalHash16 } from '../../persistence/sidecar.ts'
@@ -170,21 +169,6 @@ export function probeModels(provider: string, configOptions: AcpProbeResult['con
   if (models.length === 0)
     return [{ provider, id: ACP_CURRENT_CONFIG_MODEL_ID, name: acpRouteNames.en.agentCurrentConfiguration }]
   return disambiguateModelLabels(models)
-}
-
-/** A missing model is conclusive only for a fresh catalog from the actual reviewer's verified launch. */
-export function checkedReviewModels(
-  agent: ReviewAgent,
-  profile: AcpStubAgentConfig,
-  snapshot: AcpProbeCacheEntry | undefined,
-) {
-  if (
-    snapshot?.result.kind === 'ok' &&
-    matchesAgentPeer(agent, snapshot.result.agentInfo) &&
-    acpProbeFresh(snapshot, acpProbeConfigKey(profile), Date.now())
-  )
-    return snapshot.result.models
-  return undefined
 }
 
 export function supportsNamedModelSwitch(

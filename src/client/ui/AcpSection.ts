@@ -40,7 +40,6 @@ export function AcpSection(props: AcpSectionProps): ReactNode {
   const mayBrowse = props.useRemoteAccess?.('directoryPicker/list')
   const mayPick = props.useRemoteAccess?.('directoryPicker/pick')
   const mayManage = props.useRemoteAccess?.('settings/mutate')
-  const mayReadAccount = props.useRemoteAccess?.('dshAcp/accountUsage')
   const mayReadStorage = props.useRemoteAccess?.('dshAcp/storageUsage')
   const maySchedule = props.useRemoteAccess?.('dshAcp/scheduleStorageCompaction')
   const kind = (globalThis as { __DSH_DIRECTORY_PICKER_BACKEND__?: { kind?: string } }).__DSH_DIRECTORY_PICKER_BACKEND__
@@ -60,7 +59,6 @@ export function AcpSection(props: AcpSectionProps): ReactNode {
     panel,
     picker,
     mayManage: mayManage === true,
-    mayReadAccount: mayReadAccount === true,
     mayReadStorage: mayReadStorage === true,
     maySchedule: maySchedule === true,
   })
@@ -68,7 +66,6 @@ export function AcpSection(props: AcpSectionProps): ReactNode {
 
 function Loaded({
   mayManage,
-  mayReadAccount,
   mayReadStorage,
   maySchedule,
   picker,
@@ -77,7 +74,6 @@ function Loaded({
   panel,
 }: {
   mayManage: boolean
-  mayReadAccount: boolean
   mayReadStorage: boolean
   maySchedule: boolean
   t: AcpTranslate
@@ -210,7 +206,6 @@ function Loaded({
             id,
             config,
             health: snapshot.health,
-            mayReadAccount,
             editorOpen: editor !== null,
             readOnly,
             editing,

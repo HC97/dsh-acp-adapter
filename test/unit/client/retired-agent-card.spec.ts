@@ -44,14 +44,8 @@ function renderPanel(snapshot: AcpPanelSnapshot, locale = en, mayManage = true) 
     refreshAgentHealth: vi.fn(),
     saveAgent: vi.fn(),
     deleteAgent: vi.fn(),
-    setAiApproval: vi.fn(),
-    setDelegationInteraction: vi.fn(),
-    setFollowParentMode: vi.fn(),
-    setExpandAgentSettings: vi.fn(),
     setSessionTool: vi.fn(),
     setSupplement: vi.fn(),
-    setHighRiskAction: vi.fn(),
-    selectReviewModel: vi.fn(),
     countBoundSessions: vi.fn(),
   }
   const tree = expand(
@@ -65,147 +59,61 @@ function renderPanel(snapshot: AcpPanelSnapshot, locale = en, mayManage = true) 
   return { panel, tree }
 }
 
-it.each([zh, en])(
-  'shows one shared selector and only known choices, preserving upgraded accounts until selected',
-  (locale) => {
-    const config = {
-      name: 'Team Devin',
-      command: '/opt/tools/devin',
-      args: ['acp'],
-      env: {},
-      runtime: 'devin' as const,
-    }
-    const row = {
-      id: 'company',
-      ...config,
-      loginHint: null,
-      executable: true,
-      version: null,
-      state: 'saved-unverified' as const,
-      probe: { status: 'never' as const, at: null },
-      reviewIdentity: 'aaaaaaaaaaaaaaaa',
-      devinReviewModels: [{ id: 'review-2', name: 'Reviewer Two' }],
-    }
-    const work = { name: 'Work', command: 'opencode', args: ['acp'], env: {} }
-    const { devinReviewModels: _devinChoices, ...facts } = row
-    const openCode = { ...facts, ...work, id: 'work', openCodeReviewModels: [{ id: 'work/fast', name: 'Fast' }] }
-    const snapshot: AcpPanelSnapshot = {
-      settings: {
-        status: 'ready',
-        writable: true,
-        agents: { company: config, work, home: { ...work, name: 'Home', openCodeReviewModel: 'old/custom' } },
-        aiApproval: false,
-        devinReviewModel: 'review-2',
-        revision: 3,
-      },
-      health: {
-        status: 'ready',
-        rows: [row, openCode, { ...openCode, id: 'home', openCodeReviewModels: [] }],
-        fetchedAt: 1,
-        message: undefined,
-        checkingAgentIds: [],
-        agentErrors: {},
-      },
-    }
-    const restricted = renderPanel(snapshot, locale, false)
-    expect(text(restricted.tree)).toContain(locale.readOnly)
-    expect(text(restricted.tree)).not.toContain(locale.maintenanceSettings)
-    expect(nodes(restricted.tree).filter((node) => node.props['data-dsh-acp-account'] !== undefined)).toHaveLength(0)
-    expect(
-      nodes(restricted.tree)
-        .filter((node) => node.type === 'Button' && text(node) === locale.refresh)
-        .map((node) => node.props.disabled),
-    ).toEqual([true, true, true])
-    const off = renderPanel(snapshot, locale)
-    expect(text(off.tree)).toContain(locale.storageTitle)
-    expect(off.panel.storageUsage).not.toHaveBeenCalled()
-    const switches = nodes(off.tree).filter((node) => node.type === 'Switch' && node.props.label === locale.aiApproval)
-    expect(switches).toHaveLength(1)
-    expect(switches[0]!.props).toMatchObject({ checked: false, label: locale.aiApproval })
-    expect(text(off.tree)).toContain(locale.aiApprovalHelp)
-    expect(text(off.tree)).not.toContain(locale.reviewDenyOnDecline)
-    const firstVisit = renderPanel({ ...snapshot, settings: { ...snapshot.settings, agents: {} } }, locale)
-    for (const step of [locale.setupInstall, locale.setupAdd, locale.setupSelect]) {
-      expect(text(firstVisit.tree)).toContain(step)
-      expect(text(off.tree)).not.toContain(step)
-    }
-    const reviewMenu = (tree: unknown) => {
-      const menus = nodes(tree).filter(
-        (node) =>
-          node.type === 'Menu' &&
-          isNode(node.props.anchor) &&
-          node.props.anchor.props['aria-label'] === locale.reviewModel,
-      )
-      expect(menus).toHaveLength(1)
-      return menus[0]!
-    }
-    expect(reviewMenu(off.tree).props.items).toContainEqual(expect.objectContaining({ label: 'Work · Fast' }))
-    ;(switches[0]!.props.onChange as (next: boolean) => void)(true)
-    expect(off.panel.setAiApproval).not.toHaveBeenCalled()
-    const on = renderPanel({ ...snapshot, settings: { ...snapshot.settings, aiApproval: true } }, locale)
-    const disposition = nodes(on.tree).find(
-      (node) => node.type === 'Switch' && node.props.label === locale.reviewAskHighRisk,
-    )!
-    expect(disposition.props.checked).toBe(true)
-    expect(text(on.tree)).toContain(locale.reviewAskOnDecline)
-    ;(disposition.props.onChange as (next: boolean) => void)(false)
-    expect(on.panel.setHighRiskAction).toHaveBeenCalledWith('deny')
-    const menu = reviewMenu(on.tree)
-    expect(text(menu.props.anchor)).toContain(locale.reviewLegacy)
-    const choices = menu.props.items as { id: string; label: string }[]
-    expect(choices.map((c) => c.label)).toEqual(['Team Devin · Reviewer Two', 'Work · Fast'])
-    ;(menu.props.onSelect as (value: string) => void)(choices[1]!.id)
-    expect(on.panel.selectReviewModel).toHaveBeenCalledWith(
-      { profileId: 'work', model: 'work/fast', identity: 'aaaaaaaaaaaaaaaa' },
-      false,
-    )
-    const duplicate = renderPanel(
-      {
-        ...snapshot,
-        settings: { ...snapshot.settings, agents: { ...snapshot.settings.agents, other: work } },
-        health: { ...snapshot.health, rows: [openCode, { ...openCode, id: 'other' }] },
-      },
-      locale,
-    )
-    const names = reviewMenu(duplicate.tree).props.items as { label: string }[]
-    expect(names.map((item) => item.label)).toEqual([
-      'Work · Fast (work / work/fast)',
-      'Work · Fast (other / work/fast)',
-    ])
-    const missing = renderPanel(
-      {
-        ...snapshot,
-        settings: {
-          ...snapshot.settings,
-          aiApproval: true,
-          reviewSelection: { profileId: 'deleted', model: 'model1', identity: '1234567890123456' },
-        },
-      },
-      locale,
-    )
-    expect(text(missing.tree)).toContain(locale.reviewModelMissing)
-    expect(text(missing.tree)).toContain(locale.reviewCheck)
-    const offlineChoice = nodes(missing.tree).find(
-      (node) => node.type === 'Switch' && node.props.label === locale.reviewAskHighRisk,
-    )!
-    expect(offlineChoice.props).toMatchObject({ checked: true, disabled: false })
-    ;(offlineChoice.props.onChange as (next: boolean) => void)(false)
-    expect(missing.panel.setHighRiskAction).toHaveBeenCalledWith('deny')
-    const emptyCatalog = { ...snapshot.health, rows: [{ ...row, devinReviewModels: [] }] }
-    const noModels = renderPanel({ ...snapshot, health: emptyCatalog }, locale)
-    expect(text(noModels.tree)).toContain(locale.reviewNoModels)
-    expect(
-      nodes(noModels.tree).find((node) => node.type === 'Switch' && node.props.label === locale.aiApproval)?.props
-        .disabled,
-    ).toBe(true)
-    expect(text(noModels.tree)).not.toContain(locale.reviewCatalogEmpty)
-    const unsupported = { ...snapshot.health, rows: [], localReviewUnavailable: true as const }
-    expect(text(renderPanel({ ...snapshot, health: unsupported }, locale).tree)).toContain(locale.aiApprovalUnavailable)
-    expect(
-      text(renderPanel({ health: unsupported, settings: { ...snapshot.settings, aiApproval: true } }, locale).tree),
-    ).toContain(locale.aiApprovalUnavailable)
-  },
-)
+it.each([zh, en])('omits account usage rows, AI approval, and delegation settings in ACP plugin panel', (locale) => {
+  const config = {
+    name: 'Team Devin',
+    command: '/opt/tools/devin',
+    args: ['acp'],
+    env: {},
+    runtime: 'devin' as const,
+  }
+  const row = {
+    id: 'company',
+    ...config,
+    loginHint: null,
+    executable: true,
+    version: null,
+    state: 'saved-unverified' as const,
+    probe: { status: 'never' as const, at: null },
+  }
+  const snapshot: AcpPanelSnapshot = {
+    settings: {
+      status: 'ready',
+      writable: true,
+      agents: { company: config },
+      revision: 3,
+    },
+    health: {
+      status: 'ready',
+      rows: [row],
+      fetchedAt: 1,
+      message: undefined,
+      checkingAgentIds: [],
+      agentErrors: {},
+    },
+  }
+  const restricted = renderPanel(snapshot, locale, false)
+  expect(text(restricted.tree)).toContain(locale.readOnly)
+  expect(text(restricted.tree)).not.toContain(locale.maintenanceSettings)
+  expect(nodes(restricted.tree).filter((node) => node.props['data-dsh-acp-account'] !== undefined)).toHaveLength(0)
+  expect(
+    nodes(restricted.tree)
+      .filter((node) => node.type === 'Button' && text(node) === locale.refresh)
+      .map((node) => node.props.disabled),
+  ).toEqual([true])
+  const writable = renderPanel(snapshot, locale)
+  expect(text(writable.tree)).toContain(locale.storageTitle)
+  expect(writable.panel.storageUsage).not.toHaveBeenCalled()
+  expect(nodes(writable.tree).filter((node) => node.props['data-dsh-acp-account'] !== undefined)).toHaveLength(0)
+  expect(text(writable.tree)).not.toContain(locale.approvalSettings)
+  expect(text(writable.tree)).not.toContain(locale.sessionSettings)
+  expect(text(writable.tree)).not.toContain(locale.delegationSettings)
+  const firstVisit = renderPanel({ ...snapshot, settings: { ...snapshot.settings, agents: {} } }, locale)
+  for (const step of [locale.setupInstall, locale.setupAdd, locale.setupSelect]) {
+    expect(text(firstVisit.tree)).toContain(step)
+    expect(text(writable.tree)).not.toContain(step)
+  }
+})
 
 it.each([zh, en])('shows a localized retired configuration and keeps explicit deletion available', (locale) => {
   const config = { name: 'Old saved profile', command: 'old-cli', args: [], env: {}, runtime: 'kimi' as const }
@@ -214,8 +122,6 @@ it.each([zh, en])('shows a localized retired configuration and keeps explicit de
       status: 'ready',
       writable: true,
       agents: { old: config },
-      aiApproval: false,
-      devinReviewModel: 'swe-2-high',
       revision: 1,
     },
     health: {
@@ -259,8 +165,6 @@ it('recovers a failed Host health read even when the user has no configured Agen
       status: 'ready',
       writable: true,
       agents: {},
-      aiApproval: false,
-      devinReviewModel: 'swe-2-high',
       revision: 1,
     },
     health: {

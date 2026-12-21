@@ -6,7 +6,6 @@ import { Worker } from 'node:worker_threads'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import { projectApprovalReviewPage } from '../../../src/host/composition/review-history.ts'
 import { ACP_CONFIG_IDENTIFIER_MAX } from '../../../src/contract/config-options.ts'
 import { registerActivityCodec } from '../../../src/persistence/activity-detail-codec.ts'
 import {
@@ -381,7 +380,7 @@ describe('createAcpSidecar 基本读写（v2 envelope 契约）', () => {
           rawInputSummary: JSON.stringify({ url: safe }),
         },
       },
-      { requestId: 'request', reason: 'Skip https://example.invalid', alternative: 'Read https://example.invalid' },
+      { requestId: 'request', reason: `Skip ${safe}`, alternative: `Read ${safe}` },
     ])
     const inspection = rawDb()
     try {
@@ -394,51 +393,6 @@ describe('createAcpSidecar 基本读写（v2 envelope 契约）', () => {
     } finally {
       inspection.close()
     }
-  })
-
-  it('stores sanitized review details and explanations, then rechecks old rows before returning a history page', async () => {
-    const id = SessionId('history-operation')
-    const marker = 'private-fixture-only-value'
-    const tokenShapedFixture = 'ghp_' + 'X'.repeat(36)
-    const result = {
-      phase: 'ai-review-result',
-      requestId: 'one',
-      attemptId: 'first',
-      agentSessionId: 'agent',
-      toolCallId: 'call',
-      model: 'local/reviewer',
-      policyVersion: '1',
-      operationHash: 'digest',
-      operation: 'execute',
-      status: 'high',
-      taskScope: 'conflicts',
-      durationMs: 17,
-      detail: { argv: ['inspect', '--password', marker, 'report.md'], rawPayload: marker },
-      prompt: marker,
-      env: { NAME: marker },
-      reason: `Cannot share credentials. token=${marker}`,
-      alternative: `Inspect the local file without ${tokenShapedFixture}.`,
-    } as const
-    await store.append(id, { kind: 'permission', data: result })
-    await store.dispose()
-    using db = rawDb()
-    const stored = db.prepare('SELECT payload FROM audit WHERE dsh_session_id=?').get(id)?.payload
-    expect(String(stored)).not.toContain(tokenShapedFixture)
-    expect(String(stored)).not.toMatch(/private-fixture-only-value|rawPayload/)
-    expect(JSON.parse(String(stored))).toMatchObject({
-      detail: { argv: ['inspect', '--password', '<redacted>', 'report.md'] },
-    })
-    db.prepare('UPDATE audit SET payload=? WHERE dsh_session_id=?').run(JSON.stringify(result), id)
-    store = createAcpSidecar({ root })
-    const page = await store.readPermissionHistory(id, projectApprovalReviewPage)
-    expect(JSON.stringify(page)).not.toContain(tokenShapedFixture)
-    expect(JSON.stringify(page)).not.toMatch(/private-fixture-only-value|rawPayload|operationHash/)
-    expect(page.reviews[0]).toMatchObject({
-      detail: { argv: ['inspect', '--password', '<redacted>', 'report.md'] },
-      reason: expect.stringContaining('Cannot share credentials.'),
-      alternative: 'Inspect the local file without <redacted-token>.',
-      durationMs: 17,
-    })
   })
 
   it('redacts new and legacy permission inputs across reopen without changing the binding or decision identities', async () => {
@@ -1278,15 +1232,7 @@ describe('permission decided 重连重放去重（/ dedupe_key）', () => {
     const handle = createAcpNativePermissionHandler({
       getAgent: () => owner,
       permissionProfile: 'devin',
-      riskReviewer: {
-        actor: 'devin' as const,
-        actorProfileId: 'devin',
-        reviewProfileId: 'devin',
-        agent: 'devin',
-        model: 'swe-2-high',
-        policyVersion: 'v1',
-        review: async () => ({ risk: 'not_high', authorization: 'within_scope', reason: 'Read only' }),
-      },
+      approval: { request: async () => 'allowed-once' },
       audit: {
         append: async (record) => {
           await store.append(sid, record)
@@ -1329,9 +1275,9 @@ describe('permission decided 重连重放去重（/ dedupe_key）', () => {
       const selected = entries.filter((e) => e.kind === 'permission' && e.data.phase === 'decided')
       expect(selected).toHaveLength(2)
       expect(selected[0]).not.toMatchObject({ data: { requestId: pending[0]!.request_id } })
-      expect(selected[1]).toMatchObject({ data: { requestId: pending[0]!.request_id, decisionVia: 'devin-ai' } })
+      expect(selected[1]).toMatchObject({ data: { requestId: pending[0]!.request_id, decisionVia: 'native-approval' } })
       expect(entries.slice(-2).map(auditTimelineRowOf)).toMatchObject([
-        { summaryCode: 'permission.ai-decided', status: 'allow_once' },
+        { summaryCode: 'permission.decided', status: 'allow_once' },
         { summaryCode: 'permission.decision-withdrawn', status: 'cancelled' },
       ])
       if (withdrawal.kind !== 'permission') throw new Error('expected a permission withdrawal')
@@ -1386,7 +1332,7 @@ describe('permission decided 重连重放去重（/ dedupe_key）', () => {
     }
   })
 
-  it('persists independently correlated AI attempts and projects their phases after reopening', async () => {
+  it('decodes legacy historical AI review audit rows without throwing after reopening', async () => {
     const sid = SessionId('member-1')
     const attempt = {
       requestId: 'one',
@@ -1405,17 +1351,30 @@ describe('permission decided 重连重放去重（/ dedupe_key）', () => {
       reason: 'Sharing a private document',
       durationMs: 1000,
     } as const
-    for (const data of [start, start, result, result, { ...start, attemptId: 'attempt-2' }]) {
-      await store.append(sid, { kind: 'permission', data })
-    }
+    await store.append(sid, { kind: 'permission', data: permissionData('init') })
     await store.dispose()
+    using db = rawDb()
+    db.prepare('INSERT INTO audit (record_id, dsh_session_id, seq, time, kind, payload) VALUES (?, ?, ?, ?, ?, ?)').run(
+      'legacy-start',
+      sid,
+      2,
+      100,
+      'permission',
+      JSON.stringify(start),
+    )
+    db.prepare('INSERT INTO audit (record_id, dsh_session_id, seq, time, kind, payload) VALUES (?, ?, ?, ?, ?, ?)').run(
+      'legacy-result',
+      sid,
+      3,
+      200,
+      'permission',
+      JSON.stringify(result),
+    )
     store = createAcpSidecar({ root })
     const entries = await store.list(sid)
-    expect(entries.map((e) => e.data)).toEqual([start, result, { ...start, attemptId: 'attempt-2' }])
-    expect(entries.map(auditTimelineRowOf)).toMatchObject([
+    expect(entries.slice(1).map(auditTimelineRowOf)).toMatchObject([
       { summaryCode: 'permission.ai-review-started', subject: 'swe-2-high', status: null },
       { summaryCode: 'permission.ai-review-result', status: 'high', severity: 'warning' },
-      { summaryCode: 'permission.ai-review-started', status: null },
     ])
   })
 

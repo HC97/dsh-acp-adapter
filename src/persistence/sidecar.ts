@@ -12,7 +12,6 @@ import {
   type AcpConfirmedMode,
   type AcpManagedModelTurn,
   type AcpManagedModelIntent,
-  type AcpMemberModelSelection,
   continuationSourceKey,
   modeIntentBindingKey,
   type AcpBindingData,
@@ -34,7 +33,6 @@ export {
   type AcpConfirmedMode,
   type AcpManagedModelTurn,
   type AcpManagedModelIntent,
-  type AcpMemberModelSelection,
   continuationSourceKey,
   modeIntentBindingKey,
   type AcpBindingData,
@@ -51,7 +49,6 @@ export {
   type AcpBoundSessionBinding,
 } from './binding-records.ts'
 export { acpCanonicalHash16 } from './sidecar-values.ts'
-import type { PermissionReviewFact } from './review-history-reader.ts'
 import { AuditReader, type ACP_SIDECAR_SCHEMA_VERSION } from './audit-reader.ts'
 export { ACP_SIDECAR_SCHEMA_VERSION } from './audit-reader.ts'
 import { migrateSidecarSchema } from './sidecar-schema.ts'
@@ -87,7 +84,6 @@ import { handoffRecordSchema, type HandoffRecord } from './handoff.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import {
-  redactLegacyPermissionInput,
   type AcpDegradationAuditData,
   type AcpPermissionAuditData,
   type AcpTerminalAuditData,
@@ -100,7 +96,6 @@ import {
 } from './options-snapshot.ts'
 import type { DispatchRecord as AcpDispatchRecord } from '../contract/dispatch.ts'
 import { ACP_CONFIG_IDENTIFIER_MAX } from '../contract/config-options.ts'
-import { isAcpModelRouteWithinBounds } from '../contract/model-selection.ts'
 import { nativeForkSourceSchema, type AcpNativeForkSource } from './native-fork-source.ts'
 import { UncommittedWithdrawals, type PermissionWithdrawal } from './uncommitted-withdrawals.ts'
 
@@ -364,12 +359,6 @@ export interface AcpSidecar {
   listBoundProviders(): Promise<readonly string[]>
   /** 该 sessionId 全量合法 entry（按 seq 升序；行级校验失败者跳过并 warn）；库不存在 → 空数组。 */
   list(sessionId: SessionId): Promise<readonly AcpSidecarEntry[]>
-  /** Read up to one page and a lookahead, ordered by the immutable sequence of each request’s first review fact. */
-  readPermissionHistory<T>(
-    sessionId: SessionId,
-    project: (rows: Iterable<PermissionReviewFact>) => T,
-    beforeSeq?: number,
-  ): Promise<T>
   /** Cursor-paged audit read. Only the requested bounded window is decoded. */
   listPage(
     sessionId: SessionId,
@@ -414,9 +403,6 @@ export interface AcpSidecar {
   readConfirmedMode(sessionId: SessionId): Promise<AcpConfirmedMode | undefined>
   writeConfirmedMode(sessionId: SessionId, mode: AcpConfirmedMode): Promise<void>
   clearConfirmedMode(sessionId: SessionId, bindingKey?: string): Promise<void>
-  /** Persist an unapplied model intent for a teammate binding. */
-  readMemberModelSelection(sessionId: SessionId): Promise<AcpMemberModelSelection | undefined>
-  clearMemberModelSelection(sessionId: SessionId, selection: AcpMemberModelSelection): Promise<void>
   /** 读该会话的 last-known option 快照；无行/畸形 → `undefined`（畸形行 warn 一次）。 */
   readOptionSnapshot(sessionId: SessionId): Promise<AcpOptionsSnapshotRecord | undefined>
   /**
@@ -501,12 +487,6 @@ function permissionDedupeKeyOf(kind: string, data: unknown): string | undefined 
   if (requestId === undefined || agentSessionId === undefined || toolCallId === undefined) return undefined
   if (data.phase === 'decision-withdrawn') return JSON.stringify([data.phase, agentSessionId, toolCallId, requestId])
   if (data.phase === 'decided') return `decided:${agentSessionId}:${toolCallId}:${requestId}`
-  if (
-    (data.phase === 'ai-review-started' || data.phase === 'ai-review-result') &&
-    typeof data.attemptId === 'string' &&
-    data.attemptId
-  )
-    return JSON.stringify([data.phase, agentSessionId, toolCallId, requestId, data.attemptId])
   return undefined
 }
 
@@ -594,7 +574,6 @@ class SidecarStore implements AcpSidecar {
   private stmtDeleteDispatch: StatementSync | undefined
   private stmtGetRecoveryState: StatementSync | undefined
   private stmtUpsertRecoveryState: StatementSync | undefined
-  private stmtGetMemberModelSelection: StatementSync | undefined
   private queue: QueuedAudit[] = []
   private readonly uncommittedWithdrawals: UncommittedWithdrawals
   private queueDrainScheduled = false
@@ -632,12 +611,7 @@ class SidecarStore implements AcpSidecar {
     try {
       db = new DatabaseSync(this.dbPath)
       configureConnection(db)
-      const hasLegacyMemberSelections = migrateSidecarSchema(db, this.warn)
-      this.stmtGetMemberModelSelection = hasLegacyMemberSelections
-        ? db.prepare(
-            'SELECT binding_key, model_id, session_seq, native_selection_key FROM member_model_selections WHERE dsh_session_id = ?',
-          )
-        : undefined
+      migrateSidecarSchema(db, this.warn)
     } catch (error: unknown) {
       try {
         db?.close()
@@ -837,10 +811,7 @@ class SidecarStore implements AcpSidecar {
       else this.assertDirectoryForkTransition(sessionId, entry, directoryForkParent)
     }
     const ids = deriveAcpIds(entry.kind, entry.data)
-    const review =
-      entry.kind === 'permission' &&
-      (entry.data.phase === 'ai-review-started' || entry.data.phase === 'ai-review-result')
-    const payload = stableStringify(review ? redactLegacyPermissionInput({ ...entry.data }) : entry.data)
+    const payload = stableStringify(entry.data)
     const { seq, recordId } = this.nextAuditIdentity(sessionId, entry)
     const statement = deduplicate ? this.stmtInsertIgnore : this.stmtInsert
     const result = statement!.run(
@@ -2097,14 +2068,6 @@ class SidecarStore implements AcpSidecar {
     }
   }
 
-  readPermissionHistory<T>(
-    sessionId: SessionId,
-    project: (rows: Iterable<PermissionReviewFact>) => T,
-    beforeSeq?: number,
-  ): Promise<T> {
-    return this.audit.readPermissionHistory(sessionId, project, beforeSeq)
-  }
-
   list(sessionId: SessionId): Promise<readonly AcpSidecarEntry[]> {
     return this.audit.list(sessionId)
   }
@@ -2430,53 +2393,6 @@ class SidecarStore implements AcpSidecar {
     } else {
       db.prepare('DELETE FROM confirmed_modes WHERE dsh_session_id = ? AND binding_key = ?').run(sessionId, bindingKey)
     }
-  }
-
-  async readMemberModelSelection(sessionId: SessionId): Promise<AcpMemberModelSelection | undefined> {
-    assertSafeSessionId(sessionId)
-    const row =
-      this.openIfExists() === undefined
-        ? undefined
-        : (this.stmtGetMemberModelSelection?.get(sessionId) as
-            | { binding_key?: unknown; model_id?: unknown; session_seq?: unknown; native_selection_key?: unknown }
-            | undefined)
-    if (row === undefined) return undefined
-    if (
-      typeof row.binding_key !== 'string' ||
-      row.binding_key.length === 0 ||
-      row.binding_key.length > ACP_MEMBER_BINDING_KEY_MAX ||
-      typeof row.model_id !== 'string' ||
-      !isAcpModelRouteWithinBounds(row.model_id) ||
-      (row.session_seq != null && (!Number.isSafeInteger(row.session_seq) || Number(row.session_seq) < 0)) ||
-      (row.native_selection_key != null &&
-        (typeof row.native_selection_key !== 'string' || row.native_selection_key.length > ACP_MEMBER_BINDING_KEY_MAX))
-    ) {
-      this.warn(
-        `dsh-acp sidecar: malformed member model selection row for session ${JSON.stringify(sessionId as string)}; ignoring it`,
-      )
-      return undefined
-    }
-    return {
-      bindingKey: row.binding_key,
-      model: row.model_id,
-      ...(row.session_seq == null ? {} : { sessionSeq: Number(row.session_seq) }),
-      ...(row.native_selection_key == null ? {} : { nativeSelectionKey: String(row.native_selection_key) }),
-    }
-  }
-
-  async clearMemberModelSelection(sessionId: SessionId, selection: AcpMemberModelSelection): Promise<void> {
-    assertSafeSessionId(sessionId)
-    const db = this.openIfExists()
-    if (!db || !this.stmtGetMemberModelSelection) return
-    db.prepare(
-      'DELETE FROM member_model_selections WHERE dsh_session_id = ? AND binding_key = ? AND model_id = ? AND session_seq IS ? AND native_selection_key IS ?',
-    ).run(
-      sessionId,
-      selection.bindingKey,
-      selection.model,
-      selection.sessionSeq ?? null,
-      selection.nativeSelectionKey ?? null,
-    )
   }
 
   writeOptionSnapshot(sessionId: SessionId, snapshot: AcpOptionsSnapshotRecord): Promise<void> {

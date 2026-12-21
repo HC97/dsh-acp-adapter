@@ -455,11 +455,11 @@ if (packOutput !== null) {
 import type { TypertRemoteNamespace } from '@deepseek-ai/dsh-typert-protocol'
 declare const api: TypertRemoteNamespace<'dshAcp'>
 api.backendOf('session')
-api.setTeamMemberModel('lead', 'member', 'model')
+api.accountUsage('codex')
 // @ts-expect-error Session arguments remain wire identities, not Host objects.
 api.backendOf({ sessionId: 'session' })
-// @ts-expect-error Model choices remain strings across the public entry.
-api.setTeamMemberModel('lead', 'member', 42)
+// @ts-expect-error Agent IDs remain strings across the public entry.
+api.accountUsage(42)
 `,
   )
   try {

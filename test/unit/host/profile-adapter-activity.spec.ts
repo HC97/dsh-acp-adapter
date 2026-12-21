@@ -935,9 +935,9 @@ describe('provider activity bridge', () => {
       expect(calls).toEqual(['new', 'prompt:1', 'retire'])
       await sidecar.writeRecoveryState({ dshSessionId: sessionId, kind: 'healthy', updatedAt: Date.now() + 1 })
 
-      const changeMode = adapter.setTeamMemberMode(sessionId, 'review')
+      const changeMode = adapter.setAgentSessionOption(sessionId, { kind: 'mode', id: 'review' })
       await restoreEntered[0]!.promise
-      const concurrentModeChange = adapter.setTeamMemberMode(sessionId, 'plan')
+      const concurrentModeChange = adapter.setAgentSessionOption(sessionId, { kind: 'mode', id: 'plan' })
       finishRestore[0]!.resolve()
       await Promise.all([changeMode, concurrentModeChange])
       expect(calls).toEqual([
@@ -959,7 +959,7 @@ describe('provider activity bridge', () => {
       expect(promptCount).toBe(2)
       expect(calls.at(-1)).toBe('retire')
 
-      const secondModeChange = adapter.setTeamMemberMode(sessionId, 'review')
+      const secondModeChange = adapter.setAgentSessionOption(sessionId, { kind: 'mode', id: 'review' })
       await restoreEntered[1]!.promise
       events = [
         ...events,
@@ -991,69 +991,6 @@ describe('provider activity bridge', () => {
       await adapter.close()
     }
   })
-
-  it.each(['peer', 'user'] as const)(
-    'keeps a first-turn refusal in its own journal only for a delivered refusal (%s cancellation)',
-    async (source) => {
-      const { sidecar } = activitySidecar('dsh-acp-remote-decline-')
-      const sessionId = 'first-review'
-      const message = user('Only inspect the document')
-      const owner = {}
-      const viewer = Object.assign(session(message), { identity: owner })
-      const signal = new AbortController()
-      const decline = {
-        requestId: 'request-1',
-        toolCallId: 'edit-1',
-        operation: 'edit' as const,
-        detail: { paths: ['docs/README.md'] },
-        reason: 'The document is read-only.',
-        alternative: 'Read the document without changing it.',
-      }
-      const runtime: AcpProfileRuntime = {
-        acpSessionId: 'remote-review-thread',
-        start: async () => undefined,
-        prompt: async (_content, _update, _signal, _report, _conclusion, _result, options) => {
-          if (source === 'user') signal.abort()
-          else options?.onReviewReply?.({ ...decline, judgment: 'not_high', scope: 'conflicts', reply: 'reject_once' })
-          return { stopReason: 'cancelled' }
-        },
-        close: async () => {},
-      }
-      const adapter = new AcpProfileAdapter(
-        'test',
-        profile,
-        { ok: true, seam: { localExecution: true } as SubprocessSeam },
-        (id) => (id === sessionId ? viewer : undefined),
-        ledgerFor(sidecar),
-        undefined,
-        () => runtime,
-        sidecar,
-      )
-      adapter.configureApprovalReview(true, '')
-      await drain(adapter.stream(markAgentLoopRequest({ ...request(sessionId, message), signal: signal.signal })))
-      await adapter.disposeSession({ id: sessionId, identity: owner })
-      const rows = await sidecar.activitySnapshot(sessionId as never)
-      if (source === 'user') expect(rows).toHaveLength(0)
-      else {
-        expect(rows).toHaveLength(1)
-        expect(rows[0]).toMatchObject({
-          kind: 'review-decision',
-          dshSessionId: sessionId,
-          presentation: 'reject_once',
-          rawDetail: JSON.stringify({
-            judgment: 'not_high',
-            scope: 'conflicts',
-            operation: decline.operation,
-            detail: decline.detail,
-            reason: decline.reason,
-            alternative: decline.alternative,
-          }),
-        })
-        expect(await sidecar.activitySnapshot('different' as never)).toHaveLength(0)
-      }
-      await adapter.close()
-    },
-  )
 
   it.each(['end_turn', 'refusal', 'max_tokens', 'max_turn_requests', 'cancelled'] as const)(
     'keeps a tool without a reported terminal state unfinished after %s',

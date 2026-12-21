@@ -8,39 +8,19 @@ import {
   effectiveRuntimeOf,
 } from '../../domain/session/agent-config.ts'
 import type { AcpAgentConfig, AcpAgentId, AcpConfiguredRuntime } from '../../domain/session/agent-config.ts'
-import { DEFAULT_DEVIN_REVIEW_MODEL, isDevinReviewModel } from '../../contract/devin-review.ts'
 import { validExecutableCommand } from '../../contract/agent-config.ts'
-import { ACP_CONFIG_IDENTIFIER_MAX } from '../../contract/config-options.ts'
-import { isDelegationInteraction, type DelegationInteraction } from '../../contract/delegation.ts'
 import { ACP_SUPPLEMENT_KEYS, type AcpSupplementsConfig } from '../../contract/supplements.ts'
-
-import type { ApprovalReviewSelection, ReviewHighRiskAction } from '../../contract/approval-review.ts'
-import { isOpenCodeReviewModel } from '../../contract/opencode-review.ts'
 import { isOpenCodeProjectTool, supportsOpenCodeProjectTools } from '../../contract/opencode-project-tools.ts'
 
 export interface AcpSettings {
-  delegationInteraction?: DelegationInteraction
-  followParentMode?: boolean
   agents: Record<string, AcpAgentConfig>
-  aiApproval: boolean
   createAgentSessionTool?: boolean
   acpSupplements?: AcpSupplementsConfig
-  expandAgentSettings?: boolean
-  highRiskAction?: ReviewHighRiskAction
-  devinReviewModel: string
-  reviewSelection?: ApprovalReviewSelection
 }
 export interface Config {
-  delegationInteraction?: Volatile<DelegationInteraction | undefined>
-  followParentMode?: Volatile<boolean | undefined>
   agents: Volatile<Record<string, AcpAgentConfig>>
-  aiApproval: Volatile<boolean>
   createAgentSessionTool?: Volatile<boolean | undefined>
   acpSupplements?: Volatile<AcpSupplementsConfig | undefined>
-  expandAgentSettings?: Volatile<boolean | undefined>
-  highRiskAction?: Volatile<ReviewHighRiskAction | undefined>
-  devinReviewModel: Volatile<string>
-  reviewSelection?: Volatile<ApprovalReviewSelection | undefined>
 }
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
@@ -48,7 +28,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null
 }
 
-/** Validate one agent entry; unknown keys are dropped (schemastery strip semantics). */
+/** Validate one agent entry; unknown and retired keys are dropped (schemastery strip semantics). */
 function agentConfigOf(id: string, raw: unknown): AcpAgentConfig {
   if (!ACP_AGENT_ID_PATTERN.test(id)) {
     throw new TypeError(
@@ -77,17 +57,8 @@ function agentConfigOf(id: string, raw: unknown): AcpAgentConfig {
   if (!isPlainObject(env) || !Object.values(env).every((value) => typeof value === 'string')) {
     throw new TypeError(`dsh-acp settings: agents.${id}.env must be a map of string values`)
   }
-  const openCodeReviewModel = raw['openCodeReviewModel']
-  if (openCodeReviewModel !== undefined && openCodeReviewModel !== '' && !isOpenCodeReviewModel(openCodeReviewModel))
-    throw new TypeError('dsh-acp settings: invalid OpenCode reviewer model ID')
+  // Legacy per-profile nativeFileTools, nativeFileWorkspaces, openCodeReviewModel and delegatedMode are silently ignored.
   const loginHint = raw['loginHint']
-  const delegatedMode = raw['delegatedMode']
-  if (
-    delegatedMode !== undefined &&
-    (typeof delegatedMode !== 'string' || !delegatedMode.trim() || delegatedMode.length > ACP_CONFIG_IDENTIFIER_MAX)
-  )
-    throw new TypeError('dsh-acp settings: invalid delegated Agent mode')
-  // Legacy per-profile nativeFileTools and nativeFileWorkspaces are ignored for backward compatibility.
   if (loginHint !== undefined && typeof loginHint !== 'string') {
     throw new TypeError(`dsh-acp settings: agents.${id}.loginHint must be a string`)
   }
@@ -125,8 +96,6 @@ function agentConfigOf(id: string, raw: unknown): AcpAgentConfig {
     ...(openCodeProjectTools?.length && {
       openCodeProjectTools: openCodeProjectTools.map(({ directory, tool }) => ({ directory, tool })),
     }),
-    ...(delegatedMode !== undefined && { delegatedMode }),
-    ...(openCodeReviewModel === undefined ? {} : { openCodeReviewModel }),
     args: [...args] as string[],
     env: { ...env } as Record<string, string>,
     ...(loginHint === undefined ? {} : { loginHint }),
@@ -170,17 +139,9 @@ export const acpSettingsSchema: ((value: unknown) => AcpSettings) & { toJSON(): 
     if (value === undefined) value = {}
     if (!isPlainObject(value))
       throw new TypeError('dsh-acp settings: the section must be an object with an "agents" map')
-    // Only the shared opt-in authorizes review across Agents.
-    const aiApproval = value['aiApproval'] === undefined ? false : value['aiApproval']
-    if (typeof aiApproval !== 'boolean') throw new TypeError('dsh-acp settings: "aiApproval" must be a boolean')
+    // Legacy keys (handoffHistoryTool, aiApproval, devinReviewModel, reviewSelection, highRiskAction,
+    // delegationInteraction, followParentMode, expandAgentSettings) are silently ignored for backward compatibility.
     const createAgentSessionTool = value['createAgentSessionTool']
-    const delegationInteraction = value['delegationInteraction']
-    const followParentMode = value['followParentMode']
-    if (delegationInteraction !== undefined && !isDelegationInteraction(delegationInteraction))
-      throw new TypeError('dsh-acp settings: invalid delegation interaction')
-    if (followParentMode !== undefined && typeof followParentMode !== 'boolean')
-      throw new TypeError('dsh-acp settings: followParentMode must be a boolean')
-    // Legacy handoffHistoryTool is silently ignored for backward compatibility.
     if (createAgentSessionTool !== undefined && typeof createAgentSessionTool !== 'boolean')
       throw new TypeError('dsh-acp settings: "createAgentSessionTool" must be a boolean')
     const rawSupplements = value['acpSupplements']
@@ -197,29 +158,6 @@ export const acpSettingsSchema: ((value: unknown) => AcpSettings) & { toJSON(): 
       }
       acpSupplements = parsedSupplements as AcpSupplementsConfig
     }
-    const expandAgentSettings = value['expandAgentSettings']
-    if (expandAgentSettings !== undefined && typeof expandAgentSettings !== 'boolean')
-      throw new TypeError('dsh-acp settings: "expandAgentSettings" must be a boolean')
-    const highRiskAction = value['highRiskAction']
-    if (highRiskAction !== undefined && highRiskAction !== 'ask' && highRiskAction !== 'deny')
-      throw new TypeError('dsh-acp settings: invalid high-risk approval action')
-    const devinReviewModel =
-      value['devinReviewModel'] === undefined ? DEFAULT_DEVIN_REVIEW_MODEL : value['devinReviewModel']
-    if (!isDevinReviewModel(devinReviewModel)) throw new TypeError('dsh-acp settings: invalid Devin reviewer model ID')
-    const selection = value['reviewSelection']
-    let reviewSelection: ApprovalReviewSelection | undefined
-    if (selection !== undefined) {
-      if (
-        !isPlainObject(selection) ||
-        typeof selection.profileId !== 'string' ||
-        !ACP_AGENT_ID_PATTERN.test(selection.profileId) ||
-        typeof selection.identity !== 'string' ||
-        !/^[a-f0-9]{16}$/.test(selection.identity) ||
-        (!isDevinReviewModel(selection.model) && !isOpenCodeReviewModel(selection.model))
-      )
-        throw new TypeError('dsh-acp settings: invalid review model selection')
-      reviewSelection = { profileId: selection.profileId, model: selection.model, identity: selection.identity }
-    }
     const rawAgents = value['agents'] ?? {}
     if (!isPlainObject(rawAgents)) throw new TypeError('dsh-acp settings: "agents" must be a map of agent id → config')
     const agents: Record<string, AcpAgentConfig> = {}
@@ -227,15 +165,8 @@ export const acpSettingsSchema: ((value: unknown) => AcpSettings) & { toJSON(): 
     assertSingletonRuntimes(agents)
     return {
       agents,
-      aiApproval,
-      ...(delegationInteraction !== undefined && { delegationInteraction }),
-      ...(followParentMode !== undefined && { followParentMode }),
       ...(createAgentSessionTool !== undefined && { createAgentSessionTool }),
       ...(acpSupplements !== undefined && { acpSupplements }),
-      ...(expandAgentSettings !== undefined && { expandAgentSettings }),
-      ...(highRiskAction && { highRiskAction }),
-      devinReviewModel,
-      ...(reviewSelection && { reviewSelection }),
     }
   },
   { toJSON: () => SettingsSchema.toJSON() },
@@ -248,16 +179,12 @@ const AgentSchema = z.object({
   env: z.dict(z.string()).default({}),
   loginHint: z.string(),
   catalogId: z.string(),
-  openCodeReviewModel: z.string(),
   openCodeProjectTools: z.union([z.array(z.object({ directory: z.string().required(), tool: z.string().required() }))]),
-  delegatedMode: z.string(),
   // The business validator accepts active identities and one retained retirement marker.
   // Do not expose the retired marker as a selectable runtime in a native enum.
   runtime: z.string(),
 })
 const AgentsSchema = z.dict(AgentSchema)
-const HighRiskActionSchema = z.union([z.const('deny'), z.const('ask')])
-const DelegationInteractionSchema = z.union([z.const('members'), z.const('interactive'), z.const('team')])
 // An absent object must stay absent for existing configurations. A bare object schema
 // would materialize an empty object and require its fields even before the user opts in.
 const SupplementsSchema = z.union([
@@ -268,37 +195,16 @@ const SupplementsSchema = z.union([
     agyReadImageFallback: z.boolean(),
   }),
 ])
-const ReviewSelectionSchema = z.union([
-  z.object({
-    profileId: z.string().required(),
-    model: z.string().required(),
-    identity: z.string().required(),
-  }),
-])
 const SettingsSchema = z.object({
-  delegationInteraction: DelegationInteractionSchema,
-  followParentMode: z.boolean(),
   agents: AgentsSchema.default({}),
-  reviewSelection: ReviewSelectionSchema,
-  aiApproval: z.boolean().default(false),
   createAgentSessionTool: z.boolean().default(false),
   acpSupplements: SupplementsSchema,
-  expandAgentSettings: z.boolean(),
-  highRiskAction: HighRiskActionSchema,
-  devinReviewModel: z.string().default(DEFAULT_DEVIN_REVIEW_MODEL),
 })
 /** Native volatile fields; Loader validates before publishing an atomic live update. */
 const NativeConfig = z.object({
-  delegationInteraction: DelegationInteractionSchema.volatile(),
-  followParentMode: z.boolean().volatile(),
   agents: AgentsSchema.default({}).volatile(),
-  reviewSelection: ReviewSelectionSchema.volatile(),
-  aiApproval: z.boolean().default(false).volatile(),
   createAgentSessionTool: z.boolean().default(false).volatile(),
   acpSupplements: SupplementsSchema.volatile(),
-  expandAgentSettings: z.boolean().volatile(),
-  highRiskAction: HighRiskActionSchema.volatile(),
-  devinReviewModel: z.string().default(DEFAULT_DEVIN_REVIEW_MODEL).volatile(),
 })
 // Business validation belongs to Loader, not to a serialized browser callback.
 // Keep the native schema/prototype intact so forms can rehydrate its plain JSON.

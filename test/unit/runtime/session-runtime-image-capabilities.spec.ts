@@ -158,7 +158,6 @@ describe('live ACP input-image proof', () => {
       const runtime = await fixture(true, { subprocess, onPeerDisconnected: disconnected.resolve })
       await runtime.start()
       expect(runtime.inputImageSupported).toBe(true)
-      expect(runtime.approvalReviewConnection).toBeDefined()
       if (outcome === 'exit') {
         handle!.terminate()
         await handle!.done
@@ -170,7 +169,6 @@ describe('live ACP input-image proof', () => {
       }
       await disconnected.promise
       expect(runtime.inputImageSupported).toBeUndefined()
-      expect(runtime.approvalReviewConnection).toBeUndefined()
     },
   )
 

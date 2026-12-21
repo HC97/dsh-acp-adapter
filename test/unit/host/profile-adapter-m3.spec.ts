@@ -2381,7 +2381,7 @@ describe('durable Team member modes', () => {
         await adapter.close()
         adapter = create()
         const before = [...calls]
-        expect(await adapter.setTeamMemberMode('member-mode', 'plan')).toMatchObject({
+        expect(await adapter.setAgentSessionOption('member-mode', { kind: 'mode', id: 'plan' })).toMatchObject({
           freshness: 'stale',
           pendingModeId: 'plan',
           modeWritable: true,

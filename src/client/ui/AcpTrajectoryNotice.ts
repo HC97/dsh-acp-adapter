@@ -14,6 +14,7 @@ export type RouteOwnershipSnapshot = AcpOwnedRoutesView
 
 export interface AcpTrajectoryNoticeDependencies {
   readonly routeOwnership: ObservableSnapshot<RouteOwnershipSnapshot> | UseRouteOwnership
+  readonly auditTarget?: ObservableSnapshot<unknown>
   readonly getDefaultSelection?: () => Promise<{ readonly provider: string; readonly model?: string } | undefined>
   readonly watchDefaultProvider?: (cb: () => void) => () => void
   readonly openAudit?: (sessionId: string) => void
@@ -51,6 +52,10 @@ function TrajectoryNoticeView({
   const modelSelection = useProjection('modelSelection')
   const execution = useProjection('acpExecution')
   const routes = useRouteOwnershipSnapshot(deps.routeOwnership)
+  useSyncExternalStore(
+    deps.auditTarget ? deps.auditTarget.subscribe : noopSubscribe,
+    deps.auditTarget ? deps.auditTarget.getSnapshot : emptyRoutesSnapshot,
+  )
   const readDefaultProvider = useMemo(
     () => async () => (await deps.getDefaultSelection?.())?.provider,
     [deps.getDefaultSelection],

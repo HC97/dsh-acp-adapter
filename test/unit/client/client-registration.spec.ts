@@ -134,15 +134,8 @@ describe('client contribution', () => {
     })
     const dispose = await apply(ctx as never)
     expect(lifecycle).toEqual(['mount'])
-    expect(uiInjects).toEqual(
-      expect.arrayContaining([
-        [...inject, 'remote.dshAcp'],
-        ['modelDirectories'],
-        ['remote.subagents', 'uiSession', 'uiSession.sessionStatus'],
-        ['uiSession', 'uiSession.sessionStatus'],
-      ]),
-    )
-    expect(uiInjects).toHaveLength(4)
+    expect(uiInjects).toEqual(expect.arrayContaining([[...inject, 'remote.dshAcp'], ['modelDirectories']]))
+    expect(uiInjects).toHaveLength(2)
     expect(registerMenu).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ id: 'dsh-acp.troubleshooting', target: 'sessionHeader' }),
     )
@@ -166,13 +159,20 @@ describe('client contribution', () => {
         expect.objectContaining({ key: 'acp-inline-activity' }),
         expect.objectContaining({ name: 'conversation.chat.turnTail', id: 'dsh-acp-tool-files' }),
         expect.objectContaining({ id: 'dsh-acp-agent-control' }),
+        expect.objectContaining({ name: 'conversation.input.model.options', id: 'acp-model-speed' }),
+        expect.objectContaining({ name: 'conversation.input.model.pane', key: 'acp-model-speed' }),
+        expect.objectContaining({ name: 'conversation.composer.dock', id: 'acp-context-usage' }),
         expect.objectContaining({ name: 'conversation.input.dock', id: 'dsh-acp-unrouted-history' }),
+        expect.objectContaining({
+          name: 'settings.section',
+          id: 'account',
+          registrant: 'acp-account-settings-fallback',
+        }),
       ]),
     )
-    expect(injections).not.toContainEqual(expect.objectContaining({ name: 'settings.section' }))
-    // No native Team contribution is mounted in this fixture. Child approvals
-    // still register once; only Team management follows that optional surface.
-    expect(injections.filter((entry) => (entry as { id?: string }).id === 'acp-team-approvals')).toHaveLength(1)
+    expect(injections).not.toContainEqual(expect.objectContaining({ name: 'settings.section', id: 'acp' }))
+    expect(injections).not.toContainEqual(expect.objectContaining({ id: 'dsh-acp-account-plan' }))
+    expect(injections).not.toContainEqual(expect.objectContaining({ id: 'acp-team-approvals' }))
     expect(injections).not.toContainEqual(expect.objectContaining({ id: 'acp-team-management' }))
     expect(slotEntries.get('shell.overlay')).toEqual([
       { name: 'shell.overlay', id: 'third-party-overlay' },

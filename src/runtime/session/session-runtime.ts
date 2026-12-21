@@ -8,7 +8,6 @@
 /// <reference types="node" />
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
-import type { observeReviewReply, ReviewReplyActivity } from './review-reply-activity.ts'
 import { isOpenCodePeer } from '../../agents/opencode.ts'
 import { codexElicitationPolicyAvailable } from '../../agents/codex.ts'
 import { codexOnceApproval } from '../../domain/policy/elicitation.ts'
@@ -111,7 +110,6 @@ export interface AcpSessionRuntimeOptions {
   readonly config: AcpRuntimeConfig
   readonly subprocess: SubprocessSeam
   readonly cwd: string
-  readonly verifyReviewOrigin?: () => Promise<boolean>
   readonly prepareLaunch: (
     config: AcpRuntimeConfig,
     cwd: string,
@@ -134,7 +132,6 @@ export interface AcpSessionRuntimeOptions {
     params: acp.RequestPermissionRequest,
     signal?: AbortSignal,
     onPolicyDenial?: (feedback: AcpPermissionFeedback) => void,
-    reviewContext?: AcpPermissionReviewContext,
     verifiedToolName?: string,
   ) => Promise<acp.RequestPermissionResponse>
   readonly onPermissionCheck?: (
@@ -222,31 +219,9 @@ export class AcpPromptNotDispatchedError extends Error {
   }
 }
 
-/** Detached wire evidence owned by this prompt, before display normalization. */
-export interface AcpPermissionReviewContext {
-  readonly onRecorded?: ReturnType<typeof observeReviewReply>['recorded']
-
-  readonly agent: acp.Implementation | null | undefined
-  readonly task: () => string | undefined
-  readonly toolCall: acp.ToolCallUpdate
-  /** Available only when this business connection passed its source check before spawn. */
-  readonly verifiedActorCwd?: string | undefined
-  readonly sessionModel?: string | undefined
-  readonly humanOnly: boolean
-  /** Parent evidence may change independently while the original permission card stays live. */
-  readonly intentCurrent?: () => boolean
-  readonly current: () => boolean
-}
-
 /** Options for one `prompt()` call. */
 export interface AcpPromptOptions {
-  readonly onReviewReply?: (receipt: ReviewReplyActivity) => void
   readonly onDelegationBlocked?: (reason: string) => void
-  /** Identity changes when the Host admits new steering input in the same ACP prompt. */
-  readonly reviewInput?: () => Pick<AcpPermissionReviewContext, 'task'> & {
-    model?: () => string | undefined
-    capture?: () => Pick<AcpPermissionReviewContext, 'task' | 'current'> | undefined
-  }
   /** Revalidate asynchronous grants after draining Host work. Refusal must prove non-dispatch. */
   readonly recheckAccess?: (signal: AbortSignal) => Promise<void>
   /** Recheck the admitted input after local Host work has drained and immediately before SDK dispatch. */
@@ -344,7 +319,6 @@ function isTransientSessionRefreshFailure(error: unknown): boolean {
 /** A bounded, detached ACP session configuration snapshot. */
 /** One reusable ACP connection/session, lazily started on the first prompt. */
 export class AcpSessionRuntime {
-  private verifiedReviewConnection: AcpClientConnection | undefined
   private connection: AcpClientConnection | undefined
   private mcpLease: AcpMcpLease | undefined
   private mcpKey: unknown
@@ -410,7 +384,7 @@ export class AcpSessionRuntime {
   private refreshBindingSessionId: string | undefined
   private lastRestoreRefreshedCancelledSessionValue = false
   private promptActive = false
-  private activeReview: Pick<AcpPromptOptions, 'reviewInput' | 'onReviewReply' | 'onDelegationBlocked'> | undefined
+  private activePromptOptions: Pick<AcpPromptOptions, 'onDelegationBlocked'> | undefined
   /** One map per active prompt. Tool call ids are only meaningful inside this
    * lifetime for permission enrichment and must never leak into another turn. */
   private promptToolSnapshots: Map<string, acp.ToolCallUpdate> | undefined
@@ -480,11 +454,6 @@ export class AcpSessionRuntime {
   }
   get agentInfo(): acp.Implementation | null | undefined {
     return this.connection?.agentInfo
-  }
-  get approvalReviewConnection() {
-    const connection = this.connection
-    if (!this.sessionId || !connection?.isTransportAvailable || this.connectionAbort?.signal.aborted) return undefined
-    return { peer: connection.agentInfo, originVerified: this.verifiedReviewConnection === connection }
   }
   private clearPermissionFeedback(): void {
     this.policyFeedback.length = 0
@@ -1071,7 +1040,7 @@ export class AcpSessionRuntime {
       if (isAborted(signal)) throw new AcpPromptNotDispatchedError(true)
       const promptToolSnapshots = new Map<string, acp.ToolCallUpdate>()
       this.promptToolSnapshots = promptToolSnapshots
-      this.activeReview = promptOptions
+      this.activePromptOptions = promptOptions
       this.promptActive = true
       this.promptAbort = promptAbort
       this.promptSignal = signal
@@ -1261,7 +1230,7 @@ export class AcpSessionRuntime {
         if (this.promptAbort === promptAbort) {
           promptToolSnapshots.clear()
           if (this.promptToolSnapshots === promptToolSnapshots) this.promptToolSnapshots = undefined
-          this.activeReview = undefined
+          this.activePromptOptions = undefined
           this.promptAbort = undefined
           this.promptSignal = undefined
           this.promptActive = false
@@ -1402,7 +1371,7 @@ export class AcpSessionRuntime {
     this.promptAbort?.abort(new Error('ACP session runtime closed'))
     this.promptToolSnapshots?.clear()
     this.promptToolSnapshots = undefined
-    this.activeReview = undefined
+    this.activePromptOptions = undefined
     connectionAbort?.abort()
 
     // MCP teardown is bounded independently. The subprocess owns a separate
@@ -1437,7 +1406,6 @@ export class AcpSessionRuntime {
 
     if (this.connection === connection && this.mcpLease === lease && this.launch === launch) {
       this.connection = undefined
-      this.verifiedReviewConnection = undefined
       this.mcpLease = undefined
       this.sessionId = undefined
       this.launch = undefined
@@ -1620,9 +1588,6 @@ export class AcpSessionRuntime {
       spawnPlan: launch.spawnPlan,
       subprocess: this.options.subprocess,
     }
-    // Enabling review mid-session cannot certify capabilities that an earlier process may have loaded.
-    const verifiedOrigin = await this.options.verifyReviewOrigin?.().catch(() => false)
-    setupSignal.throwIfAborted()
     const fileSystemHandlers = this.options.createFileSystemHandlers?.({ cwd: this.options.cwd, env: launch.env })
     const terminalHandlers = this.options.createTerminalHandlers?.({ cwd: this.options.cwd, env: launch.env })
     const connection = new AcpClientConnection(spec, {
@@ -1803,7 +1768,6 @@ export class AcpSessionRuntime {
       }
       setupSignal.throwIfAborted()
       this.connection = connection
-      this.verifiedReviewConnection = verifiedOrigin ? connection : undefined
       this.connectionAbort = connectionAbort
       if (this.options.onPeerDisconnected) {
         void connection.failed
@@ -1984,7 +1948,7 @@ export class AcpSessionRuntime {
   private declineUnattendedQuestion(hostToolName?: string): boolean {
     const reason = this.options.unattendedQuestionReason?.(hostToolName)
     if (reason === undefined) return false
-    this.activeReview?.onDelegationBlocked?.(reason)
+    this.activePromptOptions?.onDelegationBlocked?.(reason)
     return true
   }
 
@@ -2013,18 +1977,12 @@ export class AcpSessionRuntime {
       snapshots,
       signal,
       handler,
-      review: this.activeReview,
+      promptOptions: this.activePromptOptions,
       reviewedOperations: this.reviewedOperations,
       onPermissionCheck: this.options.onPermissionCheck,
       lease: () => this.mcpLease,
       worktreeRefusal: (name, call) => this.worktreeRefusal(name, call),
       agent: () => this.connection?.agentInfo,
-      verifiedCwd: () =>
-        this.verifiedReviewConnection && this.connection === this.verifiedReviewConnection
-          ? this.options.cwd
-          : undefined,
-      isCurrent: (input) =>
-        this.promptActive && this.promptToolSnapshots === snapshots && this.activeReview?.reviewInput?.() === input,
       rememberFeedback: (feedback) => this.rememberFeedback(params.sessionId, feedback),
     })
   }

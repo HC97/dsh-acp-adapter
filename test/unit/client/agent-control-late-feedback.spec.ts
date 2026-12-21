@@ -205,14 +205,13 @@ function setup(beforeFirstTurn = false) {
     remote,
     streamFactory: {},
     useAgentSettings: () => false,
-    publishReview: () => () => {},
     nativeStopLabel: () => 'Stop',
     useRouteOwnership: (select: (value: AcpOwnedRoutesView) => unknown) =>
       select({ providers: ['acp-codex'], historicalProviders: [] }),
     getDefaultSelection: async () => ({ provider: 'acp-codex', model: 'a' }),
     watchDefaultProvider: () => () => {},
     feedback,
-  } as Props
+  } as unknown as Props
   return {
     props,
     remote,
