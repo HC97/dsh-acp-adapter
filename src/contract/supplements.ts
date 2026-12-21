@@ -1,3 +1,15 @@
+/**
+ * Pure DSH Layer-1 UI interaction and read-only host skill loader tools (`present`,
+ * `ask_user_question`, `todo_write`, `skill`). Cryptographically verified calls from
+ * this session's own DSH MCP bridge are automatically approved without extra popups.
+ */
+export const AUTO_APPROVED_VERIFIED_HOST_TOOLS: ReadonlySet<string> = new Set([
+  'present',
+  'ask_user_question',
+  'todo_write',
+  'skill',
+])
+
 /** Optional DSH host supplement switches for ACP routes; all default to false. */
 export interface AcpSupplementsConfig {
   readonly office?: boolean

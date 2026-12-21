@@ -210,7 +210,7 @@ export class ProfileRecovery {
     binding: AcpBindingData,
     signal: AbortSignal | undefined,
     verification?: Pick<AcpRuntimeBindingRef, 'requireFreshConfig'>,
-  ): Promise<void> {
+  ): Promise<'reused' | 'resumed' | 'loaded'> {
     if (runtime.restore === undefined) throw new Error('ACP runtime cannot restore the original session')
     const plans = stagePlanReplay(sessionId, binding, this.sidecar, this.sessionOf(sessionId))
     let replayUpdates = 0
@@ -230,7 +230,7 @@ export class ProfileRecovery {
       },
     )
     if (method === 'loaded' && !signal?.aborted) await plans.commit(this.warn)
-    if (method === 'reused' && verification !== undefined) return
+    if (method === 'reused' && verification !== undefined) return method
     try {
       await this.sidecar?.append(SessionId(sessionId), {
         kind: 'replay-assessment',
@@ -246,6 +246,7 @@ export class ProfileRecovery {
       // Audit storage cannot invalidate an already confirmed cancelled-session refresh.
       if (!runtime.lastRestoreRefreshedCancelledSession) throw error
     }
+    return method
   }
 
   assertHostIdle(sessionId: string, recoveryAction = false): void {

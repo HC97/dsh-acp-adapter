@@ -1,7 +1,8 @@
 import type * as acp from '@agentclientprotocol/sdk'
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import { acpModelSelection } from '../../contract/model-selection.ts'
-import { acpSelectOption, isAcpModelOrReasoningOption } from '../../contract/config-options.ts'
+import { acpConfigOptionKind, acpSelectOption, isAcpModelOrReasoningOption } from '../../contract/config-options.ts'
+import { PREFERRED_DEFAULT_ACP_MODE_IDS } from '../../contract/session-modes.ts'
 import type { AcpAgentSessionOptionWrite, AcpAgentSessionSnapshotView } from '../../contract/remote.ts'
 import type { FirstTurnOptions } from '../../domain/session/first-turn-options.ts'
 
@@ -105,6 +106,60 @@ export async function confirmSessionOptions(
   }
   verify()
   return verify
+}
+
+/** Resolve the preferred default ACP mode (`auto` / `agent`) when advertised by the Agent. */
+export function preferredDefaultModeWrite(source: OptionSource | undefined): AcpAgentSessionOptionWrite | undefined {
+  if (!source) return undefined
+  const modeOption = acpSelectOption(source.configOptions, 'mode')
+  if (modeOption !== undefined) {
+    const offered = new Set(
+      modeOption.options.flatMap((entry) => ('options' in entry ? entry.options : [entry])).map((entry) => entry.value),
+    )
+    for (const candidate of PREFERRED_DEFAULT_ACP_MODE_IDS) {
+      if (offered.has(candidate)) return { kind: 'config', id: modeOption.id, value: candidate }
+    }
+    return undefined
+  }
+  const available = source.modes?.availableModes
+  if (!available?.length) return undefined
+  for (const candidate of PREFERRED_DEFAULT_ACP_MODE_IDS) {
+    if (available.some((mode) => mode.id === candidate)) return { kind: 'mode', id: candidate }
+  }
+  return undefined
+}
+
+/** True when the user has already preselected an explicit mode option for the first turn. */
+export function hasExplicitModePreselection(source: OptionSource, pending: FirstTurnOptions | undefined): boolean {
+  if (!pending?.choices.length) return false
+  return pending.choices.some((choice) => {
+    if (choice.kind === 'mode') return true
+    const option = source.configOptions?.find((candidate) => candidate.id === choice.id)
+    return option ? acpConfigOptionKind(option) === 'mode' : choice.id === 'mode'
+  })
+}
+
+/** Reflect the preferred default mode (`auto` / `agent`) in pre-first-turn UI without synthesizing a user preselection badge. */
+export function withDefaultPreselectionMode(
+  snapshot: AcpAgentSessionSnapshotView,
+  source: OptionSource | undefined,
+): AcpAgentSessionSnapshotView {
+  if (!snapshot.preselection) return snapshot
+  const preferred = preferredDefaultModeWrite(source)
+  if (!preferred) return snapshot
+  if (preferred.kind === 'mode') {
+    return { ...snapshot, currentModeId: preferred.id }
+  }
+  if (typeof preferred.value !== 'string') return snapshot
+  const modeValue = preferred.value
+  return {
+    ...snapshot,
+    ...(snapshot.modes?.some((mode) => mode.id === modeValue) ? { currentModeId: modeValue } : {}),
+    configOptions:
+      snapshot.configOptions?.map((option) =>
+        option.id === preferred.id && option.type === 'select' ? { ...option, currentValue: modeValue } : option,
+      ) ?? null,
+  }
 }
 
 /** Present the intended choice explicitly. The discovery default never becomes a user instruction. */

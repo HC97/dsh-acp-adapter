@@ -84,6 +84,15 @@ CREATE TABLE IF NOT EXISTS mode_intents (
   binding_key TEXT NOT NULL,
   mode_id TEXT NOT NULL
 ) STRICT;
+CREATE TABLE IF NOT EXISTS confirmed_modes (
+  dsh_session_id TEXT PRIMARY KEY,
+  binding_key TEXT NOT NULL,
+  agent_session_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('legacy', 'config')),
+  option_id TEXT NOT NULL,
+  option_value TEXT,
+  origin TEXT NOT NULL CHECK (origin IN ('user', 'default'))
+) STRICT;
 CREATE TABLE IF NOT EXISTS option_snapshots (
   dsh_session_id TEXT PRIMARY KEY,
   time INTEGER NOT NULL,

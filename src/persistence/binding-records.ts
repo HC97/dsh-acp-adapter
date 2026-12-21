@@ -49,6 +49,16 @@ export interface AcpModeIntent {
   readonly modeId: string
 }
 
+/** Durable confirmed mode for an established ACP binding, surviving idle process exits and DSH restarts. */
+export interface AcpConfirmedMode {
+  readonly bindingKey: string
+  readonly agentSessionId: string
+  readonly kind: 'legacy' | 'config'
+  readonly id: string
+  readonly value?: string
+  readonly origin: 'user' | 'default'
+}
+
 /** Most recent completed turn on one model within an exact ACP binding. */
 export interface AcpManagedModelTurn {
   readonly model: string

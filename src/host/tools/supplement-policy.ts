@@ -1,6 +1,8 @@
 import { RUN_CODE_NAME } from '@deepseek-ai/dsh-tools'
 import { effectiveRuntimeOf, type AcpAgentId, type AcpStubAgentConfig } from '../../contract/agent-config.ts'
-import type { ResolvedAcpSupplements } from '../../contract/supplements.ts'
+import { AUTO_APPROVED_VERIFIED_HOST_TOOLS, type ResolvedAcpSupplements } from '../../contract/supplements.ts'
+
+export { AUTO_APPROVED_VERIFIED_HOST_TOOLS }
 
 /** Layer 1: Always-on DSH host base tools exposed to every ACP route (skill is dynamically gated on hasHostSkills). */
 export const ALWAYS_ON_HOST_TOOLS: ReadonlySet<string> = new Set(['present', 'ask_user_question', 'todo_write'])
@@ -10,12 +12,7 @@ export const ALWAYS_ON_HOST_TOOLS: ReadonlySet<string> = new Set(['present', 'as
  * on Antigravity MCP `tools/list` so `agy 1.6.1+` exposes their schemas eagerly alongside
  * native tools without forcing bulk external `mcp__*` connectors or optional groups eager.
  */
-export const ANTIGRAVITY_EAGER_HOST_TOOLS: ReadonlySet<string> = new Set([
-  'present',
-  'ask_user_question',
-  'todo_write',
-  'skill',
-])
+export const ANTIGRAVITY_EAGER_HOST_TOOLS: ReadonlySet<string> = AUTO_APPROVED_VERIFIED_HOST_TOOLS
 
 /** Bundled DSH skills always masked in ACP sessions regardless of toggle state. */
 export const ALWAYS_EXCLUDED_ACP_SKILLS: ReadonlySet<string> = new Set(['dsh-upgrade-plugin'])

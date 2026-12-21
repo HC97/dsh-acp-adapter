@@ -9,6 +9,7 @@
 import {
   type AcpLaunchFingerprint,
   type AcpModeIntent,
+  type AcpConfirmedMode,
   type AcpManagedModelTurn,
   type AcpManagedModelIntent,
   type AcpMemberModelSelection,
@@ -30,6 +31,7 @@ export {
   type AcpLaunchFingerprint,
   type AcpBindingAgentInfo,
   type AcpModeIntent,
+  type AcpConfirmedMode,
   type AcpManagedModelTurn,
   type AcpManagedModelIntent,
   type AcpMemberModelSelection,
@@ -409,6 +411,9 @@ export interface AcpSidecar {
   readModeIntent(sessionId: SessionId): Promise<AcpModeIntent | undefined>
   writeModeIntent(sessionId: SessionId, intent: AcpModeIntent): Promise<void>
   clearModeIntent(sessionId: SessionId, intent: AcpModeIntent): Promise<void>
+  readConfirmedMode(sessionId: SessionId): Promise<AcpConfirmedMode | undefined>
+  writeConfirmedMode(sessionId: SessionId, mode: AcpConfirmedMode): Promise<void>
+  clearConfirmedMode(sessionId: SessionId, bindingKey?: string): Promise<void>
   /** Persist an unapplied model intent for a teammate binding. */
   readMemberModelSelection(sessionId: SessionId): Promise<AcpMemberModelSelection | undefined>
   clearMemberModelSelection(sessionId: SessionId, selection: AcpMemberModelSelection): Promise<void>
@@ -1259,6 +1264,11 @@ class SidecarStore implements AcpSidecar {
       this.ensureDb()
         .prepare('UPDATE mode_intents SET binding_key=? WHERE dsh_session_id=? AND binding_key=?')
         .run(modeIntentBindingKey(replacement), sessionId, modeIntentBindingKey(previous))
+      this.ensureDb()
+        .prepare(
+          'UPDATE confirmed_modes SET binding_key=?, agent_session_id=? WHERE dsh_session_id=? AND binding_key=?',
+        )
+        .run(modeIntentBindingKey(replacement), replacement.agentSessionId, sessionId, modeIntentBindingKey(previous))
       // The same confirmed model selection must be re-applied and verified on the new session before delivery.
       this.ensureDb()
         .prepare(
@@ -1311,6 +1321,11 @@ class SidecarStore implements AcpSidecar {
           sessionId,
           modeIntentBindingKey(parent),
         )
+      this.ensureDb()
+        .prepare(
+          'UPDATE confirmed_modes SET binding_key=?, agent_session_id=? WHERE dsh_session_id=? AND binding_key=?',
+        )
+        .run(modeIntentBindingKey(replacement), replacement.agentSessionId, sessionId, modeIntentBindingKey(parent))
 
       this.insertInTransaction(sessionId, {
         kind: 'session-fork',
@@ -2031,6 +2046,7 @@ class SidecarStore implements AcpSidecar {
           this.ensureDb()
             .prepare('DELETE FROM managed_model_intents WHERE dsh_session_id=?')
             .run(validated.dshSessionId)
+          this.ensureDb().prepare('DELETE FROM confirmed_modes WHERE dsh_session_id=?').run(validated.dshSessionId)
         }
       })
       return Promise.resolve()
@@ -2322,6 +2338,98 @@ class SidecarStore implements AcpSidecar {
     this.openIfExists()
       ?.prepare('DELETE FROM mode_intents WHERE dsh_session_id = ? AND binding_key = ? AND mode_id = ?')
       .run(sessionId, intent.bindingKey, intent.modeId)
+  }
+
+  async readConfirmedMode(sessionId: SessionId): Promise<AcpConfirmedMode | undefined> {
+    assertSafeSessionId(sessionId)
+    const row = this.openIfExists()
+      ?.prepare(
+        'SELECT binding_key, agent_session_id, kind, option_id, option_value, origin FROM confirmed_modes WHERE dsh_session_id = ?',
+      )
+      .get(sessionId) as
+      | {
+          binding_key?: unknown
+          agent_session_id?: unknown
+          kind?: unknown
+          option_id?: unknown
+          option_value?: unknown
+          origin?: unknown
+        }
+      | undefined
+    if (row === undefined) return undefined
+    if (
+      typeof row.binding_key !== 'string' ||
+      row.binding_key.length === 0 ||
+      row.binding_key.length > ACP_MEMBER_BINDING_KEY_MAX ||
+      typeof row.agent_session_id !== 'string' ||
+      row.agent_session_id.length === 0 ||
+      row.agent_session_id.length > ACP_CONFIG_IDENTIFIER_MAX ||
+      (row.kind !== 'legacy' && row.kind !== 'config') ||
+      typeof row.option_id !== 'string' ||
+      row.option_id.length === 0 ||
+      row.option_id.length > ACP_CONFIG_IDENTIFIER_MAX ||
+      (row.kind === 'config'
+        ? typeof row.option_value !== 'string' ||
+          row.option_value.length === 0 ||
+          row.option_value.length > ACP_CONFIG_IDENTIFIER_MAX
+        : row.option_value !== null && row.option_value !== undefined) ||
+      (row.origin !== 'user' && row.origin !== 'default')
+    ) {
+      this.warn(
+        `dsh-acp sidecar: malformed confirmed mode row for session ${JSON.stringify(sessionId as string)}; ignoring it`,
+      )
+      return undefined
+    }
+    return {
+      bindingKey: row.binding_key,
+      agentSessionId: row.agent_session_id,
+      kind: row.kind,
+      id: row.option_id,
+      ...(row.kind === 'config' ? { value: row.option_value as string } : {}),
+      origin: row.origin,
+    }
+  }
+
+  async writeConfirmedMode(sessionId: SessionId, mode: AcpConfirmedMode): Promise<void> {
+    assertSafeSessionId(sessionId)
+    if (
+      !mode.bindingKey ||
+      mode.bindingKey.length > ACP_MEMBER_BINDING_KEY_MAX ||
+      !mode.agentSessionId ||
+      mode.agentSessionId.length > ACP_CONFIG_IDENTIFIER_MAX ||
+      (mode.kind !== 'legacy' && mode.kind !== 'config') ||
+      !mode.id ||
+      mode.id.length > ACP_CONFIG_IDENTIFIER_MAX ||
+      (mode.kind === 'config'
+        ? typeof mode.value !== 'string' || mode.value.length === 0 || mode.value.length > ACP_CONFIG_IDENTIFIER_MAX
+        : mode.value !== undefined) ||
+      (mode.origin !== 'user' && mode.origin !== 'default')
+    )
+      throw new TypeError('Invalid ACP confirmed mode')
+    this.ensureDb()
+      .prepare(
+        'INSERT INTO confirmed_modes VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(dsh_session_id) DO UPDATE SET binding_key=excluded.binding_key, agent_session_id=excluded.agent_session_id, kind=excluded.kind, option_id=excluded.option_id, option_value=excluded.option_value, origin=excluded.origin',
+      )
+      .run(
+        sessionId,
+        mode.bindingKey,
+        mode.agentSessionId,
+        mode.kind,
+        mode.id,
+        mode.kind === 'config' ? (mode.value ?? null) : null,
+        mode.origin,
+      )
+  }
+
+  async clearConfirmedMode(sessionId: SessionId, bindingKey?: string): Promise<void> {
+    assertSafeSessionId(sessionId)
+    const db = this.openIfExists()
+    if (!db) return
+    if (bindingKey === undefined) {
+      db.prepare('DELETE FROM confirmed_modes WHERE dsh_session_id = ?').run(sessionId)
+    } else {
+      db.prepare('DELETE FROM confirmed_modes WHERE dsh_session_id = ? AND binding_key = ?').run(sessionId, bindingKey)
+    }
   }
 
   async readMemberModelSelection(sessionId: SessionId): Promise<AcpMemberModelSelection | undefined> {

@@ -130,11 +130,15 @@ import {
 import { firstTurnOptionsForModel, firstTurnOptionsSchema } from '../../domain/session/first-turn-options.ts'
 import {
   confirmFirstTurnOptions,
+  confirmsAgentOption,
   discoveredSessionOptions,
   confirmSessionOptions,
+  hasExplicitModePreselection,
   offersFirstTurnOption,
+  preferredDefaultModeWrite,
   preselectionUnavailable,
   updatedPreselection,
+  withDefaultPreselectionMode,
   withPreselection,
 } from './first-turn-options.ts'
 import {
@@ -508,6 +512,12 @@ export class AcpProfileAdapter extends LlmAdapter {
                 this.sidecar!.writeModeIntent(id as never, intent),
               clearModeIntent: (id: string, intent: import('../../persistence/sidecar.ts').AcpModeIntent) =>
                 this.sidecar!.clearModeIntent(id as never, intent),
+              readConfirmedMode: (id: string) =>
+                this.sidecar!.readConfirmedMode?.(id as never) ?? Promise.resolve(undefined),
+              writeConfirmedMode: (id: string, mode: import('../../persistence/sidecar.ts').AcpConfirmedMode) =>
+                this.sidecar!.writeConfirmedMode?.(id as never, mode) ?? Promise.resolve(),
+              clearConfirmedMode: (id: string, bindingKey?: string) =>
+                this.sidecar!.clearConfirmedMode?.(id as never, bindingKey) ?? Promise.resolve(),
             },
           }),
       runtime: (id) => {
@@ -992,18 +1002,21 @@ export class AcpProfileAdapter extends LlmAdapter {
     const probe = this.probeSnapshot(provider)?.result
     const source = runtime ?? (probe?.kind === 'ok' ? discoveredSessionOptions(probe, model) : undefined)
     return withPreselection(
-      {
-        ...this.sessionControls.liveAgentSessionSnapshot(sessionId, source ?? {}),
-        ...this.nativeCommandView(sessionId),
-        ...this.approvalReviewStatus(sessionId, runtime),
-        preselection: true,
-        preselectionRevision: Math.max(
-          session.facts.preselectionRevision ?? 0,
-          (session.facts.lastModelSelectionSeq ?? -1) + 1,
-        ),
-        freshness: 'stale',
-        editable: !session.facts.turnOpen && !this.handoffs.has(sessionId) && !this.closing,
-      },
+      withDefaultPreselectionMode(
+        {
+          ...this.sessionControls.liveAgentSessionSnapshot(sessionId, source ?? {}),
+          ...this.nativeCommandView(sessionId),
+          ...this.approvalReviewStatus(sessionId, runtime),
+          preselection: true,
+          preselectionRevision: Math.max(
+            session.facts.preselectionRevision ?? 0,
+            (session.facts.lastModelSelectionSeq ?? -1) + 1,
+          ),
+          freshness: 'stale',
+          editable: !session.facts.turnOpen && !this.handoffs.has(sessionId) && !this.closing,
+        },
+        source,
+      ),
       pending,
     )
   }
@@ -1939,6 +1952,8 @@ export class AcpProfileAdapter extends LlmAdapter {
       let retainHealthyRuntimeAfterNotDispatched = false
       let retainCancelledRuntimeForRefreshRetry = false
       let bindingForModeRestore: AcpBindingData | undefined
+      let coldRestoredBinding = false
+      let createdFreshSession = false
       let reconnectLifetime: ReturnType<AcpProfileAdapter['sessionOperationLifetime']> | undefined
       let terminalSettlementLifetime: (() => void) | undefined
       let stopWatchingTerminalOutcomes: (() => void) | undefined
@@ -2370,7 +2385,8 @@ export class AcpProfileAdapter extends LlmAdapter {
               })
               self.sessionControls.advanceBinding(sessionKey, original, binding)
             } else if (runtime.acpSessionId !== binding.agentSessionId) {
-              await self.recovery.restoreBinding(sessionKey, runtime, binding, options.signal)
+              const restoreMethod = await self.recovery.restoreBinding(sessionKey, runtime, binding, options.signal)
+              if (restoreMethod !== 'reused') coldRestoredBinding = true
             }
             const destination = binding
             self.runtimeBindings.set(runtime, destination)
@@ -2412,8 +2428,8 @@ export class AcpProfileAdapter extends LlmAdapter {
             try {
               const original = binding
               await setupOriginal(
-                (signal) =>
-                  self.recovery.restoreBinding(
+                async (signal) => {
+                  const restoreMethod = await self.recovery.restoreBinding(
                     sessionKey,
                     runtime,
                     original,
@@ -2425,7 +2441,9 @@ export class AcpProfileAdapter extends LlmAdapter {
                         hasDelegatedModePolicy(self.hostRoot, session, self.profileId))
                       ? { requireFreshConfig: true }
                       : undefined,
-                  ),
+                  )
+                  if (restoreMethod !== 'reused') coldRestoredBinding = true
+                },
                 () => interruptedDispatchKey !== undefined,
               )
               reconnectLifetime?.signal.throwIfAborted()
@@ -2706,6 +2724,7 @@ export class AcpProfileAdapter extends LlmAdapter {
           if (!forked) {
             try {
               await runtime.start(options.signal)
+              createdFreshSession = true
             } catch (error: unknown) {
               // Session setup (including MCP capability validation) failed
               // before session/new. Reclaim the initialized connection so an
@@ -2805,7 +2824,12 @@ export class AcpProfileAdapter extends LlmAdapter {
         // dispatch WAL: a rejected or unconfirmed change must cause zero WAL and
         // zero prompt, never a silent request with a different model/effort.
         const restoreSavedMode =
-          !pendingFirstOptions && self.sessionControls.needsModeRestore(sessionKey, bindingForModeRestore)
+          !pendingFirstOptions &&
+          (await self.sessionControls.shouldRestoreConfirmedMode(
+            sessionKey,
+            bindingForModeRestore,
+            coldRestoredBinding,
+          ))
         let managedDispatch: ManagedDispatchReceipt | undefined
         let verifyDispatchModel: (() => void) | undefined
         let verifyFirstOptions: (() => void) | undefined
@@ -2873,7 +2897,14 @@ export class AcpProfileAdapter extends LlmAdapter {
             // If it disappeared from the Agent's supported choices, keep the
             // live controls available and send no prompt under a different mode.
             retainHealthyRuntimeAfterNotDispatched = true
-            if (!(await self.sessionControls.restoreConfirmedUserMode(sessionKey, runtime, bindingForModeRestore!)))
+            if (
+              !(await self.sessionControls.restoreConfirmedUserMode(
+                sessionKey,
+                runtime,
+                bindingForModeRestore!,
+                coldRestoredBinding,
+              ))
+            )
               throw memberModeError(hostLocale(self.hostRoot), 'restoreUnsupported')
           }
           if (managedRoute) {
@@ -2936,6 +2967,34 @@ export class AcpProfileAdapter extends LlmAdapter {
               },
               options.signal,
             )
+          } else if (
+            createdFreshSession &&
+            bindingForModeRestore !== undefined &&
+            session?.header?.origin !== 'subagent' &&
+            !hasExplicitModePreselection(runtime, pendingFirstOptions)
+          ) {
+            const defaultMode = preferredDefaultModeWrite(runtime)
+            if (
+              defaultMode !== undefined &&
+              !(await self.sessionControls.hasConfirmedMode(sessionKey, bindingForModeRestore))
+            ) {
+              let defaultModeActive = confirmsAgentOption(runtime, defaultMode)
+              if (!defaultModeActive) {
+                try {
+                  await confirmSessionOptions(runtime, [defaultMode], options.signal)
+                  defaultModeActive = true
+                } catch (defaultModeError: unknown) {
+                  if (options.signal?.aborted) throw defaultModeError
+                  self.log?.(
+                    `dsh-acp: preferred default mode ${JSON.stringify(defaultMode)} could not be applied (${defaultModeError instanceof Error ? defaultModeError.message : String(defaultModeError)})`,
+                    { operation: 'session-mode' },
+                  )
+                }
+              }
+              if (defaultModeActive) {
+                await self.sessionControls.rememberDefaultMode(sessionKey, runtime, defaultMode, bindingForModeRestore)
+              }
+            }
           }
           await self.persistRuntimeSnapshot(sessionKey, runtime)
         } catch (error: unknown) {
@@ -3566,6 +3625,8 @@ export class AcpProfileAdapter extends LlmAdapter {
           }
           if (response.stopReason === 'cancelled')
             self.sessionControls.markConfirmedUserModeForRestore(sessionKey, runtime)
+          else if (response.stopReason === 'end_turn')
+            await self.sessionControls.syncCompletedTurnMode(sessionKey, runtime, self.runtimeBindings.get(runtime))
           const confirmedRemoteCancellation =
             response.stopReason === 'cancelled' &&
             options.signal?.aborted !== true &&

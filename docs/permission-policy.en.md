@@ -8,9 +8,9 @@ Check the scope beside blank or duplicate options. A standing grant can affect f
 
 ## Agent modes and DSH tool permissions in a conversation
 
-After selecting an ACP model, you can preselect settings from the connection check. Some idle sessions let you choose the next mode while disconnected. Reconnect to change other settings. Controls are read-only during a turn or with view-only access.
+After selecting an ACP model, you can preselect settings from the connection check. When no mode is explicitly preselected, new sessions default to `auto` (such as Antigravity and CodeBuddy) or `agent` (such as Codex Auto review) whenever offered by the Agent, and durably restore the confirmed mode across MCP bridge refreshes, idle reconnects and DSH restarts. Some idle sessions let you choose the next mode while disconnected. Reconnect to change other settings. Controls are read-only during a turn or with view-only access.
 
-DSH hides its permission preset picker for ACP models. Entering `/permission` alone points to the Agent menu. Switching back to a native model restores the picker.
+DSH hides its permission preset picker for ACP models. Entering `/permission` alone points to the Agent menu. Switching back to a native model restores the picker. Calls verified against this session’s stable DSH MCP bridge (`dshteam_<16-hex>`) for core Layer-1 UI and skill loader tools (`present`, `ask_user_question`, `todo_write`, `skill`) are approved automatically without extra popups unless an installed policy plugin or unattended background rule overrides them.
 
 | Action                                      | Scope                                                                                                                                                                           |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -36,12 +36,11 @@ Independent reviews can incur review costs even for background tasks.
 
 ## Session tools
 
-Open **Plugin details → Sessions and collaboration → Session tools** to manage two independent, plugin-wide switches. Both are on by default.
+Open **Plugin details → Sessions and collaboration → Session tools** to manage **Allow models to start Agent chats** (off by default, plugin-wide).
 
 - **Allow models to start Agent chats** lets a model use `create_agent_session` during a workspace owner’s request in a main chat. It can start an independent chat with a configured Agent and one of its listed models. The new chat starts without the original history. An optional first task may incur model charges. Subagents and guests cannot use this tool to start chats.
-- With **Allow handoff recipients to read the original chat** on, new handoff drafts have the history checkbox selected by default. **To send only the summary and your instructions, clear the checkbox before sending.** After you send the handoff, the authorized recipient can use `read_handoff_history` to search earlier user and assistant messages from completed turns by keyword or speaker. Each read checks the grant, workspace, directories and sharing scope. Turning the switch off also blocks further reads through this tool by earlier recipients. Already delivered content stays in the chat.
 
-With both switches off, you can still start chats manually or hand off a summary. Automatic delivery of a first task or handoff requires local DSH tool execution in both chats. For remote hosts or legacy SSH settings, verify the destination host and send manually. Copying a handoff grants no history access.
+With the switch off, you can still start chats manually or hand off a summary. Automatic delivery of a first task or handoff requires local DSH tool execution in both chats.
 
 ## Local files and DSH tools
 

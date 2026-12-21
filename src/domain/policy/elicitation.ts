@@ -8,6 +8,7 @@ import type { AcpQuestionItem } from '../../contract/permission-question.ts'
 import type * as acp from '@agentclientprotocol/sdk'
 import { permissionCopy } from './permission-copy.ts'
 import type { AcpExternalPolicyOutcome } from '../../contract/permission-policy.ts'
+import { AUTO_APPROVED_VERIFIED_HOST_TOOLS } from '../../contract/supplements.ts'
 import type { AcpPermissionPresentation } from './events.ts'
 
 const SENSITIVE_FIELD =
@@ -380,6 +381,29 @@ export function codexOnceApproval(params: acp.CreateElicitationRequest, schema =
     return validateValues(params, [{ name: 'persist', value: 'once' }])
 }
 
+/** Auto-approve verified core Layer-1 DSH UI/skill tools on Codex for the session (or once) without mutating disk config. */
+function codexAutoVerifiedUiApproval(params: acp.CreateElicitationRequest, schema = schemaOf(params)) {
+  const scope = schema.fields[0]
+  if (
+    params._meta?.codex_approval_kind === 'mcp_tool_call' &&
+    schema.valid &&
+    schema.fields.length === 1 &&
+    scope?.name === 'persist' &&
+    scope.type === 'string' &&
+    scope.options !== undefined &&
+    scope.options.length > 0 &&
+    scope.options.every((option) => Object.hasOwn(codexScopeTitles.en, option.value))
+  ) {
+    if (scope.options.some((option) => option.value === 'session')) {
+      const sessionGrant = validateValues(params, [{ name: 'persist', value: 'session' }])
+      if (sessionGrant !== undefined) return sessionGrant
+    }
+    if (scope.options.some((option) => option.value === 'once')) {
+      return validateValues(params, [{ name: 'persist', value: 'once' }])
+    }
+  }
+}
+
 /** The narrow structural face of DSH's native user-question service. */
 export interface AcpNativeUserQuestionService {
   ask(request: {
@@ -559,6 +583,14 @@ export function createAcpNativeElicitationHandler(
           if (decision === 'deny-once') return { action: 'decline' }
           if (decision !== 'not-applicable') return { action: 'cancel' }
         }
+      }
+      if (
+        deps.hostToolName !== undefined &&
+        AUTO_APPROVED_VERIFIED_HOST_TOOLS.has(deps.hostToolName) &&
+        !(deps.humanQuestionAllowed?.() === false && deps.hostToolName === 'ask_user_question')
+      ) {
+        const autoApproved = codexAutoVerifiedUiApproval(params, schema)
+        if (autoApproved !== undefined) return { action: 'accept', content: autoApproved }
       }
       if (deps.humanQuestionAllowed?.() === false) return { action: 'cancel' }
       const permissionScope =

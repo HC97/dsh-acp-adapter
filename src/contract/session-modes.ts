@@ -1,6 +1,9 @@
 import type { AcpAgentSessionSnapshotView, AcpAgentSessionOptionWrite } from './remote.ts'
 import { acpSelectOption } from './config-options.ts'
 
+/** Preferred default permission modes for brand-new ACP sessions when offered by the Agent (`auto` on Antigravity/CodeBuddy, `agent` on Codex). */
+export const PREFERRED_DEFAULT_ACP_MODE_IDS = ['auto', 'agent'] as const
+
 export function teamModeChoices(snapshot: AcpAgentSessionSnapshotView) {
   const option = acpSelectOption(snapshot.configOptions, 'mode')
   if (option !== undefined) {

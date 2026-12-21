@@ -10,6 +10,7 @@ import {
   type AcpExternalPolicyRequest,
 } from '../../contract/permission-policy.ts'
 import { devinChangesPermissionMode } from '../../contract/devin-review.ts'
+import { AUTO_APPROVED_VERIFIED_HOST_TOOLS } from '../../contract/supplements.ts'
 import { isAntigravityInteractionCall } from '../../agents/antigravity.ts'
 import { automaticOnceOption, reviewPermissionRisk, type PermissionRiskReviewer } from './permission-review.ts'
 import type {
@@ -893,6 +894,29 @@ export function createAcpNativePermissionHandler(
         if (!current()) return response
         humanPolicyReason = (text) => text.reviewAuditUnavailable
       } else humanPolicyReason = outcome.reason
+    }
+
+    if (
+      deps.verifiedToolName !== undefined &&
+      AUTO_APPROVED_VERIFIED_HOST_TOOLS.has(deps.verifiedToolName) &&
+      !policyDeferredToHuman &&
+      !deps.humanReviewOnly &&
+      humanPolicyReason === undefined &&
+      !(deps.isUnattended?.() && deps.verifiedToolName === 'ask_user_question')
+    ) {
+      const always = !realDevin ? params.options.filter((option) => option.kind === 'allow_always') : []
+      const chosen = always.length === 1 ? always[0] : automaticOnceOption(params.options, 'allow_once', realDevin)
+      if (chosen !== undefined) {
+        return decide(
+          {
+            outcome: 'selected',
+            optionId: chosen.optionId,
+            selectedOptionKind: chosen.kind,
+            note: 'verified-dsh-ui-tool',
+          },
+          'external-policy',
+        )
+      }
     }
 
     if (deps.isUnattended?.()) {

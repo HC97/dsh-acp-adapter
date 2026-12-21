@@ -62,6 +62,8 @@ function controlIcon(group: AgentControlGroup | undefined, choice: AgentControlC
     case 'code':
     case 'build':
       return h(IconCodeOutlineMedium, { size })
+    case 'auto':
+    case 'agent':
     case 'smart':
       return h(IconEnhanceOutlineMedium, { size })
     case 'ask':

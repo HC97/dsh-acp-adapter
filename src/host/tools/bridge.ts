@@ -67,6 +67,17 @@ import { performance } from 'node:perf_hooks'
 import { normalizeAntigravityPresentation, resolveAntigravityNativeTool } from './antigravity.ts'
 import { bridgeDefinitions, bridgeInstructions } from './bridge-catalog.ts'
 export { createDshToolBridgeKey } from './bridge-catalog.ts'
+
+/**
+ * Deterministic 16-hex host MCP server identity so external ACP peers (Antigravity, Codex,
+ * OpenCode, Claude) retain "Always allow" MCP tool grants across bridge refreshes, reconnects,
+ * and new sessions while keeping the 256-bit random loopback URL path secret per lease.
+ */
+export const DSH_HOST_MCP_SERVER_NONCE = createHash('sha256')
+  .update('dsh-acp-host-mcp-bridge')
+  .digest('hex')
+  .slice(0, 16)
+export const DSH_HOST_MCP_SERVER_NAME = `dshteam_${DSH_HOST_MCP_SERVER_NONCE}`
 import { DEFERRED_WAIT_TEXT, DeferredWaitReceipts } from './deferred-wait-receipts.ts'
 import { redactSecretText } from '../../contract/redaction.ts'
 import { createAcpLogger } from '../../domain/observability/logging.ts'
@@ -620,8 +631,7 @@ export async function createDshToolBridge(
     // receipt can turn its already-executed tool result into an error.
     return retained === undefined
   }
-  const nonce = randomBytes(8).toString('hex')
-  const serverName = wireProfile === 'devin' ? 'dsh' : `dshteam_${nonce}`
+  const serverName = wireProfile === 'devin' ? 'dsh' : DSH_HOST_MCP_SERVER_NAME
   const fileDiffReceipts = new FileDiffReceipts(serverName)
   const path = `/${randomBytes(32).toString('hex')}`
   // The connection owns caller identity. Keep native tool names intact so
