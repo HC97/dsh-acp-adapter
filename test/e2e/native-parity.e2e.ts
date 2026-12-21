@@ -1284,7 +1284,7 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
         if (profile === 'codex') {
           const text = await panel.innerText()
           expect(text).toContain('DSH tool "e2e_late_fixture"')
-          expect(text).not.toMatch(/dshteam_|persist/)
+          expect(text).not.toMatch(/dshteam_|dsh_host|persist/)
         }
         await panel
           .getByRole('radio', {
@@ -1341,7 +1341,7 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
         await host.ctx.settings.replace('ui-theme', { preference: 'light' })
         await expect.poll(() => page.evaluate(() => document.documentElement.style.colorScheme)).toBe('light')
         await approval.screenshot({ path: join(root, '.local/ui-review/codex-approval.png') })
-        expect(text).not.toMatch(/dshteam_|persist/)
+        expect(text).not.toMatch(/dshteam_|dsh_host|persist/)
       }
       await approval
         .getByRole('radio', {

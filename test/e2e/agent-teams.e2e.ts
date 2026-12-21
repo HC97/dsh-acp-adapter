@@ -113,7 +113,7 @@ describe.each([
         await spawn.waitFor({ state: 'attached' })
         await expandOwningTurnProcess(page, spawn)
         await spawn.waitFor()
-        expect(await page.locator('body').innerText()).not.toMatch(/mcp__dshteam_[a-f0-9]+__/)
+        expect(await page.locator('body').innerText()).not.toMatch(/mcp__(?:dsh_host|dshteam_[a-f0-9]+)__/)
         const lead = required(host.ctx.agents.list().find((agent) => treeMember(host.ctx, agent)?.role === 'lead'))
         expect(lead).toBeDefined()
         await vi.waitFor(async () => expect(await treeMembers(host.ctx, lead)).toHaveLength(2))

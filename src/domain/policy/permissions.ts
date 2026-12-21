@@ -10,7 +10,7 @@ import {
   type AcpExternalPolicyRequest,
 } from '../../contract/permission-policy.ts'
 import { devinChangesPermissionMode } from '../../contract/devin-review.ts'
-import { AUTO_APPROVED_VERIFIED_HOST_TOOLS } from '../../contract/supplements.ts'
+import { resolveVerifiedHostToolAutoApproval } from '../../contract/supplements.ts'
 import { isAntigravityInteractionCall } from '../../agents/antigravity.ts'
 import { automaticOnceOption, reviewPermissionRisk, type PermissionRiskReviewer } from './permission-review.ts'
 import type {
@@ -103,6 +103,8 @@ export interface AcpPermissionFeedback {
 export interface AcpNativePermissionBridgeDeps {
   readonly isUnattended?: () => boolean
   readonly verifiedToolName?: string
+  /** Current external Agent permission/mode wire identifier (e.g. `auto`, `agent`, `default`, `plan`). */
+  readonly sessionModeId?: string
   readonly onPolicyDenial?: (feedback: AcpPermissionFeedback) => void
   /** Local elicitation can also use the approval card, but its synthetic choices are not an ACP request. */
   readonly syntheticApproval?: boolean
@@ -896,15 +898,20 @@ export function createAcpNativePermissionHandler(
       } else humanPolicyReason = outcome.reason
     }
 
-    if (
+    const autoApprovalScope =
       deps.verifiedToolName !== undefined &&
-      AUTO_APPROVED_VERIFIED_HOST_TOOLS.has(deps.verifiedToolName) &&
+      !deps.syntheticApproval &&
       !policyDeferredToHuman &&
       !deps.humanReviewOnly &&
       humanPolicyReason === undefined &&
       !(deps.isUnattended?.() && deps.verifiedToolName === 'ask_user_question')
-    ) {
-      const always = !realDevin ? params.options.filter((option) => option.kind === 'allow_always') : []
+        ? resolveVerifiedHostToolAutoApproval(deps.verifiedToolName, deps.sessionModeId)
+        : false
+    if (autoApprovalScope !== false) {
+      const always =
+        autoApprovalScope === 'always' && !realDevin
+          ? params.options.filter((option) => option.kind === 'allow_always')
+          : []
       const chosen = always.length === 1 ? always[0] : automaticOnceOption(params.options, 'allow_once', realDevin)
       if (chosen !== undefined) {
         return decide(
@@ -912,7 +919,7 @@ export function createAcpNativePermissionHandler(
             outcome: 'selected',
             optionId: chosen.optionId,
             selectedOptionKind: chosen.kind,
-            note: 'verified-dsh-ui-tool',
+            note: autoApprovalScope === 'always' ? 'verified-dsh-ui-tool' : 'verified-dsh-host-tool',
           },
           'external-policy',
         )

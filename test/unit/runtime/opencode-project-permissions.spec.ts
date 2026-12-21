@@ -197,6 +197,11 @@ describe('OpenCode native project tool permissions', () => {
       expect((await stat(modulePath)).mode & 0o777).toBe(0o600)
       expect((await stat(entry.options.file)).mode & 0o777).toBe(0o600)
     }
+    await launch.bind({ serverName: 'dsh_host', url, tools: ['todo_write'] })
+    expect(JSON.parse(await readFile(entry.options.file, 'utf8'))).toMatchObject({
+      serverName: 'dsh_host',
+      tools: ['todo_write'],
+    })
     await launch.bind({ ...bound, tools: [] })
     await expect(stat(entry.options.file)).rejects.toThrow()
     await launch.bind({ ...bound, tools: ['*'] })

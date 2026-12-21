@@ -971,7 +971,7 @@ function activityToolName(name: string, server: unknown) {
   }
   const bridge = typeof server === 'string' && /^dshteam_([a-f0-9]{16})$/.exec(server)
   if (bridge && name.startsWith(`${bridge[1]}_`)) name = name.slice(17)
-  if (server === 'dsh' || bridge) {
+  if (server === 'dsh' || server === 'dsh_host' || bridge) {
     // A DSH connector keeps its qualified name inside the bridge envelope.
     const nested = /^mcp__([A-Za-z0-9_.-]{1,64}?)__(.+)$/.exec(name)
     if (!nested) return { name }

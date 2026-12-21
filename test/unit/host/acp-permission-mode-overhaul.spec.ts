@@ -15,6 +15,9 @@ import {
   type AcpPermissionAuditRecord,
 } from '../../../src/domain/policy/permissions.ts'
 import { createAcpNativeElicitationHandler } from '../../../src/domain/policy/elicitation.ts'
+import { effectiveAcpPermissionModeId } from '../../../src/contract/session-modes.ts'
+import { resolveVerifiedHostToolAutoApproval } from '../../../src/contract/supplements.ts'
+import { profilePermissionHandlers } from '../../../src/host/composition/profile-permissions.ts'
 import {
   preferredDefaultModeWrite,
   withDefaultPreselectionMode,
@@ -346,8 +349,8 @@ describe('ACP permission & mode overhaul', () => {
     }
   })
 
-  it('uses a deterministic 16-hex DSH MCP server name compatible with project permissions and UI activity rules', () => {
-    expect(DSH_HOST_MCP_SERVER_NAME).toMatch(/^dshteam_[0-9a-f]{16}$/)
+  it('uses the clean fixed dsh_host MCP server name without a random or hash suffix', () => {
+    expect(DSH_HOST_MCP_SERVER_NAME).toBe('dsh_host')
   })
 
   it.each(['present', 'ask_user_question', 'todo_write', 'skill'] as const)(
@@ -487,5 +490,211 @@ describe('ACP permission & mode overhaul', () => {
       getAgent: () => agent,
     })(makeParams('ask_user_question'))
     expect(blockedQuestion).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
+  })
+
+  it('resolves live effectiveAcpPermissionModeId across explicit permission options, mode options, and legacy modes', () => {
+    expect(effectiveAcpPermissionModeId(undefined)).toBeUndefined()
+    expect(
+      effectiveAcpPermissionModeId({
+        currentModeId: 'default',
+        configOptions: [
+          { id: 'mode', category: 'mode', type: 'select', currentValue: 'workspace-write' },
+          { id: 'permission_mode', type: 'select', currentValue: 'auto' },
+        ],
+      }),
+    ).toBe('auto')
+    expect(
+      effectiveAcpPermissionModeId({
+        currentModeId: 'default',
+        configOptions: [{ id: 'mode', category: 'mode', type: 'select', currentValue: 'agent' }],
+      }),
+    ).toBe('agent')
+    expect(
+      effectiveAcpPermissionModeId({
+        modes: { currentModeId: 'accept-edits' },
+      }),
+    ).toBe('accept-edits')
+  })
+
+  it('links built-in DSH host supplement auto-approval to Auto/agent modes with once-only grants and never auto-approves mcp__ connectors', async () => {
+    const agent = { id: 'mode-linked-agent' }
+    const ask = vi.fn(async () => ({ answers: [] }))
+    let liveModeId: string | undefined = 'auto'
+
+    const handlers = profilePermissionHandlers(
+      'dsh-mode-linked-session',
+      {
+        name: 'Antigravity',
+        command: 'agy',
+        args: ['acp'],
+        env: {},
+        runtime: 'antigravity',
+      },
+      'antigravity',
+      {
+        questions: () => ({
+          getAgent: () => agent,
+          userQuestions: { ask },
+        }),
+        sessionModeId: () => liveModeId,
+        reviewScope: () => undefined,
+        reviewModels: () => [],
+        reviewActivity: {
+          start: () => ({ finish: () => undefined }),
+          recorded: () => undefined,
+          forget: () => undefined,
+        } as never,
+        sidecar: undefined,
+        log: undefined,
+      },
+    )
+
+    const makePermissionParams = (toolName: string): acp.RequestPermissionRequest => ({
+      sessionId: 'acp-mode-linked',
+      toolCall: {
+        toolCallId: `call-${toolName}`,
+        name: `mcp:${DSH_HOST_MCP_SERVER_NAME}:${toolName}`,
+        title: `${DSH_HOST_MCP_SERVER_NAME}/${toolName}`,
+      },
+      options: [
+        { optionId: 'once', kind: 'allow_once', name: 'Allow once' },
+        { optionId: 'always', kind: 'allow_always', name: 'Always allow' },
+        { optionId: 'deny', kind: 'reject_once', name: 'Reject' },
+      ],
+    })
+
+    const codexForm = {
+      sessionId: 'codex-mode-linked',
+      mode: 'form',
+      message: 'Allow MCP tool?',
+      _meta: { codex_approval_kind: 'mcp_tool_call' },
+      requestedSchema: {
+        type: 'object',
+        required: ['persist'],
+        properties: {
+          persist: {
+            type: 'string',
+            oneOf: [
+              { const: 'once', title: 'Allow once' },
+              { const: 'session', title: 'Allow for this session' },
+              { const: 'always', title: "Always allow, don't ask again" },
+            ],
+          },
+        },
+      },
+    } as unknown as acp.CreateElicitationRequest
+
+    const actionSupplements = [
+      'cua_run_code',
+      'document_convert',
+      'schedule_create',
+      'create_agent_session',
+      'enter_worktree',
+      'forge_review',
+    ] as const
+    const readOnlySupplements = [
+      'cordis_inspect',
+      'web_fetch',
+      'read_image',
+      'schedule_list',
+      'read_mcp_resource',
+    ] as const
+
+    // 1. In `auto` / `agent` / `agent-full-access`, action supplements auto-approve with `once` (never `always` / `session`)
+    for (const mode of ['auto', 'agent', 'agent-full-access'] as const) {
+      liveModeId = mode
+      for (const tool of actionSupplements) {
+        expect(resolveVerifiedHostToolAutoApproval(tool, mode)).toBe('once')
+        expect(
+          await handlers.onPermissionRequest!(makePermissionParams(tool), undefined, undefined, undefined, tool),
+        ).toEqual({
+          outcome: { outcome: 'selected', optionId: 'once' },
+        })
+        expect(await handlers.onElicitationRequest!(codexForm, undefined, tool)).toEqual({
+          action: 'accept',
+          content: { persist: 'once' },
+        })
+      }
+    }
+    expect(ask).not.toHaveBeenCalled()
+
+    // 2. Downgrading mode mid-session (`accept-edits`, `workspace-write`, `default`, `plan`, `read-only`) immediately prompts for action supplements
+    for (const lowerMode of ['accept-edits', 'workspace-write', 'default', 'plan', 'read-only', undefined] as const) {
+      liveModeId = lowerMode
+      for (const tool of actionSupplements) {
+        expect(resolveVerifiedHostToolAutoApproval(tool, lowerMode)).toBe(false)
+        ask.mockClear()
+        expect(
+          await handlers.onPermissionRequest!(makePermissionParams(tool), undefined, undefined, undefined, tool),
+        ).toEqual({
+          outcome: { outcome: 'cancelled' },
+        })
+        expect(ask).toHaveBeenCalledOnce()
+
+        ask.mockClear()
+        expect(await handlers.onElicitationRequest!(codexForm, undefined, tool)).toEqual({
+          action: 'cancel',
+        })
+        expect(ask).toHaveBeenCalledOnce()
+      }
+
+      // Read-only DSH host supplements still auto-approve (`once`) even in `plan` / `read-only` / `default`
+      ask.mockClear()
+      for (const readOnlyTool of readOnlySupplements) {
+        expect(resolveVerifiedHostToolAutoApproval(readOnlyTool, lowerMode)).toBe('once')
+        expect(
+          await handlers.onPermissionRequest!(
+            makePermissionParams(readOnlyTool),
+            undefined,
+            undefined,
+            undefined,
+            readOnlyTool,
+          ),
+        ).toEqual({
+          outcome: { outcome: 'selected', optionId: 'once' },
+        })
+        expect(await handlers.onElicitationRequest!(codexForm, undefined, readOnlyTool)).toEqual({
+          action: 'accept',
+          content: { persist: 'once' },
+        })
+      }
+      expect(ask).not.toHaveBeenCalled()
+    }
+
+    // 3. External third-party `mcp__*` connectors and unverified calls never auto-approve even in `auto` / `agent`
+    for (const mode of ['auto', 'agent'] as const) {
+      liveModeId = mode
+      expect(resolveVerifiedHostToolAutoApproval('mcp__notion__create_page', mode)).toBe(false)
+      ask.mockClear()
+      expect(
+        await handlers.onPermissionRequest!(
+          makePermissionParams('mcp__notion__create_page'),
+          undefined,
+          undefined,
+          undefined,
+          'mcp__notion__create_page',
+        ),
+      ).toEqual({ outcome: { outcome: 'cancelled' } })
+      expect(ask).toHaveBeenCalledOnce()
+
+      ask.mockClear()
+      expect(await handlers.onElicitationRequest!(codexForm, undefined, 'mcp__notion__create_page')).toEqual({
+        action: 'cancel',
+      })
+      expect(ask).toHaveBeenCalledOnce()
+
+      // Unverified `cua_run_code` (verifiedToolName = undefined) in `auto` mode still asks
+      ask.mockClear()
+      expect(
+        await handlers.onPermissionRequest!(
+          makePermissionParams('cua_run_code'),
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+        ),
+      ).toEqual({ outcome: { outcome: 'cancelled' } })
+      expect(ask).toHaveBeenCalledOnce()
+    }
   })
 })

@@ -129,7 +129,7 @@ const UNAVAILABLE_SKILL_CATALOG_NOTICE =
 const REVOKED_SKILL_CATALOG_NOTICE =
   'DSH host skills previously listed in this session are no longer enabled. Do not call the DSH `skill` tool or rely on older DSH skill names.'
 export const HOST_SKILL_LOADER_NOTICE =
-  'Load listed DSH host skills via the DSH MCP `skill` tool (on the `dshteam_*` / `dsh` MCP server); do not invoke them through native skill loaders or copy them into native skill directories.'
+  'Load listed DSH host skills via the DSH MCP `skill` tool (on the `dsh_host` / `dsh` MCP server); do not invoke them through native skill loaders or copy them into native skill directories.'
 
 const SKILL_CATALOG_ENTRY_LINE = /^\s*-\s+`([^`]+)`\s*:/
 const HARNESS_CHECKOUT_LINE = /^\s*Current DeepSeek Harness implementation checkout:\s*.+$/

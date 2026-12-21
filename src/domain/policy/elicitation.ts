@@ -8,7 +8,7 @@ import type { AcpQuestionItem } from '../../contract/permission-question.ts'
 import type * as acp from '@agentclientprotocol/sdk'
 import { permissionCopy } from './permission-copy.ts'
 import type { AcpExternalPolicyOutcome } from '../../contract/permission-policy.ts'
-import { AUTO_APPROVED_VERIFIED_HOST_TOOLS } from '../../contract/supplements.ts'
+import { resolveVerifiedHostToolAutoApproval } from '../../contract/supplements.ts'
 import type { AcpPermissionPresentation } from './events.ts'
 
 const SENSITIVE_FIELD =
@@ -440,6 +440,8 @@ export interface AcpNativeElicitationDeps {
   readonly locale?: string
   /** Supplied only by the live host bridge after exact request/call correlation. */
   readonly hostToolName?: string
+  /** Current external Agent permission/mode wire identifier (e.g. `agent`, `workspace-write`, `read-only`). */
+  readonly sessionModeId?: string
   /** Available only for the verified Codex MCP carrier, against the captured DSH lease. */
   readonly humanQuestionAllowed?: () => boolean
   readonly evaluateOnce?: (agent: unknown) => Promise<AcpExternalPolicyOutcome>
@@ -584,12 +586,16 @@ export function createAcpNativeElicitationHandler(
           if (decision !== 'not-applicable') return { action: 'cancel' }
         }
       }
-      if (
+      const autoApprovalScope =
         deps.hostToolName !== undefined &&
-        AUTO_APPROVED_VERIFIED_HOST_TOOLS.has(deps.hostToolName) &&
         !(deps.humanQuestionAllowed?.() === false && deps.hostToolName === 'ask_user_question')
-      ) {
-        const autoApproved = codexAutoVerifiedUiApproval(params, schema)
+          ? resolveVerifiedHostToolAutoApproval(deps.hostToolName, deps.sessionModeId)
+          : false
+      if (autoApprovalScope !== false) {
+        const autoApproved =
+          autoApprovalScope === 'always'
+            ? codexAutoVerifiedUiApproval(params, schema)
+            : codexOnceApproval(params, schema)
         if (autoApproved !== undefined) return { action: 'accept', content: autoApproved }
       }
       if (deps.humanQuestionAllowed?.() === false) return { action: 'cancel' }

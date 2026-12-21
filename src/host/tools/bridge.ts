@@ -69,15 +69,11 @@ import { bridgeDefinitions, bridgeInstructions } from './bridge-catalog.ts'
 export { createDshToolBridgeKey } from './bridge-catalog.ts'
 
 /**
- * Deterministic 16-hex host MCP server identity so external ACP peers (Antigravity, Codex,
- * OpenCode, Claude) retain "Always allow" MCP tool grants across bridge refreshes, reconnects,
- * and new sessions while keeping the 256-bit random loopback URL path secret per lease.
+ * Stable host MCP server identity (`dsh_host`) so external ACP peers (Antigravity, Codex,
+ * OpenCode, Claude, CodeBuddy) retain "Always allow" MCP tool grants across bridge refreshes,
+ * reconnects, and new sessions while keeping the 256-bit random loopback URL path secret per lease.
  */
-export const DSH_HOST_MCP_SERVER_NONCE = createHash('sha256')
-  .update('dsh-acp-host-mcp-bridge')
-  .digest('hex')
-  .slice(0, 16)
-export const DSH_HOST_MCP_SERVER_NAME = `dshteam_${DSH_HOST_MCP_SERVER_NONCE}`
+export const DSH_HOST_MCP_SERVER_NAME = 'dsh_host'
 import { DEFERRED_WAIT_TEXT, DeferredWaitReceipts } from './deferred-wait-receipts.ts'
 import { redactSecretText } from '../../contract/redaction.ts'
 import { createAcpLogger } from '../../domain/observability/logging.ts'

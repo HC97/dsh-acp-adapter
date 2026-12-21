@@ -46,6 +46,7 @@ export interface AcpNativeQuestionBinding {
 interface PermissionHost {
   readonly diagnosticTrace?: LiveDiagnosticTrace
   questions(): AcpNativeQuestionBinding | undefined
+  sessionModeId?(): string | undefined
   reviewScope(): ApprovalReviewScope | undefined
   reviewModels(): ReturnType<typeof checkedReviewModels>
   reviewActivity: SessionReviewActivity
@@ -91,10 +92,12 @@ export function profilePermissionHandlers(
     const handle = (
       review: Pick<AcpNativePermissionBridgeDeps, 'riskReviewer' | 'humanReviewOnly'>,
       lifetime?: AbortSignal,
-    ) =>
-      createAcpNativePermissionHandler({
+    ) => {
+      const activeModeId = host.sessionModeId?.()
+      return createAcpNativePermissionHandler({
         ...policy,
         ...review,
+        ...(activeModeId === undefined ? {} : { sessionModeId: activeModeId }),
         ...(binding.isUnattended && { isUnattended: binding.isUnattended }),
         ...(binding.userQuestions === undefined ? {} : { userQuestions: binding.userQuestions }),
         ...(binding.permissionQuestions === undefined ? {} : { permissionQuestions: binding.permissionQuestions }),
@@ -108,6 +111,7 @@ export function profilePermissionHandlers(
         log: (message) => host.log?.(message, { operation: 'permission' }),
         ...(binding.onUnavailable === undefined ? {} : { onUnavailable: binding.onUnavailable }),
       })(params, lifetime)
+    }
     const review = host.reviewScope()
     if (context && signal && review?.enabled) {
       const models = runtime === 'devin' ? host.reviewModels() : undefined
@@ -157,7 +161,9 @@ export function profilePermissionHandlers(
       const nativeSessionId = (params as { sessionId?: unknown }).sessionId
       const binding = host.questions()
       if (binding?.userQuestions === undefined) return { action: 'cancel' }
+      const activeModeId = host.sessionModeId?.()
       return await createAcpNativeElicitationHandler({
+        ...(activeModeId === undefined ? {} : { sessionModeId: activeModeId }),
         ...(humanQuestionAllowed && { humanQuestionAllowed }),
         ...(isOpenCodeQuestion(agentTool?.agentName, params, agentTool?.toolCall) && { pairedQuestion: 'opencode' }),
         ...(isClaudeQuestion(agentTool?.agentName, params, agentTool?.toolCall) && { pairedQuestion: 'claude' }),

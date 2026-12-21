@@ -34,6 +34,7 @@ import {
   type AcpLocalSettlementSink,
 } from './profile-binding-settlement.ts'
 import { profilePermissionHandlers, type AcpNativeQuestionBinding } from './profile-permissions.ts'
+import { effectiveAcpPermissionModeId } from '../../contract/session-modes.ts'
 
 import { activityRawDetail } from './notification-activities.ts'
 import { sameTransferLocation } from '../../contract/handoff.ts'
@@ -5390,6 +5391,7 @@ export class AcpProfileAdapter extends LlmAdapter {
       ...profilePermissionHandlers(sessionId, profile, runtime, {
         ...(diagnosticTrace && { diagnosticTrace }),
         questions: () => this.resolveQuestions?.(sessionId),
+        sessionModeId: () => effectiveAcpPermissionModeId(this.runtimeForSession(sessionId)),
         reviewScope: () => this.approvalReview,
         reviewModels: () => checkedReviewModels('devin', profile, this.probeSnapshot(`acp-${this.profileId}`)),
         reviewActivity: this.reviewActivity,

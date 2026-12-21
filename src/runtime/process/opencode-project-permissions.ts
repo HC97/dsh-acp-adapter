@@ -27,7 +27,7 @@ export interface OpenCodeProjectPermissionLease {
   close(): Promise<void>
 }
 
-const serverPattern = /^dshteam_[0-9a-f]{16}$/u
+const serverPattern = /^(?:dsh_host|dshteam_[0-9a-f]{16})$/u
 const toolPattern = /^[a-zA-Z0-9_-]{1,128}$/u
 const bridgeUrlPattern = /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/[0-9a-f]{64}$/u
 const pluginID = 'dsh.project-tools'

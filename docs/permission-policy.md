@@ -10,7 +10,11 @@
 
 选择 ACP 模型后，可在输入框预选连接检查返回的设置；若未手动预选，新会话在 Agent 提供 `auto`（如 Antigravity、CodeBuddy）或 `agent`（如 Codex 的 Auto review）模式时默认启用该模式，并将已确认的模式持久化保存在本地 Sidecar 中，在 MCP 工具桥刷新、空闲进程重连或 DSH 重启恢复原会话时自动还原，避免模式静默降级。部分空闲会话允许在断线时预选下次模式，其他设置需重连后修改。运行中或仅有查看权限时只读。
 
-DSH 权限预设在 ACP 模型下隐藏。单独输入 `/permission` 会提示使用 Agent 菜单。切回原生模型后，预设入口恢复。经当前会话宿主 MCP 桥（固定服务标识 `dshteam_<16位哈希>`）核实身份的第一层交互与技能加载工具（`present`、`ask_user_question`、`todo_write`、`skill`）会自动放行，不额外弹出重复授权卡片（组织策略插件与后台无人值守限制仍优先）。
+DSH 权限预设在 ACP 模型下隐藏。单独输入 `/permission` 会提示使用 Agent 菜单。切回原生模型后，预设入口恢复。经当前会话宿主 MCP 桥（固定服务标识 `dsh_host`）核实身份的 DSH 内置宿主工具采用**与当前 Agent 授权级别联动、零双重弹窗**的自动放行规则（组织策略插件与后台无人值守限制仍优先）：
+
+- **全模式常驻放行**：第一层核心交互与技能加载工具（`present`、`ask_user_question`、`todo_write`、`skill`）与只读内置补充工具（`web_fetch`、`read_image`、`cordis_inspect`、`list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource`、`schedule_list`、`schedule_view`）在所有模式（含 `plan` / `read-only`）下自动放行，避免 `ask_user_question` 先弹权限卡再弹提问卡的双重交互。
+- **`auto` / `agent` 及更高自动执行模式联动放行**：当外部 Agent 处于 `auto`、`agent`、`agent-full-access` 等自动执行模式时，有状态内置宿主补充工具（`cua_run_code`、`document_*`、`load_workspace_dependencies`、`schedule_create`、`schedule_edit`、`create_agent_session`、`enter_worktree`、`exit_worktree`、`forge_*`）按单次授权自动放行，交由 DSH 自身权限体系（如 CUA 按目标应用与系统键鼠的独立授权、宿主补充开关及执行守卫）单点把关；一旦在会话中切换为 `default`、`accept-edits`、`workspace-write`、`plan`、`read-only` 等更低模式，下一次调用立即恢复 ACP 授权询问。
+- **第三方外部连接器始终保留审批**：宿主转发的外部 MCP 连接器工具（`mcp__*`）在任何模式下均不自动代批。
 
 | 操作                          | 生效范围                                                                                                                     |
 | ----------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |

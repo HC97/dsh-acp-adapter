@@ -355,6 +355,8 @@ describe('ACP presentation normalization into native tool blocks', () => {
       for (const detail of [
         { toolName: `mcp__${server}__bash`, rawInput: input },
         { rawInput: { server, tool: 'bash', arguments: input } },
+        { toolName: `mcp__dsh_host__mcp__${server}__bash`, rawInput: input },
+        { rawInput: { server: 'dsh_host', tool: `mcp__${server}__bash`, arguments: input } },
         { toolName: `mcp__dshteam_0867544f17003968__mcp__${server}__bash`, rawInput: input },
         { rawInput: { server: 'dsh', tool: `mcp__${server}__bash`, arguments: input } },
       ])

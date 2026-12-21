@@ -116,7 +116,7 @@ it.each([undefined, 'devin'])(
     }
     expect(fixture.lease.instructions).toContain('Agent names resolve within the caller’s subagent tree')
     const serverName = fixture.lease.servers[0]!.name
-    expect(serverName).toMatch(/^(?:dsh|dshteam_[a-f0-9]{16})$/)
+    expect(serverName).toMatch(/^(?:dsh|dsh_host)$/)
     expect(fixture.lease.instructions).toContain(`Current DSH tools connection: MCP server ${serverName}`)
     expect(fixture.lease.instructions).not.toContain('list only tool names')
     if (wireProfile === 'devin') {

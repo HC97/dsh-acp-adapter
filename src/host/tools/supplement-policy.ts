@@ -1,8 +1,27 @@
 import { RUN_CODE_NAME } from '@deepseek-ai/dsh-tools'
 import { effectiveRuntimeOf, type AcpAgentId, type AcpStubAgentConfig } from '../../contract/agent-config.ts'
-import { AUTO_APPROVED_VERIFIED_HOST_TOOLS, type ResolvedAcpSupplements } from '../../contract/supplements.ts'
+import {
+  ACP_AUTO_APPROVE_HOST_SUPPLEMENT_MODES,
+  ACTION_VERIFIED_HOST_SUPPLEMENT_TOOLS,
+  AUTO_APPROVED_VERIFIED_HOST_TOOLS,
+  READ_ONLY_VERIFIED_HOST_SUPPLEMENT_TOOLS,
+  isActionVerifiedHostSupplementTool,
+  isAutoApproveHostSupplementMode,
+  resolveVerifiedHostToolAutoApproval,
+  type ResolvedAcpSupplements,
+  type VerifiedHostToolAutoApprovalScope,
+} from '../../contract/supplements.ts'
 
-export { AUTO_APPROVED_VERIFIED_HOST_TOOLS }
+export {
+  ACP_AUTO_APPROVE_HOST_SUPPLEMENT_MODES,
+  ACTION_VERIFIED_HOST_SUPPLEMENT_TOOLS,
+  AUTO_APPROVED_VERIFIED_HOST_TOOLS,
+  READ_ONLY_VERIFIED_HOST_SUPPLEMENT_TOOLS,
+  isActionVerifiedHostSupplementTool,
+  isAutoApproveHostSupplementMode,
+  resolveVerifiedHostToolAutoApproval,
+  type VerifiedHostToolAutoApprovalScope,
+}
 
 /** Layer 1: Always-on DSH host base tools exposed to every ACP route (skill is dynamically gated on hasHostSkills). */
 export const ALWAYS_ON_HOST_TOOLS: ReadonlySet<string> = new Set(['present', 'ask_user_question', 'todo_write'])
