@@ -450,3 +450,29 @@ it('translates open control errors through a stable native translator without re
   expect(after.props.footer.map((entry) => entry.text)).not.toContain(en.agentControlUnavailable)
   expect(runtime.streamEvents).toEqual(['agent:start:session-source'])
 })
+
+it('inserts selected native Agent commands into inputActions draft and focuses the session composer', async () => {
+  const fixture = setup()
+  const setDraft = vi.fn()
+  const focus = vi.fn()
+  const editor = { focus }
+  const sessionRoot = {
+    dataset: { conversationSession: 'session-source' },
+    querySelector: (selector: string) =>
+      selector === '[data-composer-input] [contenteditable="true"]' ? editor : null,
+  }
+  const fakePage = {
+    querySelectorAll: (selector: string) => (selector === '[data-conversation-session]' ? [sessionRoot] : []),
+    defaultView: undefined,
+  } as unknown as Document
+  const menu = render({
+    ...fixture.props,
+    page: fakePage,
+    inputActions: { setDraft } as never,
+  }) as Menu & { props: { onSelectCommand?: (cmd: { name: string }) => void } }
+  expect(menu.props.onSelectCommand).toBeTypeOf('function')
+  menu.props.onSelectCommand!({ name: 'review' })
+  expect(setDraft).toHaveBeenCalledExactlyOnceWith('/review ')
+  await Promise.resolve()
+  expect(focus).toHaveBeenCalledOnce()
+})

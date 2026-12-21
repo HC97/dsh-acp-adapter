@@ -1,12 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   agentControlFooter,
-  bypassChoice,
-  expandedAgentControlGroups,
   agentControlLabel,
   agentControlMenuGroups,
-  agentControlSummary,
-  showAgentToggleName,
+  agentSpeedControlGroup,
+  bypassChoice,
   formatContextTokenCount,
   lastSuccessfulModelChoice,
   primaryAgentControlGroup,
@@ -60,7 +58,7 @@ describe('ACP Agent control presentation', () => {
     },
   )
 
-  it('shows the selected secondary value, follows Agent resets and never borrows another model’s speed', () => {
+  it('extracts speed controls out of left menu groups and never borrows another model’s speed', () => {
     const model = {
       type: 'select' as const,
       id: 'model',
@@ -81,75 +79,52 @@ describe('ACP Agent control presentation', () => {
       ],
     }
     const input = snapshot({ configOptions: [model, speed] })
-    const summarize = (value: AcpAgentSessionSnapshotView, target = 'luna') => {
-      const groups = agentControlMenuGroups(value, t, target)
-      return agentControlSummary(groups, primaryAgentControlGroup(groups), [], 'config:speed')
-    }
-    expect(summarize(input)).toMatchObject({ visible: { current: 'Fast' }, details: ['Speed · Fast'], more: 0 })
-    expect(summarize(input, 'flash').visible).toBeUndefined()
+    const leftGroups = agentControlMenuGroups(input, (key) => zh[key], 'luna')
+    expect(leftGroups.some((group) => group.id === 'config:speed')).toBe(false)
+
+    const speedGroup = agentSpeedControlGroup(input, (key) => zh[key], 'luna')
+    expect(speedGroup).toMatchObject({
+      id: 'config:speed',
+      name: zh.speedOptionTitle,
+      current: zh.speedChoiceFast,
+    })
+    expect(speedGroup?.choices.map((choice) => ({ label: choice.label, write: choice.write }))).toEqual([
+      { label: zh.speedChoiceStandard, write: { kind: 'config', id: 'speed', value: 'standard' } },
+      { label: zh.speedChoiceFast, write: { kind: 'config', id: 'speed', value: 'fast' } },
+    ])
+    expect(agentSpeedControlGroup(input, (key) => zh[key], 'flash')).toBeUndefined()
     expect(
-      summarize({ ...input, configOptions: [model, { ...speed, currentValue: 'standard' }] }).visible?.current,
-    ).toBe('Standard')
-    expect(summarize({ ...input, configOptions: [model] }).visible).toBeUndefined()
-    const groups = agentControlMenuGroups(input, t, 'luna')
-    const primary = primaryAgentControlGroup(groups)
-    expect(showAgentToggleName(groups.find(({ id }) => id === 'config:speed')!)).toBe(false)
-    const fast = agentControlMenuGroups(
-      snapshot({
-        configOptions: [
-          {
-            ...speed,
-            id: 'fast-mode',
-            name: 'Fast mode',
-            currentValue: 'disabled',
-            options: [
-              { value: 'enabled', name: 'On' },
-              { value: 'disabled', name: 'Off' },
-            ],
-          },
-        ],
-      }),
-      t,
-    ).find(({ id }) => id === 'config:fast-mode')!
-    expect(showAgentToggleName(fast)).toBe(true)
-    expect(agentControlSummary(groups, primary, expandedAgentControlGroups(groups, primary)).visible).toBeUndefined()
+      agentSpeedControlGroup(
+        { ...input, configOptions: [model, { ...speed, currentValue: 'standard' }] },
+        (key) => zh[key],
+        'luna',
+      )?.current,
+    ).toBe(zh.speedChoiceStandard)
+    expect(agentSpeedControlGroup({ ...input, configOptions: [model] }, (key) => zh[key], 'luna')).toBeUndefined()
   })
 
   it.each([
-    ['codex', ['collaboration_mode', 'fast-mode']],
-    ['claude', ['fast']],
-    ['codebuddy', ['sandbox', 'multitask']],
-    ['devin', ['speed']],
-    ['opencode', []],
-    ['antigravity', []],
-  ] as const)('keeps %s control groups available in compact mode', (profileId, ids) => {
-    const groups = agentControlMenuGroups(
-      snapshot({ profileId, configOptions: ids.map((id) => ({ type: 'boolean', id, name: id, currentValue: false })) }),
-      (key) => zh[key],
-    )
-    const summary = agentControlSummary(groups, primaryAgentControlGroup(groups), [], ids[0] && 'config:' + ids[0])
-    expect(summary.details).toEqual(ids.map((id) => id + ' · ' + zh.agentControlOff))
-    expect(summary.more).toBe(Math.max(0, ids.length - 1))
-    expect(summary.visible?.name).toBe(ids[0])
-    expect(summary.visible?.current).toBe(ids.length ? zh.agentControlOff : undefined)
-  })
+    ['codex', ['collaboration_mode', 'fast-mode'], ['config:collaboration_mode']],
+    ['claude', ['fast'], []],
+    ['codebuddy', ['sandbox', 'multitask'], ['config:sandbox', 'config:multitask']],
+    ['devin', ['speed'], []],
+    ['opencode', [], []],
+    ['antigravity', [], []],
+  ] as const)(
+    'routes %s speed options out of left controls while keeping non-speed options',
+    (profileId, ids, expectedLeftIds) => {
+      const groups = agentControlMenuGroups(
+        snapshot({
+          profileId,
+          modes: [],
+          configOptions: ids.map((id) => ({ type: 'boolean', id, name: id, currentValue: false })),
+        }),
+        (key) => zh[key],
+      )
+      expect(groups.map((group) => group.id)).toEqual(expectedLeftIds)
+    },
+  )
 
-  it('expands reported settings without duplicating the primary control or leaving an empty menu', () => {
-    const settings = ['mode', 'one', 'two', 'three'].map((id) => ({
-      kind: 'config' as const,
-      id,
-      name: id,
-      current: 'on',
-      choices: [
-        { id, label: 'On', current: true, disabled: false, write: { kind: 'config' as const, id, value: 'on' } },
-      ],
-    }))
-    const [first] = settings
-    expect(expandedAgentControlGroups(settings, first).map((group) => group.id)).toEqual(['one', 'two'])
-    expect(expandedAgentControlGroups(settings).map((group) => group.id)).toEqual(['mode'])
-    expect(expandedAgentControlGroups(settings.slice(0, 1))).toEqual([])
-    expect(expandedAgentControlGroups([{ ...first!, choices: [] }, ...settings.slice(1, 2)])).toEqual([])
-  })
   it.each([en, zh])('distinguishes unsupported sessions from a temporarily unavailable reviewer', (copy) => {
     for (const [view, label] of [
       [{ state: 'ready', model: 'test' }, copy.reviewBadgeReady],
@@ -265,9 +240,9 @@ describe('ACP Agent control presentation', () => {
     }
     const discovery = snapshot({ preselection: true, freshness: 'stale', configOptions: [permission] })
     const primary = primaryAgentControlGroup(agentControlMenuGroups(discovery, t))
-    expect(primary?.choices.map((choice) => [choice.label, choice.disabled])).toEqual([
-      ['Ask before use', false],
-      ['Allow edits', false],
+    expect(primary?.choices.map((choice) => [choice.label, choice.disabled, choice.write])).toEqual([
+      ['modeLabelAsk:{}', false, { kind: 'config', id: 'approval-mode', value: 'ask' }],
+      ['Allow edits', false, { kind: 'config', id: 'approval-mode', value: 'edit' }],
     ])
     expect(agentControlFooter(discovery, t)).toEqual([])
     const stale = snapshot({ freshness: 'stale', editable: false, configOptions: [permission] })
@@ -292,7 +267,7 @@ describe('ACP Agent control presentation', () => {
     ]
     for (const option of unrelated) {
       const groups = agentControlMenuGroups(snapshot({ configOptions: [option] }), t)
-      expect(primaryAgentControlGroup(groups)).toMatchObject({ id: 'mode', current: 'Plan' })
+      expect(primaryAgentControlGroup(groups)).toMatchObject({ id: 'mode', current: 'modeLabelPlan:{}' })
       expect(groups.map((group) => group.kind)).toEqual(option.type === 'boolean' ? ['mode', 'config'] : ['mode'])
     }
   })
@@ -327,7 +302,7 @@ describe('ACP Agent control presentation', () => {
       [true],
       [true, true],
     ])
-    expect(agentControlLabel(value, t)).toBe('agentControlTitle:{} · Auto review')
+    expect(agentControlLabel(value, t)).toBe('agentControlTitle:{} · modeLabelPlan:{}')
     expect(
       agentControlMenuGroups({ ...value, modeWritable: false }, t).every((group) =>
         group.choices.every((choice) => choice.disabled),
@@ -357,9 +332,9 @@ describe('ACP Agent control presentation', () => {
       ],
     })
     for (const dictionary of [en, zh]) {
-      const t = (key: keyof typeof zh) => dictionary[key]
-      expect(agentControlLabel(value, t)).toBe(`${dictionary.agentControlTitle} · Plan`)
-      expect(agentControlMenuGroups(value, t).map(({ kind }) => kind)).toEqual(['mode'])
+      const translate = (key: keyof typeof zh) => dictionary[key]
+      expect(agentControlLabel(value, translate)).toBe(`${dictionary.agentControlTitle} · ${dictionary.modeLabelPlan}`)
+      expect(agentControlMenuGroups(value, translate).map(({ kind }) => kind)).toEqual(['mode'])
     }
   })
 
@@ -419,21 +394,18 @@ describe('ACP Agent control presentation', () => {
       contextUsage: null,
       note: null,
     }
-    expect(agentControlLabel(value, (key) => key)).toBe('agentControlTitle · Plan')
+    expect(agentControlLabel(value, (key) => key)).toBe('agentControlTitle · modeLabelPlan')
     expect(
       agentControlLabel({ ...value, modes: [{ id: 'code', name: 'Code' }], currentModeId: 'code' }, (key) => key),
-    ).toBe('agentControlTitle · Plan')
+    ).toBe('agentControlTitle · modeLabelPlan')
   })
 
-  it('shows Agent mode separately from DSH permissions and context/cumulative cost', () => {
+  it('omits context usage and session cost from the left control footer (moved to bottom AcpContextMeter)', () => {
     const value = snapshot({
       contextUsage: { used: 12, size: 100, percent: 12, cost: { amount: 0.42, currency: 'USD' } },
     })
-    expect(agentControlLabel(value, t)).toBe('agentControlTitle:{} · Plan')
-    expect(agentControlFooter(value, t).map((item) => item.text)).toEqual([
-      'agentContextUsage:{"used":"0.012k","size":"0.1k","percent":12}',
-      'agentSessionCost:{"amount":0.42,"currency":"USD"}',
-    ])
+    expect(agentControlLabel(value, t)).toBe('agentControlTitle:{} · modeLabelPlan:{}')
+    expect(agentControlFooter(value, t)).toEqual([])
   })
 
   it('localizes adapter-owned boolean and fallback labels while preserving Agent names', () => {
@@ -475,9 +447,9 @@ describe('ACP Agent control presentation', () => {
     expect(formatContextTokenCount(1_250_000)).toBe('1.3m')
   })
 
-  it('marks stale last-reported state and omits cost when Agent did not report it', () => {
+  it('marks stale last-reported state in footer without context usage lines', () => {
     const value = snapshot({ freshness: 'stale', contextUsage: { used: 1, size: 2, percent: 50, cost: null } })
-    expect(agentControlFooter(value, t).map((item) => item.id)).toEqual(['context-usage', 'stale'])
+    expect(agentControlFooter(value, t).map((item) => item.id)).toEqual(['stale'])
   })
 
   it('prefers configOptions.mode over the duplicate legacy modes roster', () => {
@@ -521,48 +493,58 @@ describe('ACP Agent control presentation', () => {
     ])
   })
 
-  it('keeps independent settings grouped, selected and read-only when stale', () => {
-    const groups = agentControlMenuGroups(
-      snapshot({
-        freshness: 'stale',
-        configOptions: [
-          {
-            id: 'model',
-            name: 'Model',
-            category: 'model',
-            type: 'select',
-            currentValue: 'm',
-            options: [{ value: 'm', name: 'Model' }],
-          },
-          {
-            id: 'collaboration',
-            name: 'Collaboration mode',
-            type: 'select',
-            currentValue: 'plan',
-            options: [
-              {
-                group: 'work',
-                name: 'Work modes',
-                options: [{ value: 'plan', name: 'Plan', description: 'Plan before acting' }],
-              },
-            ],
-          },
-          { id: 'fast', name: 'Fast mode', type: 'boolean', currentValue: false },
-        ],
-      }),
-      (key) => en[key],
-    )
-    expect(groups.map((group) => group.name)).toEqual(['Mode', 'Collaboration mode', 'Fast mode'])
+  it('keeps independent non-speed settings grouped, selected and read-only when stale, while moving speed to model menu', () => {
+    const value = snapshot({
+      freshness: 'stale',
+      configOptions: [
+        {
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          type: 'select',
+          currentValue: 'm',
+          options: [{ value: 'm', name: 'Model' }],
+        },
+        {
+          id: 'collaboration_mode',
+          name: 'Collaboration mode',
+          type: 'select',
+          currentValue: 'plan',
+          options: [
+            {
+              group: 'work',
+              name: 'Work modes',
+              options: [{ value: 'plan', name: 'Plan', description: 'Plan before acting' }],
+            },
+          ],
+        },
+        { id: 'fast', name: 'Fast mode', type: 'boolean', currentValue: false },
+      ],
+    })
+    const groups = agentControlMenuGroups(value, (key) => en[key])
+    expect(groups.map((group) => group.name)).toEqual([en.agentControlMode, en.collabGroupTitle])
     expect(groups[1]?.choices[0]).toMatchObject({
       current: true,
       disabled: true,
       group: 'Work modes',
-      description: 'Plan before acting',
+      label: en.collabChoicePlan,
+      description: en.collabDescPlan,
+      write: { kind: 'config', id: 'collaboration_mode', value: 'plan' },
     })
-    expect(showAgentToggleName(groups[2]!)).toBe(true)
-    expect(groups[2]?.choices).toMatchObject([
-      { label: 'Off', current: true, write: { kind: 'config', id: 'fast', value: false } },
-      { label: 'On', current: false, write: { kind: 'config', id: 'fast', value: true } },
+    const speed = agentSpeedControlGroup(value, (key) => en[key])
+    expect(speed).toMatchObject({
+      id: 'config:fast',
+      name: en.speedOptionTitle,
+      current: en.speedChoiceStandard,
+    })
+    expect(speed?.choices).toMatchObject([
+      {
+        label: en.speedChoiceStandard,
+        current: true,
+        disabled: true,
+        write: { kind: 'config', id: 'fast', value: false },
+      },
+      { label: en.speedChoiceFast, current: false, disabled: true, write: { kind: 'config', id: 'fast', value: true } },
     ])
   })
 

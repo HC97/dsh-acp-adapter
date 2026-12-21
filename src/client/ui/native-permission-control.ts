@@ -17,6 +17,45 @@ type Props = {
 
 type Visibility = 'native' | 'acp' | 'pending' | 'unverified'
 
+function isUsableModeMenuTrigger(button: HTMLButtonElement): boolean {
+  if (!button.isConnected) return false
+  if (button.disabled || button.getAttribute('aria-disabled') === 'true') return false
+  if (button.hidden || button.closest('[hidden], [inert]') !== null) return false
+  if (
+    typeof button.checkVisibility === 'function' &&
+    !button.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+  )
+    return false
+  return true
+}
+
+/** Find and open the unified ACP mode menu trigger, preferring the active conversation occurrence. */
+export function openAcpModeMenuTrigger(doc: Document | undefined, sessionId: string | undefined): boolean {
+  if (!doc) return false
+  let trigger: HTMLButtonElement | undefined
+  if (sessionId) {
+    const sessionRoot = Array.from(doc.querySelectorAll<HTMLElement>('[data-conversation-session]')).find(
+      (element) => element.dataset.conversationSession === sessionId,
+    )
+    if (sessionRoot) {
+      trigger = Array.from(sessionRoot.querySelectorAll<HTMLButtonElement>('[data-acp-agent-menu-trigger]')).find(
+        isUsableModeMenuTrigger,
+      )
+    }
+  }
+  if (!trigger) {
+    trigger = Array.from(doc.querySelectorAll<HTMLButtonElement>('[data-acp-agent-menu-trigger]')).find(
+      isUsableModeMenuTrigger,
+    )
+  }
+  if (!trigger) return false
+  if (trigger.getAttribute('aria-expanded') !== 'true') {
+    trigger.focus()
+    trigger.click()
+  }
+  return true
+}
+
 function usePermissionRoute({ nativeProps, routes, defaults }: Props): Visibility {
   const { useProjection } = nativeProps as unknown as PropsRuntime<'conversation.input.permission'>
   const model = useProjection('modelSelection')
@@ -49,6 +88,7 @@ interface CommandPopup {
 
 export function NativeCommandPopup(props: Props & { explain(): void }): ReactNode {
   const popup = props.nativeProps.popup as CommandPopup
+  const sessionId = typeof props.nativeProps.sessionId === 'string' ? props.nativeProps.sessionId : undefined
   const command = useSyncExternalStore(popup.state.subscribe, () => popup.state.getSnapshot().command)
   const route = usePermissionRoute(props)
   useLayoutEffect(() => {
@@ -58,9 +98,12 @@ export function NativeCommandPopup(props: Props & { explain(): void }): ReactNod
       popup.state.getSnapshot().command === 'permission'
     ) {
       popup.dismiss({ focusComposer: true })
-      props.explain()
+      const doc = typeof document !== 'undefined' ? document : undefined
+      queueMicrotask(() => {
+        if (!openAcpModeMenuTrigger(doc, sessionId)) props.explain()
+      })
     }
-  }, [popup, command, route, props.explain])
+  }, [popup, command, route, sessionId, props.explain])
   if (route !== 'native' && command === 'permission') return null
   return h(props.Native, props.nativeProps)
 }
