@@ -22,12 +22,20 @@ import {
   type CorrelatedMcpIdentity,
 } from '../../agents/mcp-tool.ts'
 
+function explicitForeignQualifiedMcpTool(value: unknown, serverName: string): boolean {
+  if (typeof value !== 'string') return false
+  if (!value.startsWith('mcp__') && !value.startsWith('mcp:') && !value.startsWith('mcp/')) return false
+  return qualifiedMcpTool(serverName, value) === undefined
+}
+
 function hasExplicitMetaConflict(call: acp.ToolCallUpdate, serverName: string): boolean {
   const metadata = plainToolRecord(call._meta)
   if (metadata === undefined) return false
   if (Object.hasOwn(metadata, 'is_mcp_tool_call') && metadata.is_mcp_tool_call !== true) return true
   if (Object.hasOwn(metadata, 'server') && metadata.server !== serverName) return true
   if (Object.hasOwn(metadata, 'serverName') && metadata.serverName !== serverName) return true
+  if (explicitForeignQualifiedMcpTool(metadata.tool, serverName)) return true
+  if (explicitForeignQualifiedMcpTool(metadata.toolName, serverName)) return true
   if (Object.hasOwn(metadata, 'mcp')) {
     const mcp = plainToolRecord(metadata.mcp)
     if (mcp === undefined) return true
@@ -57,15 +65,13 @@ export function bridgeToolIdentity(
     if (wireProfile === 'antigravity' && isAntigravityInteractionCall(call)) return {}
 
     // Explicit `_meta.mcp` remains scoped to Antigravity so foreign Devin metadata tests stay untouched.
+    // Do NOT short-circuit on generic dispatcher `_meta.toolName` (such as `"call_mcp_tool"`), which
+    // accompanies ordinary MCP dispatcher envelopes (`{ ServerName, ToolName, Arguments }`).
     if (wireProfile === 'antigravity') {
       const agyMeta = antigravityToolIdentity(call, serverName)
       if (agyMeta.tool !== undefined) return agyMeta
       const rawMeta = plainToolRecord(call._meta)
-      if (
-        hasExplicitMetaConflict(call, serverName) ||
-        (rawMeta !== undefined &&
-          ['mcp', 'server', 'serverName', 'tool', 'toolName'].some((k) => Object.hasOwn(rawMeta, k)))
-      ) {
+      if (hasExplicitMetaConflict(call, serverName) || (rawMeta !== undefined && Object.hasOwn(rawMeta, 'mcp'))) {
         return { source: 'antigravity-meta' }
       }
     } else if (wireProfile !== 'devin' && hasExplicitMetaConflict(call, serverName)) {
@@ -107,6 +113,24 @@ export function bridgeToolIdentity(
         tool: qualifiedMcpTool(serverName, call._meta['cognition.ai/toolName'], definitions),
         source: 'devin-meta',
       })
+    }
+    if (wireProfile === 'antigravity' && call.name == null) {
+      const rawMeta = plainToolRecord(call._meta)
+      const metaToolName = rawMeta?.toolName ?? rawMeta?.tool
+      if (typeof metaToolName === 'string') {
+        const metaQualified = qualifiedMcpTool(serverName, metaToolName, definitions)
+        const targetDef = metaQualified === undefined ? undefined : definitions.get(metaQualified)
+        if (
+          metaQualified !== undefined &&
+          targetDef !== undefined &&
+          directMcpArgumentsCompatible(call.rawInput, targetDef.parameters, visible?.get(metaQualified)?.parameters)
+        ) {
+          candidates.push({
+            tool: metaQualified,
+            source: 'antigravity-meta',
+          })
+        }
+      }
     }
     if (typeof call.name === 'string') {
       const qualified = qualifiedMcpTool(serverName, call.name, definitions)

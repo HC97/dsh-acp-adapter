@@ -3555,6 +3555,61 @@ describe('session-owned native Teams MCP bridge', () => {
       name: 'ask_user_question',
       title: 'ask_user_question',
     })
+
+    // Lazy `call_mcp_tool` envelope with `_meta.toolName = "call_mcp_tool"` and initial empty streaming chunk
+    expect(
+      lease.presentTool!({
+        toolCallId: 'agy-lazy-mcp-stream',
+        title: 'MCP Tool',
+        kind: 'execute',
+        rawInput: {},
+        _meta: { toolName: 'call_mcp_tool' },
+      }),
+    ).toMatchObject({
+      title: 'MCP Tool',
+      kind: 'execute',
+    })
+    const lazyMcpAskCall: RequestPermissionRequest = {
+      ...permission(),
+      toolCall: {
+        toolCallId: 'agy-lazy-mcp-stream',
+        title: 'MCP Tool',
+        kind: 'execute',
+        rawInput: {
+          Arguments: { questions: [{ id: 'q1', question: 'Proceed?' }] },
+          ServerName: server.name,
+          ToolName: askUserTool.name,
+          ToolSummary: 'Ask user',
+        },
+        _meta: { toolName: 'call_mcp_tool', autoReview: { approved: false } },
+      },
+    }
+    expect(await lease.inspectPermission!(lazyMcpAskCall)).toMatchObject({
+      reason: 'approval-required',
+      toolName: 'ask_user_question',
+      verifiedToolName: 'ask_user_question',
+      identitySource: 'mcp-input',
+    })
+    expect(lease.presentTool!(lazyMcpAskCall.toolCall)).toMatchObject({
+      name: 'ask_user_question',
+      title: 'ask_user_question',
+      kind: 'other',
+      rawInput: { questions: [{ id: 'q1', question: 'Proceed?' }] },
+    })
+
+    // Foreign MCP server envelope is never misclassified as `bash` by `presentTool`
+    const foreignMcpEnvelope = {
+      toolCallId: 'agy-foreign-mcp-envelope',
+      title: 'MCP Tool',
+      kind: 'execute' as const,
+      rawInput: {
+        Arguments: { repo: 'org/repo' },
+        ServerName: 'github',
+        ToolName: 'list_issues',
+      },
+      _meta: { toolName: 'call_mcp_tool' },
+    }
+    expect(lease.presentTool!(foreignMcpEnvelope)).toEqual(foreignMcpEnvelope)
     expect(
       lease.presentTool!({
         toolCallId: 'agy-native-ask',

@@ -1500,7 +1500,10 @@ export async function createDshToolBridge(
             envelope?.conflict === true ||
             (reportedTool !== undefined && displayed !== reportedTool))) ||
         (identity.source !== undefined && !reportedTool) ||
-        (previousName !== undefined && reportedTool !== undefined && reportedTool !== previousName)
+        (previousName !== undefined &&
+          definitions.has(previousName) &&
+          reportedTool !== undefined &&
+          reportedTool !== previousName)
       if ('sessionUpdate' in call) {
         const file = fileDiffReceipts.claim(
           call.toolCallId,

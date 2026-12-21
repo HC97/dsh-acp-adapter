@@ -1,4 +1,5 @@
 import type * as acp from '@agentclientprotocol/sdk'
+import { isLikelyMcpToolCall } from '../../agents/mcp-tool.ts'
 
 function toPlainRecord(value: unknown): Record<string, unknown> | undefined {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -8,17 +9,21 @@ function toPlainRecord(value: unknown): Record<string, unknown> | undefined {
 
 export type AntigravityNativeToolName = 'bash' | 'read' | 'edit' | 'ask_question'
 
+const SHELL_COMMAND_INPUT_KEYS = ['CommandLine', 'command', 'command_line', 'cmd', 'argv'] as const
+
 export function resolveAntigravityNativeTool(
-  call: Pick<acp.ToolCallUpdate, 'kind' | 'name' | 'title' | 'rawInput'>,
+  call: Pick<acp.ToolCallUpdate, 'kind' | 'name' | 'title' | 'rawInput' | '_meta'>,
 ): AntigravityNativeToolName | undefined {
   const input = toPlainRecord(call.rawInput)
   // Exact displayed names win before any presentation-only inference. In
   // particular, an edit named explicitly by Antigravity stays an edit even if
   // its payload happens to include fields used by another presentation hint.
-  if (call.name === 'bash') return 'bash'
-  if (call.name === 'read' || call.name === 'view_file') return 'read'
+  if (call.name === 'bash' || call.name === 'run_command') return 'bash'
+  if (call.name === 'read' || call.name === 'view_file' || call.name === 'read_file') return 'read'
   if (
     call.name === 'edit' ||
+    call.name === 'edit_file' ||
+    call.name === 'write_file' ||
     call.name === 'client_edit_file' ||
     call.name === 'write_to_file' ||
     call.name === 'replace_file_content' ||
@@ -29,7 +34,10 @@ export function resolveAntigravityNativeTool(
   if (call.title === 'ask_question' || (input !== undefined && 'questions' in input)) {
     return 'ask_question'
   }
-  if (call.kind === 'execute' || (input !== undefined && 'CommandLine' in input)) return 'bash'
+  const hasShellCommandInput = input !== undefined && SHELL_COMMAND_INPUT_KEYS.some((key) => key in input)
+  if (hasShellCommandInput) return 'bash'
+  if (isLikelyMcpToolCall(call)) return undefined
+  if (call.kind === 'execute' && (input === undefined || Object.keys(input).length === 0)) return 'bash'
   if (call.kind === 'read' || (input !== undefined && 'AbsolutePath' in input)) return 'read'
   if (call.kind === 'edit' || (input !== undefined && ('TargetFile' in input || 'TargetContent' in input)))
     return 'edit'

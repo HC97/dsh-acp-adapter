@@ -5221,7 +5221,7 @@ export class AcpProfileAdapter extends LlmAdapter {
       )
     let runtime: AcpProfileRuntime | undefined
     runtime = this.runtimeFactory({
-      ...this.runtimeOptionsFor(sessionId, profile, cwd, outcomes),
+      ...this.runtimeOptionsFor(sessionId, profile, cwd, outcomes, () => runtime),
       onNativeCommandsChanged: () => {
         if (runtime && this.runtimeForSession(sessionId) === runtime) this.controlsChanged?.(sessionId)
       },
@@ -5247,6 +5247,7 @@ export class AcpProfileAdapter extends LlmAdapter {
     profile: AcpStubAgentConfig,
     cwd: string,
     terminalOutcomes: HostTerminalOutcomes,
+    getRuntime?: () => AcpProfileRuntime | undefined,
   ): ConstructorParameters<typeof AcpSessionRuntime>[0] {
     const retired = retiredAgentReason(this.profileId, profile)
     if (retired !== undefined) throw LlmError.fromFailure({ message: retired, code: 'ACP_AGENT_RETIRED' })
@@ -5391,7 +5392,9 @@ export class AcpProfileAdapter extends LlmAdapter {
       ...profilePermissionHandlers(sessionId, profile, runtime, {
         ...(diagnosticTrace && { diagnosticTrace }),
         questions: () => this.resolveQuestions?.(sessionId),
-        sessionModeId: () => effectiveAcpPermissionModeId(this.runtimeForSession(sessionId)),
+        sessionModeId: () =>
+          effectiveAcpPermissionModeId(getRuntime?.() ?? this.runtimeForSession(sessionId)) ??
+          this.sessionControls.fallbackPermissionModeId(sessionId),
         reviewScope: () => this.approvalReview,
         reviewModels: () => checkedReviewModels('devin', profile, this.probeSnapshot(`acp-${this.profileId}`)),
         reviewActivity: this.reviewActivity,

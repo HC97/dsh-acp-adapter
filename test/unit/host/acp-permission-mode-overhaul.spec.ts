@@ -8,7 +8,7 @@ import { AcpProfileAdapter, type AcpProfileRuntime } from '../../../src/host/com
 import type { AcpAgentConfig } from '../../../src/domain/session/agent-config.ts'
 import { DSH_HOST_MCP_SERVER_NAME } from '../../../src/host/tools/bridge.ts'
 import { acpConfigOptionsSnapshot } from '../../../src/protocol/v1/config-options.ts'
-import { createAcpSidecar, type AcpSidecar } from '../../../src/persistence/sidecar.ts'
+import { createAcpSidecar, type AcpBindingData, type AcpSidecar } from '../../../src/persistence/sidecar.ts'
 import {
   createAcpNativePermissionHandler,
   NO_EXTERNAL_POLICY,
@@ -19,6 +19,11 @@ import { effectiveAcpPermissionModeId } from '../../../src/contract/session-mode
 import { hostToolMcpAnnotations, resolveVerifiedHostToolAutoApproval } from '../../../src/contract/supplements.ts'
 import { bridgeToolIdentity } from '../../../src/host/tools/bridge-tool-identity.ts'
 import { ToolDirectoryOwner } from '../../../src/host/tools/tool-directory-owner.ts'
+import { normalizeAntigravityPresentation, resolveAntigravityNativeTool } from '../../../src/host/tools/antigravity.ts'
+import { antigravityPresentationTool } from '../../../src/agents/antigravity.ts'
+import { mcpDispatcherEnvelope } from '../../../src/agents/mcp-tool.ts'
+import { SessionControls } from '../../../src/host/composition/session-controls.ts'
+import { acpOptionsSnapshotOf } from '../../../src/persistence/options-snapshot.ts'
 import { resolvePromptPermission, type PendingPermission } from '../../../src/runtime/session/prompt-permission.ts'
 import type { AcpMcpLease } from '../../../src/runtime/session/mcp-lease.ts'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -782,16 +787,44 @@ describe('ACP permission & mode overhaul', () => {
         presentTool: (call) => {
           const id = identityOf(call)
           const def = id.tool ? definitions.get(id.tool) : undefined
-          if (!def) return call
-          const raw = call.rawInput as Record<string, unknown> | undefined
-          const unwrapped =
-            raw && typeof raw.ServerName === 'string' && 'Arguments' in raw ? raw.Arguments : call.rawInput
+          const envelope = mcpDispatcherEnvelope(call.rawInput, DSH_HOST_MCP_SERVER_NAME, undefined, definitions)
+          let name = def?.name
+          if (name === undefined && wireProfile === 'antigravity') {
+            const pres = antigravityPresentationTool(call, DSH_HOST_MCP_SERVER_NAME, definitions)
+            name =
+              (pres !== undefined && definitions.has(pres) ? pres : undefined) ?? resolveAntigravityNativeTool(call)
+          }
+          if (name === undefined) return call
+          const acceptedEnvelope =
+            envelope !== undefined &&
+            !envelope.conflict &&
+            envelope.unwrapped === true &&
+            envelope.hasArguments === true &&
+            def !== undefined &&
+            envelope.tool === def.name
+              ? envelope
+              : undefined
+          const unwrappedInput = acceptedEnvelope !== undefined ? acceptedEnvelope.arguments : call.rawInput
+          if (wireProfile !== 'antigravity') {
+            return {
+              ...call,
+              ...(acceptedEnvelope !== undefined ? { rawInput: unwrappedInput } : {}),
+              title: name,
+              name,
+              ...(def !== undefined && call.kind === 'execute' ? { kind: 'other' as const } : {}),
+            }
+          }
+          const normalized = normalizeAntigravityPresentation(unwrappedInput, call.rawOutput, call.content, name)
+          const isShell = name === 'bash' || name === 'pwsh'
           return {
             ...call,
-            name: def.name,
-            title: def.name,
-            rawInput: unwrapped,
-            ...(call.kind === 'execute' ? { kind: 'other' as const } : {}),
+            rawInput: normalized.rawInput,
+            rawOutput: normalized.rawOutput,
+            ...(normalized.content !== undefined ? { content: normalized.content } : {}),
+            title: normalized.title?.trim() ? normalized.title : name,
+            name,
+            ...(isShell ? { kind: 'execute' as const } : {}),
+            ...(!isShell && def !== undefined && call.kind === 'execute' ? { kind: 'other' as const } : {}),
           }
         },
         close: async () => lifetime.abort(),
@@ -858,7 +891,16 @@ describe('ACP permission & mode overhaul', () => {
       { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
     ]
 
-    // 1. Lazy `call_mcp_tool` payload (`{ ServerName: "dsh_host", ToolName: "cua_run_code", Arguments: {...} }`, `kind: "execute"`)
+    // 1. Lazy `call_mcp_tool` payload WITH `_meta.toolName = "call_mcp_tool"`, PascalCase `ToolSummary`,
+    //    and an initial empty streaming `tool_call` chunk in `snapshots` (exact live Antigravity ACP v1 trace)
+    agy.snapshots.set('call-cua-1', {
+      toolCallId: 'call-cua-1',
+      title: 'MCP Tool',
+      kind: 'execute',
+      status: 'pending',
+      rawInput: {},
+      _meta: { toolName: 'call_mcp_tool', autoReview: { approved: false } },
+    })
     const cuaLazyRequest: acp.RequestPermissionRequest = {
       sessionId: 'agy-1',
       toolCall: {
@@ -867,12 +909,14 @@ describe('ACP permission & mode overhaul', () => {
         kind: 'execute',
         rawInput: {
           Arguments: {
-            code: "const dshApp = await cua.getApp('com.deepseek.dsh');",
+            code: "const findId = (tree, pattern) => {\n  return tree.split('\\n').find((l) => pattern.test(l))\n}",
             description: 'Inspect DeepSeek Harness windows',
           },
           ServerName: 'dsh_host',
           ToolName: 'cua_run_code',
+          ToolSummary: 'Capture quota popover and trace tab',
         },
+        _meta: { toolName: 'call_mcp_tool', autoReview: { approved: false } },
       },
       options: agyBinaryOptions,
     }
@@ -917,10 +961,16 @@ describe('ACP permission & mode overhaul', () => {
       outcome: { outcome: 'cancelled' },
     })
     expect(agy.binaryApprove).toHaveBeenCalledOnce()
-    const presentedReason = String((agy.binaryApprove.mock.calls[0] as unknown as [{ reason: string }])[0].reason)
+    const downgradedCard = (agy.binaryApprove.mock.calls[0] as unknown as [{ toolName: string; reason: string }])[0]
+    expect(downgradedCard.toolName).toBe('cua_run_code')
+    const presentedReason = String(downgradedCard.reason)
     expect(presentedReason).toContain('cua_run_code')
     expect(presentedReason).toContain('Inspect DeepSeek Harness windows')
+    expect(presentedReason).toContain('代码:\nconst findId = (tree, pattern) => {\n  return tree.split')
+    expect(presentedReason).not.toContain('bash')
     expect(presentedReason).not.toContain('Agent 未提供命令详情')
+    expect(presentedReason).not.toContain('"Arguments"')
+    expect(presentedReason).not.toContain('"ServerName"')
 
     // 4. Spoofing attempts must NOT auto-approve even in `auto` mode
     agy.setMode('auto')
@@ -959,6 +1009,44 @@ describe('ACP permission & mode overhaul', () => {
       }),
     ).toEqual({ outcome: { outcome: 'cancelled' } })
     expect(agy.binaryApprove).toHaveBeenCalledOnce()
+    const foreignMcpCard = (
+      agy.binaryApprove.mock.calls[0] as unknown as [{ toolName: string; reason: string; toolArgs: unknown }]
+    )[0]
+    expect(foreignMcpCard.toolName).toBe('foreign_server/cua_run_code')
+    expect(foreignMcpCard.toolArgs).toEqual({ code: '1+1' })
+    expect(foreignMcpCard.reason).toContain('MCP · foreign_server / cua_run_code')
+    expect(foreignMcpCard.reason).toContain('代码:\n1+1')
+    expect(foreignMcpCard.reason).not.toContain('bash')
+    expect(foreignMcpCard.reason).not.toContain('Agent 未提供命令详情')
+    expect(foreignMcpCard.reason).not.toContain('"Arguments"')
+
+    // 4c. External third-party MCP server with structured non-code arguments renders clean `MCP · github / create_issue`
+    agy.binaryApprove.mockClear()
+    expect(
+      await agy.sendPermission({
+        sessionId: 'agy-1',
+        toolCall: {
+          toolCallId: 'github-mcp-call',
+          title: 'MCP Tool',
+          kind: 'execute',
+          rawInput: {
+            ServerName: 'github',
+            ToolName: 'create_issue',
+            Arguments: { repo: 'org/repo', title: 'Fix approval card' },
+          },
+          _meta: { toolName: 'call_mcp_tool' },
+        },
+        options: agyBinaryOptions,
+      }),
+    ).toEqual({ outcome: { outcome: 'cancelled' } })
+    expect(agy.binaryApprove).toHaveBeenCalledOnce()
+    const githubCard = (agy.binaryApprove.mock.calls[0] as unknown as [{ toolName: string; reason: string }])[0]
+    expect(githubCard.toolName).toBe('github/create_issue')
+    expect(githubCard.reason).toContain('MCP · github / create_issue')
+    expect(githubCard.reason).toContain('参数: {\n  "repo": "org/repo",\n  "title": "Fix approval card"\n}')
+    expect(githubCard.reason).not.toContain('bash')
+    expect(githubCard.reason).not.toContain('Agent 未提供命令详情')
+    expect(githubCard.reason).not.toContain('"Arguments"')
 
     // --- Part B: Codex v2 `session/request_permission` (correlated snapshot + multi-`allow_always` + standalone parallel MCP approval) ---
     const codex = buildWireFixture('codex')
@@ -1055,5 +1143,70 @@ describe('ACP permission & mode overhaul', () => {
       openWorldHint: false,
     })
     expect(hostToolMcpAnnotations('mcp__notion__create_page')).toBeUndefined()
+  })
+
+  it('recovers fallback permission mode from option snapshots for cold-resumed pre-482f412 sessions', async () => {
+    const { sidecar } = tempSidecar('acp-legacy-snapshot-')
+    const owner = {}
+    const binding: AcpBindingData = {
+      provider: 'acp-agy',
+      agentSessionId: 'agy-legacy-session',
+      profileId: 'agy',
+      canonicalCwd: '/workspace',
+      generation: 1,
+      bindingEpoch: 1,
+      establishedAt: 1000,
+      dshCommittedSeq: 2,
+      historyBaseSeq: 0,
+      committedPromptOrdinal: 2,
+      launchFingerprint: { command: 'agy', args: ['--acp'], envKeys: [] },
+      capabilityHash: 'cap-1',
+      configHash: 'cfg-1',
+      protocolVersion: 1,
+      agent: { name: 'antigravity', version: '1.6.1' },
+    }
+    await sidecar.append('legacy-dsh-1' as never, { kind: 'binding', data: binding })
+    const snapshot = acpOptionsSnapshotOf(
+      [
+        {
+          type: 'select',
+          id: 'mode',
+          category: 'mode',
+          name: 'Mode',
+          currentValue: 'auto',
+          options: [
+            { value: 'auto', name: 'Auto' },
+            { value: 'default', name: 'Default' },
+          ],
+        },
+      ],
+      'auto',
+      'fp-1',
+      2000,
+    )
+    await sidecar.writeOptionSnapshot('legacy-dsh-1' as never, snapshot)
+    const controls = new SessionControls('agy', {
+      storage: {
+        readLatestBinding: (id) => sidecar.readLatestBinding(id as never),
+        readOptionSnapshot: (id) => sidecar.readOptionSnapshot(id as never),
+        readModeIntent: (id) => sidecar.readModeIntent(id as never),
+        writeModeIntent: (id, intent) => sidecar.writeModeIntent(id as never, intent),
+        clearModeIntent: (id, intent) => sidecar.clearModeIntent(id as never, intent),
+        readConfirmedMode: (id) => sidecar.readConfirmedMode(id as never),
+        writeConfirmedMode: (id, mode) => sidecar.writeConfirmedMode(id as never, mode),
+        clearConfirmedMode: (id, key) => sidecar.clearConfirmedMode(id as never, key),
+      },
+      runtime: () => undefined,
+      owner: () => owner,
+      sessionOwner: () => owner,
+      handoffPending: () => false,
+      bindingCompatible: async () => true,
+      recovery: async () => undefined,
+      restoreCancelledRuntime: async () => undefined,
+      persistSnapshot: async () => undefined,
+      changed: () => undefined,
+    })
+    expect(await controls.shouldRestoreConfirmedMode('legacy-dsh-1', binding, true)).toBe(false)
+    expect(controls.fallbackPermissionModeId('legacy-dsh-1')).toBe('auto')
   })
 })

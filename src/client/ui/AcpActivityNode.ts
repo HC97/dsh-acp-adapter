@@ -176,6 +176,14 @@ function terminalDetail(row: AcpActivityView, value: unknown): TerminalDetail | 
   const rawInput = record(value.rawInput) ? value.rawInput : undefined
   const rawOutput = record(value.rawOutput) ? value.rawOutput : undefined
   const command = typeof rawInput?.command === 'string' ? rawInput.command : undefined
+  if (
+    command === undefined &&
+    rawInput !== undefined &&
+    typeof (rawInput.ServerName ?? rawInput.serverName ?? rawInput.server) === 'string' &&
+    typeof (rawInput.ToolName ?? rawInput.toolName ?? rawInput.tool) === 'string'
+  ) {
+    return undefined
+  }
   const formatted =
     typeof value.formatted_output === 'string'
       ? value.formatted_output

@@ -11,6 +11,7 @@ import {
 } from '../../contract/permission-policy.ts'
 import { devinChangesPermissionMode } from '../../contract/devin-review.ts'
 import { resolveVerifiedHostToolAutoApproval } from '../../contract/supplements.ts'
+import { parseGenericMcpToolCall, type GenericMcpToolCall } from '../../contract/mcp-call.ts'
 import { isAntigravityInteractionCall } from '../../agents/antigravity.ts'
 import { automaticOnceOption, reviewPermissionRisk, type PermissionRiskReviewer } from './permission-review.ts'
 import type {
@@ -276,14 +277,20 @@ function permissionQuestionDetail(
 ): string | undefined {
   const parts: string[] = []
   const command = displayedCommand(tool, copy)
-  if (tool.kind === 'execute') {
+  const mcpCall = command === undefined ? parseGenericMcpToolCall(tool) : undefined
+  if (tool.kind === 'execute' && mcpCall === undefined) {
     parts.push(
       command === undefined
         ? copy.unknownCommand
         : `${command.label}:\n\n${markdownCodeBlock(visibleCommand(command.value))}`,
     )
   }
-  const detail = permissionInputDetail(tool, command)
+  const detail = permissionInputDetail(
+    mcpCall !== undefined && mcpCall.hasArguments && Object.keys(mcpCall.extraFields).length === 0
+      ? { ...tool, rawInput: mcpCall.arguments }
+      : tool,
+    command,
+  )
   if (detail !== undefined) parts.push(`${copy.details}:\n\n${markdownCodeBlock(detail)}`)
   return parts.length === 0 ? undefined : parts.join('\n\n')
 }
@@ -445,6 +452,24 @@ function filePermissionText(
   }
 }
 
+function formatMcpPermissionHeader(
+  mcpCall: GenericMcpToolCall | undefined,
+  verifiedToolName: string | undefined,
+  isVerifiedNonShellTool: boolean,
+  copy: PermissionCopy,
+): string | undefined {
+  if (isVerifiedNonShellTool && verifiedToolName !== undefined) {
+    const imported = /^mcp__([A-Za-z0-9_.-]{1,64}?)__(.+)$/.exec(verifiedToolName)
+    return imported?.[1] && imported[2] ? copy.mcpServerTool(imported[1], imported[2]) : verifiedToolName
+  }
+  if (mcpCall === undefined) return undefined
+  if (mcpCall.server === 'dsh_host' || mcpCall.server === 'dsh' || /^dshteam_[0-9a-f]{16}$/.test(mcpCall.server)) {
+    const imported = /^mcp__([A-Za-z0-9_.-]{1,64}?)__(.+)$/.exec(mcpCall.tool)
+    return imported?.[1] && imported[2] ? copy.mcpServerTool(imported[1], imported[2]) : mcpCall.tool
+  }
+  return copy.mcpServerTool(mcpCall.server, mcpCall.tool)
+}
+
 /** Keep targets and unknown scope visible; verified Team task prose stays in raw-request details. */
 function permissionFacts(
   tool: acp.RequestPermissionRequest['toolCall'],
@@ -455,7 +480,14 @@ function permissionFacts(
   verifiedToolName?: string,
 ): string {
   const command = displayedCommand(tool, copy)
-  const title = file?.title ?? tool.title ?? tool.name
+  const isVerifiedNonShellTool =
+    verifiedToolName !== undefined &&
+    verifiedToolName !== 'bash' &&
+    verifiedToolName !== 'pwsh' &&
+    !verifiedToolName.startsWith('terminal_')
+  const mcpCall = command === undefined && file === undefined ? parseGenericMcpToolCall(tool) : undefined
+  const mcpHeader = formatMcpPermissionHeader(mcpCall, verifiedToolName, isVerifiedNonShellTool, copy)
+  const title = mcpHeader ?? file?.title ?? tool.title ?? tool.name
   const lines: string[] = []
   if (typeof title === 'string' && title.trim() !== '' && title !== command?.value)
     lines.push(visibleCommand(surface === 'approval' ? redactSecretText(title) : title))
@@ -468,16 +500,21 @@ function permissionFacts(
   if (terminalScope) lines.push(terminalScope)
   // Terminal input can be a keystroke rather than a command. Show it verbatim with its target below.
   const missingInput = verifiedToolName === 'terminal_send' && typeof recordValue(tool.rawInput)?.text !== 'string'
-  const shellExecution =
-    verifiedToolName === undefined ||
-    verifiedToolName === 'bash' ||
-    verifiedToolName === 'pwsh' ||
-    verifiedToolName.startsWith('terminal_')
+  const shellExecution = !isVerifiedNonShellTool && mcpCall === undefined
   if (tool.kind === 'execute' && shellExecution && (!terminalScope || command !== undefined || missingInput)) {
     lines.push(command === undefined ? copy.unknownCommand : `${command.label}: ${visibleCommand(command.value)}`)
   }
 
-  let input = tool.rawInput
+  const structuredMcpTool = isVerifiedNonShellTool || mcpCall !== undefined
+  let input: unknown =
+    mcpCall !== undefined && mcpCall.hasArguments
+      ? Object.keys(mcpCall.extraFields).length === 0
+        ? mcpCall.arguments
+        : {
+            ...(recordValue(mcpCall.arguments) ?? { arguments: mcpCall.arguments }),
+            ...mcpCall.extraFields,
+          }
+      : tool.rawInput
   const record = recordValue(input)
   let directory: string | undefined
   if (record !== undefined) {
@@ -486,9 +523,26 @@ function permissionFacts(
         ? (tool as { readonly [dshTeamPresentation]?: DshTeamPermissionPresentation })[dshTeamPresentation]
         : undefined
     const presented = new Set<string>()
-    if (tool.kind === 'execute' && typeof record.description === 'string') {
-      lines.push(visibleCommand(record.description))
+    if (
+      team === undefined &&
+      (tool.kind === 'execute' || structuredMcpTool) &&
+      typeof record.description === 'string'
+    ) {
+      if (record.description.trim() !== '') lines.push(visibleCommand(record.description.trim()))
       presented.add('description')
+    } else if (team === undefined && mcpCall?.outerSummary !== undefined) {
+      lines.push(visibleCommand(mcpCall.outerSummary))
+    }
+    if (team === undefined && structuredMcpTool && typeof record.code === 'string') {
+      if (record.code.trim() !== '') {
+        const renderedCode = visibleCommand(record.code)
+        lines.push(
+          surface === 'question'
+            ? `${copy.code}:\n\n${markdownCodeBlock(renderedCode)}`
+            : `${copy.code}:\n${renderedCode}`,
+        )
+      }
+      presented.add('code')
     }
     const field = (key: string, label: string): boolean => {
       const value = record[key]
@@ -540,6 +594,8 @@ function permissionFacts(
     input = Object.keys(remaining).length === 0 ? undefined : remaining
   } else if (command !== undefined) {
     input = undefined
+  } else if (mcpCall?.outerSummary !== undefined) {
+    lines.push(visibleCommand(mcpCall.outerSummary))
   }
   const locations = tool.locations?.filter(
     (entry) => !file?.paths.includes(entry.path) || Object.keys(entry).some((key) => key !== 'path'),
@@ -559,8 +615,10 @@ function permissionFacts(
   }
   // Unknown input can itself be the requested scope (for example Codex's
   // additional sandbox permissions). Never move it exclusively into a disclosure.
-  if (input !== undefined)
-    lines.push(`${copy.input}: ${visibleCommand(typeof input === 'string' ? input : JSON.stringify(input, null, 2))}`)
+  if (input !== undefined) {
+    const inputLabel = mcpCall !== undefined ? copy.parameters : copy.input
+    lines.push(`${inputLabel}: ${visibleCommand(typeof input === 'string' ? input : JSON.stringify(input, null, 2))}`)
+  }
   return lines.join('\n')
 }
 
@@ -975,13 +1033,28 @@ export function createAcpNativePermissionHandler(
           ]
             .filter((line) => line !== undefined)
             .join('\n')
+        const mcpCall = parseGenericMcpToolCall(params.toolCall)
+        const resolvedApprovalToolName =
+          deps.verifiedToolName ??
+          (mcpCall !== undefined
+            ? mcpCall.server === 'dsh_host' || mcpCall.server === 'dsh' || /^dshteam_[0-9a-f]{16}$/.test(mcpCall.server)
+              ? mcpCall.tool
+              : `${mcpCall.server}/${mcpCall.tool}`
+            : undefined) ??
+          params.toolCall.name ??
+          params.toolCall.kind ??
+          copy.acpTool
+        const resolvedApprovalArgs =
+          mcpCall !== undefined && mcpCall.hasArguments && Object.keys(mcpCall.extraFields).length === 0
+            ? mcpCall.arguments
+            : params.toolCall.rawInput
         const displayReason = { en: reason(permissionCopy('en')), zh: reason(permissionCopy('zh')) }
         const outcome = await deps.approval.request({
           ...(!deps.syntheticApproval && { requestId: id }),
           agent,
-          toolName: params.toolCall.name ?? params.toolCall.kind ?? copy.acpTool,
+          toolName: resolvedApprovalToolName,
           callId: params.toolCall.toolCallId,
-          ...(params.toolCall.rawInput === undefined ? {} : { toolArgs: params.toolCall.rawInput }),
+          ...(resolvedApprovalArgs === undefined ? {} : { toolArgs: resolvedApprovalArgs }),
           ...(commandLine === undefined ? {} : { commandLine }),
           reason: copy === permissionCopy('zh') ? displayReason.zh : displayReason.en,
           displayReason,

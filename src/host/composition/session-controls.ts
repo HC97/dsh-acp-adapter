@@ -7,7 +7,7 @@ import type {
   AcpAgentModeView as AgentSessionModeView,
 } from '../../contract/remote.ts'
 import { memberModeError } from './delegated-member-mode.ts'
-import { teamModeChoices } from '../../contract/session-modes.ts'
+import { effectiveAcpPermissionModeId, teamModeChoices } from '../../contract/session-modes.ts'
 import { acpConfigOptionKind, acpSelectOption, isAcpModelOrReasoningOption } from '../../contract/config-options.ts'
 import { modeIntentBindingKey } from '../../persistence/sidecar.ts'
 import type {
@@ -86,6 +86,7 @@ interface ConfirmedUserModeSelection extends UserModeChoice {
 /** One adapter instance owns its writes and transient confirmed user choices. */
 export class SessionControls<Runtime extends SessionControlRuntime> {
   private readonly confirmedModes = new Map<string, ConfirmedUserModeSelection>()
+  private readonly snapshotFallbackModes = new Map<string, string>()
   private readonly writes = new Map<string, Promise<void>>()
   private readonly retiringOwners = new WeakMap<object, number>()
   private accepting = true
@@ -94,6 +95,34 @@ export class SessionControls<Runtime extends SessionControlRuntime> {
     private readonly profileId: string,
     private readonly access: SessionControlAccess<Runtime>,
   ) {}
+
+  confirmedPermissionModeId(sessionId: string): string | undefined {
+    const choice = this.confirmedModes.get(sessionId)
+    if (!choice) return undefined
+    if (choice.kind === 'legacy') return choice.id
+    return typeof choice.value === 'string' && choice.value.length > 0 ? choice.value : undefined
+  }
+
+  /** Fallback permission mode only when a cold-resumed runtime omits mode state from its resume response. */
+  fallbackPermissionModeId(sessionId: string): string | undefined {
+    return this.confirmedPermissionModeId(sessionId) ?? this.snapshotFallbackModes.get(sessionId)
+  }
+
+  private recordSnapshotFallbackMode(sessionId: string, snapshot: AcpOptionsSnapshotRecord | undefined): void {
+    if (snapshot === undefined) return
+    const modeId = effectiveAcpPermissionModeId({
+      configOptions: snapshot.options.map((opt) => ({
+        id: opt.id,
+        category: opt.category,
+        type: typeof opt.value === 'boolean' ? 'boolean' : 'select',
+        currentValue: opt.value,
+      })),
+      currentModeId: snapshot.currentModeId,
+      modes: snapshot.modes ?? null,
+    })
+    if (modeId !== undefined) this.snapshotFallbackModes.set(sessionId, modeId)
+    else this.snapshotFallbackModes.delete(sessionId)
+  }
 
   /** Retain the identity of an explicit choice only while this owner and live ACP binding still confirm it. */
   confirmedNativeMode(sessionId: string, runtime: Runtime, binding: AcpBindingData, ownMemberChoice: boolean) {
@@ -302,6 +331,7 @@ export class SessionControls<Runtime extends SessionControlRuntime> {
         message: 'No last-known Agent session controls are available',
         code: 'ACP_SESSION_OPTIONS_UNAVAILABLE',
       })
+    this.recordSnapshotFallbackMode(sessionId, snapshot)
     const configOptions = snapshot.options.map((option) =>
       typeof option.value === 'boolean'
         ? {
@@ -552,6 +582,9 @@ export class SessionControls<Runtime extends SessionControlRuntime> {
       origin,
     }
     this.confirmedModes.set(sessionId, record)
+    const modeId =
+      selection.kind === 'legacy' ? selection.id : typeof selection.value === 'string' ? selection.value : undefined
+    if (modeId) this.snapshotFallbackModes.set(sessionId, modeId)
     return record
   }
 
@@ -800,7 +833,13 @@ export class SessionControls<Runtime extends SessionControlRuntime> {
   ): Promise<boolean> {
     if (binding === undefined) return false
     const mode = await this.loadConfirmedMode(sessionId, binding, this.access.sessionOwner(sessionId))
-    if (mode === undefined) return false
+    if (mode === undefined) {
+      if (coldRestored) {
+        const snapshot = await this.access.storage?.readOptionSnapshot(sessionId).catch(() => undefined)
+        this.recordSnapshotFallbackMode(sessionId, snapshot)
+      }
+      return false
+    }
     return mode.needsRestore || coldRestored
   }
 
@@ -816,6 +855,7 @@ export class SessionControls<Runtime extends SessionControlRuntime> {
 
   forget(sessionId: string): void {
     this.confirmedModes.delete(sessionId)
+    this.snapshotFallbackModes.delete(sessionId)
     void this.access.storage?.clearConfirmedMode?.(sessionId)?.catch(() => undefined)
   }
 
@@ -850,6 +890,7 @@ export class SessionControls<Runtime extends SessionControlRuntime> {
     this.accepting = false
     await Promise.all([...this.writes.values()])
     this.confirmedModes.clear()
+    this.snapshotFallbackModes.clear()
   }
 
   private assertAdmission(owner: object | undefined): void {

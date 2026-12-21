@@ -1,4 +1,20 @@
 import { isDeepStrictEqual } from 'node:util'
+import {
+  isLikelyMcpToolCall,
+  MCP_DISPATCHER_ARG_KEYS,
+  MCP_DISPATCHER_META_KEYS,
+  MCP_DISPATCHER_SERVER_KEYS,
+  MCP_DISPATCHER_TOOL_KEYS,
+  NATIVE_NON_MCP_ENVELOPE_KEYS,
+  normalizeMcpDispatcherArguments,
+  parseGenericMcpToolCall,
+  plainMcpRecord,
+  qualifiedMcpToolName,
+  type GenericMcpToolCall,
+  type KnownMcpToolLookup,
+} from '../contract/mcp-call.ts'
+
+export { isLikelyMcpToolCall, parseGenericMcpToolCall, type GenericMcpToolCall }
 
 /** Peer-specific evidence bound to a tool call in the current prompt. A missing name
  * means the peer supplied conflicting or incomplete identity for that operation. */
@@ -7,48 +23,18 @@ export interface CorrelatedMcpIdentity {
   readonly qualifiedName?: string
 }
 
-export interface KnownToolLookup {
-  has(name: string): boolean
-}
+export type KnownToolLookup = KnownMcpToolLookup
 
 /** Wire evidence is accepted only from ordinary ACP JSON objects. */
-export function plainToolRecord(value: unknown): Record<string, unknown> | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
-  const prototype = Object.getPrototypeOf(value)
-  return prototype === Object.prototype || prototype === null ? (value as Record<string, unknown>) : undefined
-}
+export const plainToolRecord = plainMcpRecord
 
-/**
- * Extract the MCP tool name from a server-qualified function identifier across standard
- * MCP client conventions (`mcp__<server>__<tool>`, `mcp:<server>:<tool>`, `mcp/<server>/<tool>`,
- * and `mcp_<server>_<tool>`). Single-underscore `mcp_<server>_<tool>` checks `knownTools` when
- * supplied so a sibling server whose name starts with `<server>_` is never misattributed.
- */
-export function qualifiedMcpTool(serverName: string, value: unknown, knownTools?: KnownToolLookup): string | undefined {
-  if (typeof value !== 'string' || serverName.length === 0) return undefined
-  for (const prefix of [`mcp__${serverName}__`, `mcp:${serverName}:`, `mcp/${serverName}/`]) {
-    if (value.startsWith(prefix)) {
-      const tool = value.slice(prefix.length)
-      return tool.length > 0 ? tool : undefined
-    }
-  }
-  const singlePrefix = `mcp_${serverName}_`
-  if (value.startsWith(singlePrefix)) {
-    const tool = value.slice(singlePrefix.length)
-    if (tool.length > 0 && (knownTools === undefined || knownTools.has(tool))) return tool
-  }
-  return undefined
-}
+export const qualifiedMcpTool = qualifiedMcpToolName
 
-const DISPATCHER_SERVER_KEYS = ['server', 'serverName', 'ServerName', 'mcpServer', 'mcp_server'] as const
-const DISPATCHER_TOOL_KEYS = ['tool', 'toolName', 'ToolName', 'mcpTool', 'tool_name'] as const
-const DISPATCHER_ARG_KEYS = ['arguments', 'Arguments', 'params', 'Params', 'input', 'Input', 'args', 'Args'] as const
-const DISPATCHER_META_KEYS = ['toolSummary', 'description'] as const
-const DISPATCHER_ALLOWED_KEYS: ReadonlySet<string> = new Set([
-  ...DISPATCHER_SERVER_KEYS,
-  ...DISPATCHER_TOOL_KEYS,
-  ...DISPATCHER_ARG_KEYS,
-  ...DISPATCHER_META_KEYS,
+const DISPATCHER_CORE_AND_META_KEYS: ReadonlySet<string> = new Set([
+  ...MCP_DISPATCHER_SERVER_KEYS,
+  ...MCP_DISPATCHER_TOOL_KEYS,
+  ...MCP_DISPATCHER_ARG_KEYS,
+  ...MCP_DISPATCHER_META_KEYS,
 ])
 
 export interface McpDispatcherEnvelopeMatch {
@@ -92,16 +78,16 @@ export function mcpDispatcherEnvelope(
     return match?.[1] ? { tool: match[1], unwrapped: false } : { conflict: true }
   }
 
-  const presentServerKeys = DISPATCHER_SERVER_KEYS.filter((key) => Object.hasOwn(input, key))
+  const presentServerKeys = MCP_DISPATCHER_SERVER_KEYS.filter((key) => Object.hasOwn(input, key))
   if (presentServerKeys.length === 0) return undefined
 
   for (const key of presentServerKeys) {
     if (typeof input[key] !== 'string' || input[key] !== serverName) return { conflict: true }
   }
 
-  if (Object.keys(input).some((key) => !DISPATCHER_ALLOWED_KEYS.has(key))) return undefined
+  if (Object.keys(input).some((key) => NATIVE_NON_MCP_ENVELOPE_KEYS.has(key))) return { conflict: true }
 
-  const presentToolKeys = DISPATCHER_TOOL_KEYS.filter((key) => Object.hasOwn(input, key))
+  const presentToolKeys = MCP_DISPATCHER_TOOL_KEYS.filter((key) => Object.hasOwn(input, key))
   if (presentToolKeys.length === 0) return { conflict: true }
 
   let resolvedTool: string | undefined
@@ -114,18 +100,20 @@ export function mcpDispatcherEnvelope(
   }
   if (resolvedTool === undefined) return { conflict: true }
 
-  const presentArgKeys = DISPATCHER_ARG_KEYS.filter((key) => Object.hasOwn(input, key))
+  const presentArgKeys = MCP_DISPATCHER_ARG_KEYS.filter((key) => Object.hasOwn(input, key))
   let resolvedArgs: unknown
   for (const [index, key] of presentArgKeys.entries()) {
     if (index === 0) resolvedArgs = input[key]
     else if (!isDeepStrictEqual(resolvedArgs, input[key])) return { conflict: true }
   }
+  const normalizedArgs = presentArgKeys.length > 0 ? normalizeMcpDispatcherArguments(resolvedArgs) : undefined
 
   const isLegacyLowercase = Object.hasOwn(input, 'server') && Object.hasOwn(input, 'tool')
+  const hasUnknownOuterKeys = Object.keys(input).some((key) => !DISPATCHER_CORE_AND_META_KEYS.has(key))
   return {
     tool: resolvedTool,
-    ...(presentArgKeys.length > 0 ? { arguments: resolvedArgs, hasArguments: true } : {}),
-    unwrapped: !isLegacyLowercase,
+    ...(presentArgKeys.length > 0 ? { arguments: normalizedArgs, hasArguments: true } : {}),
+    unwrapped: !isLegacyLowercase && !hasUnknownOuterKeys,
   }
 }
 
