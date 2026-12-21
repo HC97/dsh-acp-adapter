@@ -5,17 +5,36 @@ import type { AgentControlTranslate } from './agent-session-controls.ts'
 import { ScopedModal } from './ScopedModal.ts'
 import css from './NativeCommandDirectory.module.css'
 
+/** DSH built-in slash command names that may intercept matching Agent commands in the composer. */
+export const HOST_BUILTIN_SLASH_COMMANDS: ReadonlySet<string> = new Set([
+  'plan',
+  'compact',
+  'permission',
+  'model',
+  'goal',
+  'export',
+  'feedback',
+  'clear',
+  'help',
+])
+
+export function isHostConflictCommand(name: string): boolean {
+  return HOST_BUILTIN_SLASH_COMMANDS.has(name.trim().toLowerCase())
+}
+
 /** The native peer owns these names, including ones that also name DSH commands. */
 export function NativeCommandDirectory({
   directory,
   owner,
   t,
   close,
+  onSelectCommand,
 }: {
   directory: AcpNativeCommandDirectory
   owner: string
   t: AgentControlTranslate
   close: () => void
+  onSelectCommand?: (command: AcpNativeCommandDirectory['commands'][number]) => void
 }): ReactNode {
   const [query, setQuery] = useState('')
   const needle = query.trim().toLowerCase()
@@ -28,7 +47,7 @@ export function NativeCommandDirectory({
     className: css.dialog!,
     contentClassName: css.content!,
     title: t('agentCommandTitle', { agent: owner }),
-    description: t('agentCommandsReadOnly'),
+    description: t('agentCommandsInsertHint'),
     closeLabel: t('recoveryClose'),
     onClose: close,
     children: h(
@@ -53,19 +72,45 @@ export function NativeCommandDirectory({
             'ul',
             // Scope pending End-key scrolling to the previous results while the search input keeps focus.
             { key: needle, className: css.results, tabIndex: 0, 'aria-label': t('agentCommands') },
-            ...commands.map(([index, command]) =>
-              h(
+            ...commands.map(([index, command]) => {
+              const conflict = isHostConflictCommand(command.name)
+              return h(
                 'li',
                 { key: index },
-                h('code', null, '/' + command.name),
                 h(
-                  'div',
-                  null,
-                  command.description && h('p', null, command.description),
-                  command.inputHint && h('small', null, t('agentCommandHint', { hint: command.inputHint })),
+                  'button',
+                  {
+                    type: 'button',
+                    className: css.commandButton,
+                    'aria-label': t('agentCommandInsertAria', { name: command.name }),
+                    onClick: () => {
+                      onSelectCommand?.(command)
+                      close()
+                    },
+                  },
+                  h(
+                    'span',
+                    { className: css.commandHead },
+                    h('code', null, '/' + command.name),
+                    conflict &&
+                      h(
+                        'span',
+                        {
+                          className: css.conflictBadge,
+                          title: t('agentCommandHostConflictHint', { name: command.name }),
+                        },
+                        t('agentCommandHostConflictBadge'),
+                      ),
+                  ),
+                  h(
+                    'span',
+                    { className: css.commandBody },
+                    command.description && h('span', { className: css.commandDescription }, command.description),
+                    command.inputHint && h('small', null, t('agentCommandHint', { hint: command.inputHint })),
+                  ),
                 ),
-              ),
-            ),
+              )
+            }),
           )
         : h(
             'p',

@@ -59,17 +59,66 @@
   color: var(--dsw-alias-label-secondary);
 }
 
-.results li {
-  display: grid;
-  grid-template-columns: minmax(0, 28%) minmax(0, 1fr);
-  gap: 4px 16px;
-  align-items: baseline;
-  padding: 11px 4px;
-  overflow-wrap: anywhere;
-}
-
 .results li + li {
   border-top: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.commandButton {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: minmax(0, 32%) minmax(0, 1fr);
+  gap: 4px 16px;
+  align-items: baseline;
+  width: 100%;
+  padding: 11px 8px;
+  border: none;
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .commandButton:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.commandButton:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+.commandHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.commandBody {
+  display: block;
+  min-width: 0;
+}
+
+.commandDescription {
+  display: block;
+}
+
+.conflictBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--dsw-alias-bg-module-platform);
+  color: var(--dsw-alias-state-warn-label);
+  font: var(--dsw-font-xxs-12);
+  white-space: nowrap;
 }
 
 .results code {
@@ -78,17 +127,13 @@
   font-weight: 500;
 }
 
-.results p {
-  margin: 0;
-}
-
 .results small {
   display: block;
   font: var(--dsw-font-xxs-12);
   color: var(--dsw-alias-label-secondary);
 }
 
-.results p + small {
+.commandDescription + small {
   margin-top: 2px;
 }
 
@@ -97,7 +142,7 @@
     height: clamp(112px, calc(var(--acp-command-count) * 92px), 448px);
   }
 
-  .results li {
+  .commandButton {
     grid-template-columns: minmax(0, 1fr);
     row-gap: 2px;
   }

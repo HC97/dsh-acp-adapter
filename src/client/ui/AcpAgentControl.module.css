@@ -61,33 +61,11 @@
   line-height: 0;
 }
 
-.summary,
-.more {
-  color: var(--dsw-alias-label-tertiary);
-  font-weight: 400;
-}
-
-.more {
-  flex: none;
-  font-size: 11px;
-}
-
-.summary,
 .triggerLabel {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-/* Preserve the switch state even when a long Agent-provided name is clipped. */
-.toggleLabel {
-  display: flex;
-  gap: 3px;
-}
-.toggleLabel > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .chevron {
@@ -130,19 +108,12 @@
 .menuAnchor {
   display: inline-flex;
   align-items: center;
-  gap: 12px;
   min-width: 0;
   max-width: 100%;
-}
-.menuAnchor [data-acp-expanded-setting] {
-  max-width: 124px;
 }
 
 /* The full setting and value stay available in the tooltip and menu. */
 @container (max-width: 560px) {
-  .menuAnchor {
-    gap: 8px;
-  }
   .trigger:not(.retryTrigger) {
     gap: 3px;
     padding-inline: 4px 2px;
@@ -156,11 +127,7 @@
 }
 @container (max-width: 374px) {
   .trigger:not(.retryTrigger) {
-    max-width: 86px;
-  }
-  .summary,
-  .more {
-    display: none;
+    max-width: 104px;
   }
 }
 @container (max-width: 304px) {
