@@ -964,7 +964,11 @@ function programSubCalls(value: unknown): ToolCallBlock[] {
  * Preserve foreign server names even if a tool looks like a local shell/file operation.
  * Legacy transports prepended the same nonce to both the server and the tool. */
 function activityToolName(name: string, server: unknown) {
-  const qualified = /^mcp__([A-Za-z0-9_.-]{1,64}?)__(.+)$/.exec(name)
+  const qualified =
+    /^mcp__([A-Za-z0-9_.-]{1,64}?)__(.+)$/.exec(name) ??
+    /^mcp:([A-Za-z0-9_.-]{1,64}?):(.+)$/.exec(name) ??
+    /^mcp\/([A-Za-z0-9_.-]{1,64}?)\/(.+)$/.exec(name) ??
+    /^(?:Run\s+)?mcp_(dsh_host|dsh|dshteam_[a-f0-9]{16})_(.+)$/i.exec(name)
   if (qualified && server === undefined) {
     server = qualified[1]
     name = qualified[2]!
@@ -1007,14 +1011,28 @@ export function nativeActivityToolBlock(
       )
     : []
   const raw = detail.rawInput
-  const mcp = record(raw) && typeof raw.tool === 'string' && record(raw.arguments)
-  let input: unknown = mcp ? raw.arguments : raw
+  const mcpLower = record(raw) && typeof raw.tool === 'string' && record(raw.arguments)
+  const mcpCamel =
+    !mcpLower &&
+    record(raw) &&
+    typeof (raw.ToolName ?? raw.toolName) === 'string' &&
+    typeof (raw.ServerName ?? raw.serverName ?? raw.server) === 'string' &&
+    record(raw.Arguments ?? raw.arguments ?? raw.input ?? raw.params)
+  const mcp = mcpLower || mcpCamel
+  const mcpToolName = mcpLower ? String(raw.tool) : mcpCamel ? String(raw.ToolName ?? raw.toolName) : undefined
+  const mcpServerName = mcpLower ? raw.server : mcpCamel ? (raw.ServerName ?? raw.serverName ?? raw.server) : undefined
+  const mcpArgs = mcpLower
+    ? raw.arguments
+    : mcpCamel
+      ? (raw.Arguments ?? raw.arguments ?? raw.input ?? raw.params)
+      : undefined
+  let input: unknown = mcp ? mcpArgs : raw
   const presentation = translateOutput === undefined ? row.presentation : activityTitle(row, translateOutput, value)
   let name = typeof detail.toolName === 'string' ? detail.toolName : presentation
   if (detail.toolSource === 'claude:Edit') name = 'edit'
   else if (detail.toolSource === 'claude:Write') name = 'write'
-  if (mcp) name = String(raw.tool)
-  const reported = activityToolName(name, mcp ? raw.server : undefined)
+  if (mcpToolName !== undefined) name = mcpToolName
+  const reported = activityToolName(name, mcpServerName)
   name = reported.name
   const command = record(input) ? (input.command ?? input.cmd) : undefined
   const terminal = terminalDetail(row, value)

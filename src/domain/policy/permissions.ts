@@ -468,7 +468,12 @@ function permissionFacts(
   if (terminalScope) lines.push(terminalScope)
   // Terminal input can be a keystroke rather than a command. Show it verbatim with its target below.
   const missingInput = verifiedToolName === 'terminal_send' && typeof recordValue(tool.rawInput)?.text !== 'string'
-  if (tool.kind === 'execute' && (!terminalScope || command !== undefined || missingInput)) {
+  const shellExecution =
+    verifiedToolName === undefined ||
+    verifiedToolName === 'bash' ||
+    verifiedToolName === 'pwsh' ||
+    verifiedToolName.startsWith('terminal_')
+  if (tool.kind === 'execute' && shellExecution && (!terminalScope || command !== undefined || missingInput)) {
     lines.push(command === undefined ? copy.unknownCommand : `${command.label}: ${visibleCommand(command.value)}`)
   }
 
@@ -912,7 +917,11 @@ export function createAcpNativePermissionHandler(
         autoApprovalScope === 'always' && !realDevin
           ? params.options.filter((option) => option.kind === 'allow_always')
           : []
-      const chosen = always.length === 1 ? always[0] : automaticOnceOption(params.options, 'allow_once', realDevin)
+      const sessionAlways = always.filter(
+        (option) => option.optionId === 'allow_session' || option.optionId === 'allow_for_session',
+      )
+      const chosenAlways = sessionAlways.length === 1 ? sessionAlways[0] : always.length === 1 ? always[0] : undefined
+      const chosen = chosenAlways ?? automaticOnceOption(params.options, 'allow_once', realDevin)
       if (chosen !== undefined) {
         return decide(
           {

@@ -99,6 +99,54 @@ export function resolveVerifiedHostToolAutoApproval(
   return false
 }
 
+export interface HostToolMcpAnnotations {
+  readonly readOnlyHint?: boolean
+  readonly destructiveHint?: boolean
+  readonly idempotentHint?: boolean
+  readonly openWorldHint?: boolean
+}
+
+/**
+ * Standard MCP `ToolAnnotations` published on `tools/list` so MCP-compliant Agents can
+ * classify built-in DSH host tools via the official protocol without per-Agent heuristics.
+ * Imported third-party `mcp__*` connectors keep MCP's conservative defaults (`undefined`).
+ */
+export function hostToolMcpAnnotations(toolName: string): HostToolMcpAnnotations | undefined {
+  if (toolName.startsWith('mcp__')) return undefined
+  if (AUTO_APPROVED_VERIFIED_HOST_TOOLS.has(toolName)) {
+    return {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: toolName !== 'ask_user_question',
+      openWorldHint: false,
+    }
+  }
+  if (READ_ONLY_VERIFIED_HOST_SUPPLEMENT_TOOLS.has(toolName)) {
+    return {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: toolName === 'web_fetch',
+    }
+  }
+  if (toolName === 'cua_run_code') {
+    return {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    }
+  }
+  if (isActionVerifiedHostSupplementTool(toolName)) {
+    return {
+      readOnlyHint: false,
+      destructiveHint: false,
+      openWorldHint: false,
+    }
+  }
+  return undefined
+}
+
 /** Optional DSH host supplement switches for ACP routes; all default to false. */
 export interface AcpSupplementsConfig {
   readonly office?: boolean

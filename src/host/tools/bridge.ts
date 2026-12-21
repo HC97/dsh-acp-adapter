@@ -45,7 +45,8 @@ import {
   exactCodeBuddyDeferredArguments,
 } from '../../agents/codebuddy.ts'
 import { codexConflictsWithTool, exactCodexMcpArguments } from '../../agents/codex.ts'
-import { plainToolRecord } from '../../agents/mcp-tool.ts'
+import { mcpDispatcherEnvelope, plainToolRecord } from '../../agents/mcp-tool.ts'
+import { hostToolMcpAnnotations } from '../../contract/supplements.ts'
 import { SessionLogOffset, type Session, type SessionEvent } from '@deepseek-ai/dsh-session'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import { toolFilesRecord } from '../../contract/tool-files.ts'
@@ -639,6 +640,7 @@ export async function createDshToolBridge(
     serverName,
     definitions,
     directory,
+    visible,
   )
   const sessions = new Set<Server>()
   const calls = new Set<Promise<unknown>>()
@@ -747,17 +749,21 @@ export async function createDshToolBridge(
         (wireProfile === undefined && readSupplementPolicy?.().runtime === 'antigravity')
       const tools = [...definitions]
         .filter(([, definition]) => directory.isDefinitionLive(definition, false))
-        .map(([name]) => ({
-          name,
-          description: visible.get(name)!.description,
-          inputSchema: {
-            ...visible.get(name)!.parameters,
-            type: 'object' as const,
-          },
-          ...(antigravityPeer && ANTIGRAVITY_EAGER_HOST_TOOLS.has(name)
-            ? { _meta: { 'antigravity/alwaysLoad': true } }
-            : {}),
-        }))
+        .map(([name]) => {
+          const annotations = hostToolMcpAnnotations(name)
+          return {
+            name,
+            description: visible.get(name)!.description,
+            inputSchema: {
+              ...visible.get(name)!.parameters,
+              type: 'object' as const,
+            },
+            ...(annotations === undefined ? {} : { annotations }),
+            ...(antigravityPeer && ANTIGRAVITY_EAGER_HOST_TOOLS.has(name)
+              ? { _meta: { 'antigravity/alwaysLoad': true } }
+              : {}),
+          }
+        })
       if (liveDiagnosticTraceEnabled()) {
         collectLiveDiagnostic(() =>
           emitLiveDiagnostic({
@@ -1478,10 +1484,21 @@ export async function createDshToolBridge(
       // The activity renderer also reads unmarked MCP envelopes. They may
       // contradict a receipt, but must never establish permission identity.
       const input = plainToolRecord(call.rawInput)
-      const displayed = typeof input?.tool === 'string' && plainToolRecord(input.arguments) ? input.tool : undefined
+      const envelope =
+        wireProfile !== 'codebuddy' && wireProfile !== 'devin'
+          ? mcpDispatcherEnvelope(call.rawInput, serverName, undefined, definitions)
+          : undefined
+      const displayed =
+        typeof input?.tool === 'string' && plainToolRecord(input.arguments)
+          ? input.tool
+          : envelope && !envelope.conflict && envelope.hasArguments
+            ? envelope.tool
+            : undefined
       const conflict =
         (displayed !== undefined &&
-          (input?.server !== serverName || (reportedTool !== undefined && displayed !== reportedTool))) ||
+          ((input?.server !== undefined && input.server !== serverName) ||
+            envelope?.conflict === true ||
+            (reportedTool !== undefined && displayed !== reportedTool))) ||
         (identity.source !== undefined && !reportedTool) ||
         (previousName !== undefined && reportedTool !== undefined && reportedTool !== previousName)
       if ('sessionUpdate' in call) {
@@ -1557,11 +1574,26 @@ export async function createDshToolBridge(
       }
       let name = definition?.name ?? (wrapperCall ? undefined : presented.get(call.toolCallId))
       if (name === undefined && wireProfile === 'antigravity') {
-        const tool = antigravityPresentationTool(call, serverName)
+        const tool = antigravityPresentationTool(call, serverName, definitions)
         name = (tool !== undefined && definitions.has(tool) ? tool : undefined) ?? resolveAntigravityNativeTool(call)
       }
       if (name === undefined) return call
       presented.set(call.toolCallId, name)
+      const acceptedEnvelope =
+        envelope !== undefined &&
+        !envelope.conflict &&
+        envelope.unwrapped === true &&
+        envelope.hasArguments === true &&
+        definition !== undefined &&
+        envelope.tool === definition.name
+          ? envelope
+          : undefined
+      const unwrappedInput =
+        acceptedDeferred && deferred.params !== undefined
+          ? deferred.params
+          : acceptedEnvelope !== undefined
+            ? acceptedEnvelope.arguments
+            : call.rawInput
       const presentTeam = (result: acp.ToolCallUpdate): acp.ToolCallUpdate => {
         if (
           !teamContext ||
@@ -1585,20 +1617,27 @@ export async function createDshToolBridge(
       if (wireProfile !== 'antigravity') {
         return presentTeam({
           ...call,
-          ...(acceptedDeferred && deferred.params !== undefined ? { rawInput: deferred.params } : {}),
+          ...((acceptedDeferred && deferred.params !== undefined) || acceptedEnvelope !== undefined
+            ? { rawInput: unwrappedInput }
+            : {}),
           title: name,
           name,
-          ...(name === 'bash' ? { kind: 'execute' as const } : {}),
+          ...(name === 'bash'
+            ? { kind: 'execute' as const }
+            : definition !== undefined && !name.startsWith('terminal_') && call.kind === 'execute'
+              ? { kind: 'other' as const }
+              : {}),
         })
       }
 
       const { rawInput, rawOutput, content, title } = normalizeAntigravityPresentation(
-        call.rawInput,
+        unwrappedInput,
         call.rawOutput,
         call.content,
         name,
       )
 
+      const isShellTool = name === 'bash' || name === 'pwsh' || name.startsWith('terminal_')
       // Same tool title as the native host. Transport capability names stay out of the conversation row.
       return presentTeam({
         ...call,
@@ -1607,11 +1646,25 @@ export async function createDshToolBridge(
         ...(content !== undefined ? { content } : {}),
         title: typeof title === 'string' && title.trim() ? title : name,
         name,
-        ...(name === 'bash' || name === 'pwsh' || name.startsWith('terminal_') ? { kind: 'execute' as const } : {}),
+        ...(isShellTool ? { kind: 'execute' as const } : {}),
         ...(name === 'read' || name === 'read_image' ? { kind: 'read' as const } : {}),
         ...(name === 'edit' || name === 'write' || name === 'str_replace_editor' ? { kind: 'edit' as const } : {}),
         ...(name === 'glob' || name === 'grep' ? { kind: 'search' as const } : {}),
         ...(name === 'web_fetch' || name === 'web_search' ? { kind: 'fetch' as const } : {}),
+        ...(!isShellTool &&
+        definition !== undefined &&
+        call.kind === 'execute' &&
+        name !== 'read' &&
+        name !== 'read_image' &&
+        name !== 'edit' &&
+        name !== 'write' &&
+        name !== 'str_replace_editor' &&
+        name !== 'glob' &&
+        name !== 'grep' &&
+        name !== 'web_fetch' &&
+        name !== 'web_search'
+          ? { kind: 'other' as const }
+          : {}),
       })
     },
     toolControlOutcome(toolCallId) {
@@ -1667,7 +1720,7 @@ export async function createDshToolBridge(
       return directory.permissionSignal(request)
     },
     validatePermissionDecision(request, peerIdentity) {
-      return directory.validatePermission(request, () => definitionOf(request.toolCall, peerIdentity))
+      return directory.validatePermission(request, () => definitionOf(request.toolCall, peerIdentity, request._meta))
     },
     elicitationSignal(request, toolCall) {
       const existing = directory.permissionSignal(request)

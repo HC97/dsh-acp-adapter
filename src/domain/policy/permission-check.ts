@@ -12,8 +12,10 @@ export interface AcpPermissionCheck {
   readonly toolName?: string
   readonly identitySource?:
     | 'codex-input'
+    | 'mcp-input'
     | 'codebuddy-deferred-input'
     | 'name'
+    | 'qualified-title'
     | 'claude-meta'
     | 'devin-meta'
     | 'devin-title'

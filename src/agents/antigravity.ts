@@ -1,5 +1,5 @@
 import type { ToolCallUpdate } from '@agentclientprotocol/sdk'
-import { plainToolRecord, qualifiedMcpTool } from './mcp-tool.ts'
+import { plainToolRecord, qualifiedMcpTool, serverQualifiedTitleTool, type KnownToolLookup } from './mcp-tool.ts'
 
 /** Refined Antigravity wrapper's documented executable override. */
 export const antigravityCompatibility = {
@@ -107,8 +107,14 @@ export function antigravityToolIdentity(
 }
 
 /** An unqualified title may identify a presentation row, never a permission. */
-export function antigravityTitledTool(title: unknown, serverName: string): string | undefined {
+export function antigravityTitledTool(
+  title: unknown,
+  serverName: string,
+  knownTools?: KnownToolLookup,
+): string | undefined {
   if (typeof title !== 'string') return undefined
+  const qualified = serverQualifiedTitleTool(title, serverName, knownTools)
+  if (qualified !== undefined) return qualified
   const prefix = `${serverName}_`
   if (title.startsWith(prefix)) return title.slice(prefix.length)
   const colonPrefix = `mcp:${serverName}:`
@@ -116,14 +122,17 @@ export function antigravityTitledTool(title: unknown, serverName: string): strin
   return undefined
 }
 
-export function antigravityPresentationTool(call: ToolCallUpdate, serverName: string): string | undefined {
-  const name = antigravityTitledTool(call.title, serverName)
+export function antigravityPresentationTool(
+  call: ToolCallUpdate,
+  serverName: string,
+  knownTools?: KnownToolLookup,
+): string | undefined {
+  const name = antigravityTitledTool(call.title, serverName, knownTools)
   return name !== undefined &&
     (call.name == null ||
       call.name === name ||
-      call.name === `mcp__${serverName}__${name}` ||
-      call.name === `${serverName}_${name}` ||
-      call.name === `mcp:${serverName}:${name}`)
+      qualifiedMcpTool(serverName, call.name, knownTools) === name ||
+      call.name === `${serverName}_${name}`)
     ? name
     : undefined
 }

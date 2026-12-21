@@ -389,6 +389,46 @@ describe('ACP presentation normalization into native tool blocks', () => {
       call: { name: 'send_message', argsRaw: '{"target":"repo-codex","message":"Review this repository"}' },
       content: [{ type: 'text', text: 'queued' }],
     })
+
+    const pascalBlock = normalize({
+      toolKind: 'execute',
+      rawInput: {
+        ServerName: 'dsh_host',
+        ToolName: 'cua_run_code',
+        Arguments: { code: '1 + 1', description: 'Check window' },
+      },
+      rawOutput: 'ok',
+    })
+    expect(pascalBlock).toMatchObject({
+      name: 'cua_run_code',
+      call: { name: 'cua_run_code', argsRaw: '{"code":"1 + 1","description":"Check window"}' },
+    })
+
+    const eagerBlock = normalize(
+      {
+        toolKind: 'other',
+        rawInput: { todos: [] },
+        rawOutput: 'updated',
+      },
+      { presentation: 'Run mcp_dsh_host_todo_write' },
+    )
+    expect(eagerBlock).toMatchObject({
+      name: 'todo_write',
+      call: { name: 'todo_write', argsRaw: '{"todos":[]}' },
+    })
+
+    const foreignPascalBlock = normalize({
+      toolKind: 'execute',
+      rawInput: {
+        ServerName: 'github',
+        ToolName: 'create_issue',
+        Arguments: { title: 'Bug' },
+      },
+      rawOutput: 'created',
+    })
+    expect(foreignPascalBlock).toMatchObject({
+      name: 'MCP · github · create_issue',
+    })
   })
 
   it('uses Bash for actual commands and preserves known nonzero exit status', () => {

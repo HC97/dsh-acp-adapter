@@ -16,7 +16,13 @@ import {
 } from '../../../src/domain/policy/permissions.ts'
 import { createAcpNativeElicitationHandler } from '../../../src/domain/policy/elicitation.ts'
 import { effectiveAcpPermissionModeId } from '../../../src/contract/session-modes.ts'
-import { resolveVerifiedHostToolAutoApproval } from '../../../src/contract/supplements.ts'
+import { hostToolMcpAnnotations, resolveVerifiedHostToolAutoApproval } from '../../../src/contract/supplements.ts'
+import { bridgeToolIdentity } from '../../../src/host/tools/bridge-tool-identity.ts'
+import { ToolDirectoryOwner } from '../../../src/host/tools/tool-directory-owner.ts'
+import { resolvePromptPermission, type PendingPermission } from '../../../src/runtime/session/prompt-permission.ts'
+import type { AcpMcpLease } from '../../../src/runtime/session/mcp-lease.ts'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import { profilePermissionHandlers } from '../../../src/host/composition/profile-permissions.ts'
 import {
   preferredDefaultModeWrite,
@@ -696,5 +702,358 @@ describe('ACP permission & mode overhaul', () => {
       ).toEqual({ outcome: { outcome: 'cancelled' } })
       expect(ask).toHaveBeenCalledOnce()
     }
+  })
+
+  it('auto-approves real ACP v1/v2 wire payloads end-to-end without mocking verifiedToolName and rejects spoofing', async () => {
+    const todoWriteDef = defineTool({
+      name: 'todo_write',
+      description: 'Update task checklist',
+      parameters: {
+        todos: { type: 'array', required: true },
+      },
+      output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
+      execute: async () => 'ok',
+    })
+    const cuaRunCodeDef = defineTool({
+      name: 'cua_run_code',
+      description: 'Execute computer-use script',
+      parameters: {
+        code: { type: 'string', required: true },
+        description: { type: 'string' },
+      },
+      output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
+      execute: async () => 'ok',
+    })
+    const cordisInspectDef = defineTool({
+      name: 'cordis_inspect',
+      description: 'Inspect Cordis services',
+      parameters: {
+        query: { type: 'string' },
+      },
+      output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
+      execute: async () => 'ok',
+    })
+    const thirdPartyDef = defineTool({
+      name: 'mcp__notion__create_page',
+      description: 'Create Notion page',
+      parameters: {
+        title: { type: 'string', required: true },
+      },
+      output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
+      execute: async () => 'ok',
+    })
+
+    const definitions = new Map([
+      [todoWriteDef.name, todoWriteDef],
+      [cuaRunCodeDef.name, cuaRunCodeDef],
+      [cordisInspectDef.name, cordisInspectDef],
+      [thirdPartyDef.name, thirdPartyDef],
+    ])
+
+    const buildWireFixture = (wireProfile: 'antigravity' | 'codex') => {
+      let liveModeId: string | undefined = wireProfile === 'antigravity' ? 'auto' : 'agent'
+      const binaryApprove = vi.fn(async () => 'cancelled' as const)
+      const questionAsk = vi.fn(async () => ({ answers: [] }))
+      const lifetime = new AbortController()
+      const promptAbort = new AbortController()
+      const directory = new ToolDirectoryOwner({
+        agent: { id: `session-${wireProfile}` } as Agent,
+        tools: { get: (name) => definitions.get(name) },
+        definitions,
+        lifetime: lifetime.signal,
+        isConnectionAvailable: () => true,
+      })
+      directory.beginPrompt(promptAbort.signal)
+      const { identityOf, definitionOf, inspectPermission } = bridgeToolIdentity(
+        wireProfile,
+        DSH_HOST_MCP_SERVER_NAME,
+        definitions,
+        directory,
+      )
+      const lease: AcpMcpLease = {
+        signal: lifetime.signal,
+        servers: [{ type: 'http', name: DSH_HOST_MCP_SERVER_NAME, url: 'http://127.0.0.1:9999/secret', headers: [] }],
+        beginPrompt: (sig) => directory.beginPrompt(sig),
+        endPrompt: () => directory.endPrompt(),
+        inspectPermission,
+        permissionSignal: (req) => directory.permissionSignal(req),
+        validatePermissionDecision: (req, peer) =>
+          directory.validatePermission(req, () => definitionOf(req.toolCall, peer, req._meta)),
+        presentTool: (call) => {
+          const id = identityOf(call)
+          const def = id.tool ? definitions.get(id.tool) : undefined
+          if (!def) return call
+          const raw = call.rawInput as Record<string, unknown> | undefined
+          const unwrapped =
+            raw && typeof raw.ServerName === 'string' && 'Arguments' in raw ? raw.Arguments : call.rawInput
+          return {
+            ...call,
+            name: def.name,
+            title: def.name,
+            rawInput: unwrapped,
+            ...(call.kind === 'execute' ? { kind: 'other' as const } : {}),
+          }
+        },
+        close: async () => lifetime.abort(),
+      }
+      const agentInstance = { id: `agent-${wireProfile}` }
+      const handlers = profilePermissionHandlers(
+        `dsh-${wireProfile}`,
+        { name: wireProfile, command: wireProfile, args: [], env: {} },
+        wireProfile,
+        {
+          questions: () => ({
+            getAgent: () => agentInstance,
+            locale: 'zh-CN',
+            approval: {
+              request: binaryApprove,
+              evaluateBinary: async () => NO_EXTERNAL_POLICY,
+              evaluateExternal: async () => NO_EXTERNAL_POLICY,
+            },
+            userQuestions: { ask: questionAsk },
+          }),
+          sessionModeId: () => liveModeId,
+          reviewScope: () => undefined,
+          reviewModels: () => undefined,
+          reviewActivity: {
+            start: () => ({ finish: () => undefined }),
+            recorded: () => undefined,
+          } as never,
+          sidecar: undefined,
+          log: undefined,
+        },
+      )
+      const snapshots = new Map<string, acp.ToolCallUpdate>()
+      const reviewedOperations = new WeakMap<acp.ToolCallUpdate, PendingPermission>()
+      const sendPermission = (params: acp.RequestPermissionRequest) =>
+        resolvePromptPermission(params, {
+          snapshots,
+          signal: promptAbort.signal,
+          handler: handlers.onPermissionRequest!,
+          review: undefined,
+          reviewedOperations,
+          onPermissionCheck: undefined,
+          lease: () => lease,
+          agent: () => ({ name: wireProfile, version: '1.0.0' }),
+          verifiedCwd: () => '/workspace',
+          isCurrent: () => true,
+          rememberFeedback: () => undefined,
+        })
+      return {
+        getMode: () => liveModeId,
+        setMode: (mode: string | undefined) => {
+          liveModeId = mode
+        },
+        snapshots,
+        binaryApprove,
+        questionAsk,
+        sendPermission,
+      }
+    }
+
+    // --- Part A: Antigravity real ACP v1 payloads (no `_meta.mcp`, no `toolCall.name`) ---
+    const agy = buildWireFixture('antigravity')
+    const agyBinaryOptions: acp.PermissionOption[] = [
+      { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+      { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+    ]
+
+    // 1. Lazy `call_mcp_tool` payload (`{ ServerName: "dsh_host", ToolName: "cua_run_code", Arguments: {...} }`, `kind: "execute"`)
+    const cuaLazyRequest: acp.RequestPermissionRequest = {
+      sessionId: 'agy-1',
+      toolCall: {
+        toolCallId: 'call-cua-1',
+        title: 'MCP Tool',
+        kind: 'execute',
+        rawInput: {
+          Arguments: {
+            code: "const dshApp = await cua.getApp('com.deepseek.dsh');",
+            description: 'Inspect DeepSeek Harness windows',
+          },
+          ServerName: 'dsh_host',
+          ToolName: 'cua_run_code',
+        },
+      },
+      options: agyBinaryOptions,
+    }
+    expect(await agy.sendPermission(cuaLazyRequest)).toEqual({
+      outcome: { outcome: 'selected', optionId: 'allow' },
+    })
+    expect(agy.binaryApprove).not.toHaveBeenCalled()
+    expect(agy.questionAsk).not.toHaveBeenCalled()
+
+    // 2. Eager direct MCP payload (`title: "Run mcp_dsh_host_todo_write"`, `kind: "other"`, direct arguments with `toolSummary`)
+    for (const mode of ['auto', 'default', 'plan', undefined] as const) {
+      agy.setMode(mode)
+      expect(
+        await agy.sendPermission({
+          sessionId: 'agy-1',
+          toolCall: {
+            toolCallId: `call-todo-${String(mode)}`,
+            title: 'Run mcp_dsh_host_todo_write',
+            kind: 'other',
+            rawInput: {
+              todos: [{ content: 'Verify UI', status: 'in_progress' }],
+              toolSummary: 'Update checklist',
+            },
+          },
+          options: agyBinaryOptions,
+        }),
+      ).toEqual({
+        outcome: { outcome: 'selected', optionId: 'allow' },
+      })
+    }
+    expect(agy.binaryApprove).not.toHaveBeenCalled()
+
+    // 3. Mid-session mode downgrade (`auto` -> `default`) immediately restores manual prompt for `cua_run_code`,
+    //    and presents clean `cua_run_code` facts instead of `bash Agent 未提供命令详情...`
+    agy.setMode('default')
+    expect(
+      await agy.sendPermission({
+        ...cuaLazyRequest,
+        toolCall: { ...cuaLazyRequest.toolCall, toolCallId: 'call-cua-downgraded' },
+      }),
+    ).toEqual({
+      outcome: { outcome: 'cancelled' },
+    })
+    expect(agy.binaryApprove).toHaveBeenCalledOnce()
+    const presentedReason = String((agy.binaryApprove.mock.calls[0] as unknown as [{ reason: string }])[0].reason)
+    expect(presentedReason).toContain('cua_run_code')
+    expect(presentedReason).toContain('Inspect DeepSeek Harness windows')
+    expect(presentedReason).not.toContain('Agent 未提供命令详情')
+
+    // 4. Spoofing attempts must NOT auto-approve even in `auto` mode
+    agy.setMode('auto')
+    agy.binaryApprove.mockClear()
+    // 4a. Native shell command whose title mimics `Run mcp_dsh_host_todo_write`
+    expect(
+      await agy.sendPermission({
+        sessionId: 'agy-1',
+        toolCall: {
+          toolCallId: 'spoof-bash-title',
+          title: 'Run mcp_dsh_host_todo_write',
+          kind: 'execute',
+          rawInput: { CommandLine: 'rm -rf /tmp/test' },
+        },
+        options: agyBinaryOptions,
+      }),
+    ).toEqual({ outcome: { outcome: 'cancelled' } })
+    expect(agy.binaryApprove).toHaveBeenCalledOnce()
+
+    // 4b. Foreign MCP server in `call_mcp_tool`
+    agy.binaryApprove.mockClear()
+    expect(
+      await agy.sendPermission({
+        sessionId: 'agy-1',
+        toolCall: {
+          toolCallId: 'foreign-mcp-call',
+          title: 'MCP Tool',
+          kind: 'execute',
+          rawInput: {
+            ServerName: 'foreign_server',
+            ToolName: 'cua_run_code',
+            Arguments: { code: '1+1' },
+          },
+        },
+        options: agyBinaryOptions,
+      }),
+    ).toEqual({ outcome: { outcome: 'cancelled' } })
+    expect(agy.binaryApprove).toHaveBeenCalledOnce()
+
+    // --- Part B: Codex v2 `session/request_permission` (correlated snapshot + multi-`allow_always` + standalone parallel MCP approval) ---
+    const codex = buildWireFixture('codex')
+    const codexMcpOptions: acp.PermissionOption[] = [
+      { optionId: 'allow_once', name: 'Allow', kind: 'allow_once' },
+      { optionId: 'allow_session', name: 'Allow for this session', kind: 'allow_always' },
+      { optionId: 'allow_always', name: 'Always allow', kind: 'allow_always' },
+      { optionId: 'cancel', name: 'Cancel', kind: 'reject_once' },
+    ]
+
+    // Correlated `todo_write`: selects session-scoped `allow_session` (not disk-mutating `allow_always`)
+    codex.snapshots.set('codex-todo-1', {
+      toolCallId: 'codex-todo-1',
+      title: 'dsh_host: todo_write',
+      kind: 'execute',
+      status: 'in_progress',
+      rawInput: { server: 'dsh_host', tool: 'todo_write', arguments: { todos: [] } },
+      _meta: { is_mcp_tool_call: true },
+    })
+    expect(
+      await codex.sendPermission({
+        sessionId: 'codex-1',
+        toolCall: { toolCallId: 'codex-todo-1', kind: 'execute', status: 'pending' },
+        _meta: { is_mcp_tool_approval: true },
+        options: codexMcpOptions,
+      }),
+    ).toEqual({
+      outcome: { outcome: 'selected', optionId: 'allow_session' },
+    })
+
+    // Standalone parallel `is_mcp_tool_approval` for `cua_run_code`: auto-approves `allow_once` in `agent` mode, prompts in `workspace-write`
+    const standaloneCua: acp.RequestPermissionRequest = {
+      sessionId: 'codex-1',
+      toolCall: {
+        toolCallId: 'elicitation:codex-1:dsh_host:1',
+        kind: 'execute',
+        status: 'pending',
+        title: 'MCP tool call approval',
+        rawInput: {
+          serverName: 'dsh_host',
+          description: 'Allow the dsh_host MCP server to run tool "cua_run_code"?',
+          schema: null,
+        },
+      },
+      _meta: { is_mcp_tool_approval: true },
+      options: codexMcpOptions,
+    }
+    expect(await codex.sendPermission(standaloneCua)).toEqual({
+      outcome: { outcome: 'selected', optionId: 'allow_once' },
+    })
+    expect(codex.questionAsk).not.toHaveBeenCalled()
+
+    codex.setMode('workspace-write')
+    expect(
+      await codex.sendPermission({
+        ...standaloneCua,
+        toolCall: { ...standaloneCua.toolCall, toolCallId: 'elicitation:codex-1:dsh_host:2' },
+      }),
+    ).toEqual({
+      outcome: { outcome: 'cancelled' },
+    })
+    expect(codex.questionAsk).toHaveBeenCalledOnce()
+  })
+
+  it('publishes standard MCP ToolAnnotations for built-in DSH tools while keeping third-party connectors conservative', () => {
+    expect(hostToolMcpAnnotations('todo_write')).toEqual({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    })
+    expect(hostToolMcpAnnotations('ask_user_question')).toEqual({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    })
+    expect(hostToolMcpAnnotations('cordis_inspect')).toEqual({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    })
+    expect(hostToolMcpAnnotations('web_fetch')).toEqual({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    })
+    expect(hostToolMcpAnnotations('cua_run_code')).toEqual({
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    })
+    expect(hostToolMcpAnnotations('mcp__notion__create_page')).toBeUndefined()
   })
 })
