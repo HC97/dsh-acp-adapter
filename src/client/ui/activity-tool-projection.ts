@@ -36,6 +36,52 @@ const GENERIC_MCP_ROUTER_NAME_RE =
 const STREAMING_MCP_TITLE_TOOL_RE = /^(?:(?:Call|Use)\s+)?MCP\s+Tool(?:\s*[:：]\s*|\s+)([A-Za-z0-9_.:/-]+)$/i
 const STREAMING_MCP_TITLE_FROM_RE =
   /^(?:Calling|Running|Invoking|Executing|Call|Run)\s+([A-Za-z0-9_.:/-]+)\s+from\s+([A-Za-z0-9_.-]{1,64})$/i
+const GENERIC_SHELL_SUMMARY_RE =
+  /^(?:(?:run|running|exec|execute|executing)\s+)?(?:(?:a|the)\s+)?(?:bash|sh|zsh|fish|shell|pwsh|powershell|cmd|terminal|command|script)(?:\s+(?:command|tool|activity|execution))?$/i
+const GENERIC_SHELL_SUMMARY_ZH_RE = /^(?:(?:执行|运行)?命令|终端)$/
+const RAW_TOOL_IDENTIFIER_RE = /^[a-z][a-z0-9]*(?:[_-][a-z0-9]+)+$/
+
+function normalizeShellWhitespace(value: string): string {
+  return value.trim().replace(/\s+/g, ' ')
+}
+
+function stripShellSummaryDecoration(value: string): string {
+  let result = value.trim()
+  if ((result.startsWith('`') && result.endsWith('`')) || (result.startsWith('"') && result.endsWith('"'))) {
+    result = result.slice(1, -1).trim()
+  }
+  if (/^\$\s+/.test(result)) result = result.replace(/^\$\s+/, '').trim()
+  result = result.replace(/(?:\.\.\.|…)+$/u, '').trim()
+  return result
+}
+
+function meaningfulShellSummary(candidate: unknown, command: string): string | undefined {
+  if (typeof candidate !== 'string') return undefined
+  const trimmed = candidate.trim()
+  if (trimmed === '') return undefined
+  const normalized = normalizeShellWhitespace(trimmed)
+  if (GENERIC_SHELL_SUMMARY_RE.test(normalized) || GENERIC_SHELL_SUMMARY_ZH_RE.test(normalized)) return undefined
+  if (RAW_TOOL_IDENTIFIER_RE.test(normalized)) return undefined
+  const normalizedCommand = normalizeShellWhitespace(command)
+  if (normalizedCommand === '') return trimmed
+  if (normalized.toLowerCase() === normalizedCommand.toLowerCase()) return undefined
+  const unwrapped = normalizeShellWhitespace(stripShellSummaryDecoration(trimmed))
+  if (unwrapped === '') return undefined
+  if (unwrapped.toLowerCase() === normalizedCommand.toLowerCase()) return undefined
+  if (normalizedCommand.startsWith(unwrapped)) return undefined
+  const withoutRunPrefix = unwrapped.replace(/^(?:run|execute|running|executing)\s+/i, '').trim()
+  if (withoutRunPrefix !== unwrapped) {
+    const cleanCommandCandidate = normalizeShellWhitespace(stripShellSummaryDecoration(withoutRunPrefix))
+    if (
+      cleanCommandCandidate !== '' &&
+      (cleanCommandCandidate.toLowerCase() === normalizedCommand.toLowerCase() ||
+        normalizedCommand.startsWith(cleanCommandCandidate))
+    ) {
+      return undefined
+    }
+  }
+  return trimmed
+}
 
 interface McpActivityCallProbe {
   readonly name?: string | null | undefined
@@ -677,13 +723,26 @@ export function nativeActivityToolBlock(
     name = `${reported.source} · ${name}`
   } else if (typeof command === 'string' && (!mcp || /^(bash|pwsh|exec_command|shell)$/i.test(name))) {
     name = /^(pwsh|powershell)$/i.test(name) ? 'pwsh' : 'bash'
+    const rawInputRecord = record(input) ? input : undefined
+    const summary =
+      meaningfulShellSummary(rawInputRecord?.description, command) ??
+      meaningfulShellSummary(rawInputRecord?.toolSummary, command) ??
+      meaningfulShellSummary(rawInputRecord?.tool_summary, command) ??
+      meaningfulShellSummary(rawInputRecord?.summary, command) ??
+      meaningfulShellSummary(detail.title, command) ??
+      (detail.titleSource === 'adapter-fallback' ? undefined : meaningfulShellSummary(presentation, command))
+    const description =
+      summary ??
+      (detail.titleSource === 'adapter-fallback' && (terminal?.exitCode !== undefined || terminal?.signal !== undefined)
+        ? presentation
+        : undefined)
+    const restInput = rawInputRecord ? { ...rawInputRecord } : {}
+    if (description === undefined && 'description' in restInput) delete restInput.description
     input = {
-      ...(record(input) ? input : {}),
+      ...restInput,
       command,
       ...(terminal?.cwd === undefined ? {} : { workdir: terminal.cwd }),
-      // Native shell results with unknown exit status use the generic body;
-      // do not fabricate a successful exit just to obtain a terminal card.
-      ...(terminal?.exitCode === undefined && terminal?.signal === undefined ? {} : { description: presentation }),
+      ...(description === undefined ? {} : { description }),
     }
   } else if (diffs.length > 0) {
     name = row.display?.hostFileTool ?? (diffs.every((diff) => diff.oldText === null) ? 'write' : 'edit')

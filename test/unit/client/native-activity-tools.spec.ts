@@ -860,4 +860,92 @@ describe('ACP presentation normalization into native tool blocks', () => {
       name: 'bash',
     })
   })
+
+  it('projects human-readable shell summaries into input.description for both running and completed commands', () => {
+    const runningToolSummary = normalize(
+      {
+        toolKind: 'execute',
+        rawInput: {
+          command: 'cd /repo && pnpm test -- --run\necho done',
+          toolSummary: 'Unit test execution',
+        },
+      },
+      { status: 'running', presentation: 'Run command' },
+    )
+    expect(runningToolSummary.name).toBe('bash')
+    expect(runningToolSummary.args.text('description')).toBe('Unit test execution')
+    expect(runningToolSummary.args.text('command')).toBe('cd /repo && pnpm test -- --run\necho done')
+
+    const runningSummaryField = normalize(
+      {
+        toolKind: 'execute',
+        rawInput: {
+          command: 'git status && git diff --stat',
+          summary: 'Inspect working tree status',
+        },
+      },
+      { status: 'running', presentation: 'Terminal' },
+    )
+    expect(runningSummaryField.args.text('description')).toBe('Inspect working tree status')
+
+    const completedNoExitCode = normalize(
+      {
+        toolKind: 'execute',
+        rawInput: { command: 'pnpm build --mode production' },
+        rawOutput: 'built',
+      },
+      { status: 'completed', presentation: 'Build production bundle' },
+    )
+    expect(completedNoExitCode.args.text('description')).toBe('Build production bundle')
+
+    const detailTitle = normalize(
+      {
+        toolKind: 'execute',
+        title: 'Check TypeScript compilation',
+        rawInput: { command: 'tsc --noEmit' },
+      },
+      { status: 'running', presentation: 'bash' },
+    )
+    expect(detailTitle.args.text('description')).toBe('Check TypeScript compilation')
+
+    const rawDescriptionWinsOverGenericPresentation = normalize(
+      {
+        toolKind: 'execute',
+        rawInput: { command: 'vitest run', description: 'Run client unit tests' },
+        rawOutput: { formatted_output: 'ok\n', exit_code: 0 },
+      },
+      { status: 'completed', presentation: 'Run command' },
+    )
+    expect(rawDescriptionWinsOverGenericPresentation.args.text('description')).toBe('Run client unit tests')
+
+    for (const useless of [
+      '',
+      '   ',
+      'bash',
+      'sh',
+      'zsh',
+      'Terminal',
+      'Run command',
+      'command',
+      'run_command',
+      'cd /repo && pnpm test -- --run',
+      'cd /repo && pnpm test...',
+      'cd /repo && pnpm test…',
+      '$ cd /repo && pnpm test...',
+      'Run `cd /repo && pnpm test`',
+    ]) {
+      const block = normalize(
+        {
+          toolKind: 'execute',
+          rawInput: {
+            command: 'cd /repo && pnpm test -- --run\necho done',
+            description: useless,
+          },
+        },
+        { status: 'running', presentation: useless },
+      )
+      expect(block.name).toBe('bash')
+      expect(block.args.has('description')).toBe(false)
+    }
+  })
 })
