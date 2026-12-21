@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ReactElement, ReactNode } from 'react'
 import * as React from 'react'
 import { nativeActivityToolBlock, renderNativeActivityTool } from '../../../src/client/ui/AcpActivityNode.ts'
+import { terminalDetail } from '../../../src/client/ui/activity-tool-projection.ts'
 import { NativeTerminalOutputNotice, type NativeToolOwner } from '../../../src/client/ui/native-tool-renderer.ts'
 import type { AcpActivityView } from '../../../src/contract/remote.ts'
 import { en, zh, type AcpLocaleKey } from '../../../src/client/ui/locales.ts'
@@ -604,5 +605,259 @@ describe('ACP presentation normalization into native tool blocks', () => {
 
   it('refuses to fabricate a native result for an unfinished activity', () => {
     expect(() => normalize({}, { status: 'unfinished' })).toThrow(/cannot be projected as a native tool result/)
+  })
+
+  it('projects agy 1.6.1 call_mcp_tool cua_run_code cleanly across streaming running, arguments, and completed subCalls frames', () => {
+    const renderFactorySlot = vi.fn((_name: string, _props: NativeToolOwner) => 'native-program')
+    const useDisclosure = vi.fn(() => ({ expanded: false, toggle() {}, setExpanded() {} }))
+    const owner = { node: { kind: 'assistant-step', key: 'assistant', data: {} }, useDisclosure, renderFactorySlot }
+
+    // Frame 1: streaming running chunk before rawInput arrives
+    const streamingDetail = {
+      toolKind: 'execute',
+      toolName: 'call_mcp_tool',
+    }
+    const streamingRow: AcpActivityView = {
+      ...row,
+      status: 'running',
+      presentation: 'MCP Tool cua_run_code',
+      rawDetail: JSON.stringify(streamingDetail),
+    }
+    expect(terminalDetail(streamingRow, streamingDetail)).toBeUndefined()
+    const streamingBlock = nativeActivityToolBlock(streamingRow)
+    expect(streamingBlock).toMatchObject({
+      phase: 'start',
+      name: 'cua_run_code',
+      argsRaw: '{}',
+      subCalls: [],
+    })
+    const streamingElement = renderNativeActivityTool(owner as never, streamingRow, (key) => key) as ReactElement
+    expect((streamingElement.type as (props: typeof streamingElement.props) => unknown)(streamingElement.props)).toBe(
+      'native-program',
+    )
+    expect(useDisclosure).not.toHaveBeenCalled()
+
+    // Frame 2: running chunk with ServerName/ToolName/Arguments envelope (object and JSON string)
+    const argPayloads = [
+      { code: 'return 1 + 1', description: 'Check window state' },
+      JSON.stringify({ code: 'return 1 + 1', description: 'Check window state' }),
+    ]
+    for (const Arguments of argPayloads) {
+      const runningDetail = {
+        toolKind: 'execute',
+        toolName: 'call_mcp_tool',
+        rawInput: {
+          ServerName: 'dsh_host',
+          ToolName: 'cua_run_code',
+          Arguments,
+        },
+      }
+      const runningRow: AcpActivityView = {
+        ...row,
+        status: 'running',
+        presentation: 'MCP Tool cua_run_code',
+        rawDetail: JSON.stringify(runningDetail),
+      }
+      expect(terminalDetail(runningRow, runningDetail)).toBeUndefined()
+      const runningBlock = nativeActivityToolBlock(runningRow)
+      expect(runningBlock).toMatchObject({
+        phase: 'start',
+        name: 'cua_run_code',
+      })
+      expect(runningBlock.args.text('code')).toBe('return 1 + 1')
+      expect(runningBlock.args.text('description')).toBe('Check window state')
+    }
+
+    // Frame 3: completed chunk with hostProgramCalls PTC subcall tree
+    const completedDetail = {
+      toolKind: 'execute',
+      toolName: 'call_mcp_tool',
+      rawInput: {
+        ServerName: 'dsh_host',
+        ToolName: 'cua_run_code',
+        Arguments: { code: 'return 1 + 1', description: 'Check window state' },
+      },
+      rawOutput: '2',
+      hostProgramCalls: {
+        rootCallId: 'ptc-root',
+        calls: [
+          { parentCallId: 'ptc-root', callId: 'sub-1', name: 'read', seq: 1, time: 100, isError: false, file: 'a.ts' },
+          { parentCallId: 'sub-1', callId: 'sub-2', name: 'edit', seq: 2, time: 101, isError: false, file: 'a.ts' },
+        ],
+      },
+    }
+    const completedRow: AcpActivityView = {
+      ...row,
+      status: 'completed',
+      presentation: 'MCP Tool cua_run_code',
+      rawDetail: JSON.stringify(completedDetail),
+    }
+    expect(terminalDetail(completedRow, completedDetail)).toBeUndefined()
+    const completedBlock = nativeActivityToolBlock(completedRow)
+    expect(completedBlock).toMatchObject({
+      kind: 'tool-result',
+      name: 'cua_run_code',
+      content: [{ type: 'text', text: '2' }],
+      subCalls: [
+        {
+          callId: 'sub-1',
+          name: 'read',
+          subCalls: [{ callId: 'sub-2', name: 'edit', subCalls: [] }],
+        },
+      ],
+    })
+  })
+
+  it('unifies router envelopes, streaming titles, host bridges, and third-party MCP tools without terminal misclassification', () => {
+    // 1. Host bridge forwarding an external connector (`dsh_host` -> `mcp__linear__list_issues`)
+    const bridgedConnectorDetail = {
+      toolKind: 'execute',
+      toolName: 'call_mcp_tool',
+      rawInput: {
+        server: 'dsh_host',
+        tool: 'mcp__linear__list_issues',
+        arguments: { team: 'ENG' },
+      },
+      rawOutput: 'issues',
+    }
+    expect(terminalDetail(row, bridgedConnectorDetail)).toBeUndefined()
+    expect(normalize(bridgedConnectorDetail)).toMatchObject({
+      name: 'MCP · linear · list_issues',
+      call: { name: 'MCP · linear · list_issues', argsRaw: '{"team":"ENG"}' },
+    })
+
+    // 2. Qualified toolName-only router envelope (`{ toolName: 'mcp__dsh_host__todo_write', params: {...} }`)
+    const qualifiedEnvelopeDetail = {
+      toolKind: 'execute',
+      toolName: 'DeferExecuteTool',
+      rawInput: {
+        toolName: 'mcp__dsh_host__todo_write',
+        params: { todos: [{ id: '1', content: 'Review' }] },
+      },
+      rawOutput: 'saved',
+    }
+    expect(terminalDetail(row, qualifiedEnvelopeDetail)).toBeUndefined()
+    expect(normalize(qualifiedEnvelopeDetail)).toMatchObject({
+      name: 'todo_write',
+      call: { name: 'todo_write', argsRaw: '{"todos":[{"id":"1","content":"Review"}]}' },
+    })
+
+    // 3. Historical `dshteam_<16hex>` bridge with matching nonce and nested connector
+    const legacyNonceDetail = {
+      toolKind: 'execute',
+      rawInput: {
+        server: 'dshteam_0867544f17003968',
+        tool: '0867544f17003968_todo_write',
+        arguments: { todos: [] },
+      },
+    }
+    expect(terminalDetail(row, legacyNonceDetail)).toBeUndefined()
+    expect(normalize(legacyNonceDetail)).toMatchObject({
+      name: 'todo_write',
+      call: { name: 'todo_write', argsRaw: '{"todos":[]}' },
+    })
+
+    const legacyBridgedConnectorDetail = {
+      toolKind: 'execute',
+      rawInput: {
+        server: 'dshteam_0867544f17003968',
+        tool: 'mcp__linear__list_issues',
+        arguments: { team: 'CORE' },
+      },
+    }
+    expect(terminalDetail(row, legacyBridgedConnectorDetail)).toBeUndefined()
+    expect(normalize(legacyBridgedConnectorDetail)).toMatchObject({
+      name: 'MCP · linear · list_issues',
+      call: { name: 'MCP · linear · list_issues', argsRaw: '{"team":"CORE"}' },
+    })
+
+    // 4. Third-party MCP server whose tool is named `bash` with `{ command: 'ls' }`
+    const foreignBashDetail = {
+      toolKind: 'execute',
+      toolName: 'call_mcp_tool',
+      rawInput: {
+        ServerName: 'github',
+        ToolName: 'bash',
+        Arguments: { command: 'ls' },
+      },
+      rawOutput: 'README.md',
+    }
+    expect(terminalDetail(row, foreignBashDetail)).toBeUndefined()
+    expect(normalize(foreignBashDetail)).toMatchObject({
+      name: 'MCP · github · bash',
+      call: { name: 'MCP · github · bash', argsRaw: '{"command":"ls"}' },
+    })
+
+    // 5. Streaming titles (`DeferExecuteTool` + `"MCP Tool ..."` and `"Calling X from <server>"`)
+    const deferStreamingDetail = { toolKind: 'execute', toolName: 'DeferExecuteTool' }
+    const deferStreamingRow: AcpActivityView = {
+      ...row,
+      status: 'running',
+      presentation: 'MCP Tool cua_run_code',
+      rawDetail: JSON.stringify(deferStreamingDetail),
+    }
+    expect(terminalDetail(deferStreamingRow, deferStreamingDetail)).toBeUndefined()
+    expect(nativeActivityToolBlock(deferStreamingRow)).toMatchObject({
+      phase: 'start',
+      name: 'cua_run_code',
+    })
+
+    const callingHostDetail = { toolKind: 'execute', toolName: 'use_mcp_tool' }
+    const callingHostRow: AcpActivityView = {
+      ...row,
+      status: 'running',
+      presentation: 'Calling cua_run_code from dsh',
+      rawDetail: JSON.stringify(callingHostDetail),
+    }
+    expect(terminalDetail(callingHostRow, callingHostDetail)).toBeUndefined()
+    expect(nativeActivityToolBlock(callingHostRow)).toMatchObject({
+      phase: 'start',
+      name: 'cua_run_code',
+    })
+
+    const callingForeignRow: AcpActivityView = {
+      ...row,
+      status: 'running',
+      presentation: 'Calling bash from github',
+      rawDetail: JSON.stringify(callingHostDetail),
+    }
+    expect(terminalDetail(callingForeignRow, callingHostDetail)).toBeUndefined()
+    expect(nativeActivityToolBlock(callingForeignRow)).toMatchObject({
+      phase: 'start',
+      name: 'MCP · github · bash',
+    })
+
+    // 6. Legacy persisted server-less `{ tool, arguments }` envelope
+    const serverLessDetail = {
+      toolKind: 'execute',
+      rawInput: { tool: 'send_message', arguments: { target: 'peer', message: 'hi' } },
+      rawOutput: 'sent',
+    }
+    expect(terminalDetail(row, serverLessDetail)).toBeUndefined()
+    expect(normalize(serverLessDetail)).toMatchObject({
+      name: 'send_message',
+      call: { name: 'send_message', argsRaw: '{"target":"peer","message":"hi"}' },
+    })
+
+    // 7. Genuine shell commands remain terminal blocks even when their title resembles a streaming phrase
+    const realShellDetail = {
+      toolKind: 'execute',
+      rawInput: { command: 'ls -la', cwd: '/work' },
+      rawOutput: 'total 0',
+      exitCode: 0,
+    }
+    const realShellRow: AcpActivityView = {
+      ...row,
+      presentation: 'Calling ls from github',
+      rawDetail: JSON.stringify(realShellDetail),
+    }
+    expect(terminalDetail(realShellRow, realShellDetail)).toMatchObject({
+      command: 'ls -la',
+      cwd: '/work',
+      exitCode: 0,
+    })
+    expect(nativeActivityToolBlock(realShellRow)).toMatchObject({
+      name: 'bash',
+    })
   })
 })
