@@ -15,6 +15,8 @@ import { codexMcpInput, codexElicitationTool, codexConflictsWithTool } from '../
 import { devinTitledTool, devinToolTitleHint } from '../../agents/devin.ts'
 import {
   directMcpArgumentsCompatible,
+  explicitForeignQualifiedMcpTool,
+  isOuterRouterNameConflicting,
   mcpDispatcherEnvelope,
   plainToolRecord,
   qualifiedMcpTool,
@@ -22,13 +24,7 @@ import {
   type CorrelatedMcpIdentity,
 } from '../../agents/mcp-tool.ts'
 
-function explicitForeignQualifiedMcpTool(value: unknown, serverName: string): boolean {
-  if (typeof value !== 'string') return false
-  if (!value.startsWith('mcp__') && !value.startsWith('mcp:') && !value.startsWith('mcp/')) return false
-  return qualifiedMcpTool(serverName, value) === undefined
-}
-
-function hasExplicitMetaConflict(call: acp.ToolCallUpdate, serverName: string): boolean {
+export function hasExplicitMetaConflict(call: acp.ToolCallUpdate, serverName: string): boolean {
   const metadata = plainToolRecord(call._meta)
   if (metadata === undefined) return false
   if (Object.hasOwn(metadata, 'is_mcp_tool_call') && metadata.is_mcp_tool_call !== true) return true
@@ -47,6 +43,12 @@ function hasExplicitMetaConflict(call: acp.ToolCallUpdate, serverName: string): 
     if (Object.hasOwn(mcp, 'tool') && Object.hasOwn(mcp, 'toolName') && mcp.tool !== mcp.toolName) return true
   }
   return false
+}
+
+interface IdentityCandidate {
+  readonly tool: string | undefined
+  readonly source: AcpPermissionCheck['identitySource']
+  readonly routerEnvelope?: boolean
 }
 
 /** Resolve wire evidence against the advertised directory of this specific connection. */
@@ -79,32 +81,69 @@ export function bridgeToolIdentity(
     }
 
     const meta = call._meta?.claudeCode as { toolName?: unknown } | undefined
-    const candidates: Array<{ tool: string | undefined; source: AcpPermissionCheck['identitySource'] }> = []
+    const candidates: IdentityCandidate[] = []
     if (peerIdentity) {
       candidates.push({
         tool: qualifiedMcpTool(serverName, peerIdentity.qualifiedName, definitions),
         source: peerIdentity.source,
       })
     }
-    const deferred = wireProfile === 'codebuddy' ? codeBuddyDeferredInput(call, serverName) : undefined
-    if (deferred) candidates.push({ tool: deferred.tool, source: 'codebuddy-deferred-input' })
+
+    // Shape B: Protocol-level Router/Dispatcher envelopes (explicit `{ server, tool, args }`
+    // or qualified `{ toolName: "mcp__<server>__<tool>", params }` or standalone approval).
+    const deferred = wireProfile === 'codebuddy' ? codeBuddyDeferredInput(call, serverName, definitions) : undefined
+    if (deferred !== undefined) {
+      if (deferred.tool !== undefined && deferred.params !== undefined) {
+        const targetDef = definitions.get(deferred.tool)
+        if (
+          targetDef !== undefined &&
+          Object.keys(deferred.params).length > 0 &&
+          !directMcpArgumentsCompatible(deferred.params, targetDef.parameters, visible?.get(deferred.tool)?.parameters)
+        ) {
+          return { source: 'codebuddy-deferred-input' }
+        }
+      }
+      candidates.push({ tool: deferred.tool, source: 'codebuddy-deferred-input', routerEnvelope: true })
+    }
 
     if (wireProfile === 'codex' || wireProfile === 'codebuddy') {
       const input = codexMcpInput(call, serverName)
-      if (input) candidates.push({ tool: input.tool, source: 'codex-input' })
+      if (input) candidates.push({ tool: input.tool, source: 'codex-input', routerEnvelope: true })
     }
 
-    if (wireProfile !== 'codebuddy' && wireProfile !== 'devin') {
-      const envelope = mcpDispatcherEnvelope(call.rawInput, serverName, requestMeta, definitions)
+    if (wireProfile !== 'devin') {
+      const allowMissingArguments =
+        wireProfile !== 'codebuddy' && plainToolRecord(call._meta)?.is_mcp_tool_call === true
+      const envelope = mcpDispatcherEnvelope(call.rawInput, serverName, requestMeta, definitions, {
+        allowMissingArguments,
+      })
       if (envelope !== undefined) {
-        const source: AcpPermissionCheck['identitySource'] = wireProfile === 'codex' ? 'codex-input' : 'mcp-input'
+        const source: AcpPermissionCheck['identitySource'] =
+          wireProfile === 'codebuddy' && envelope.qualifiedToolEnvelope
+            ? 'codebuddy-deferred-input'
+            : wireProfile === 'codex'
+              ? 'codex-input'
+              : 'mcp-input'
         if (envelope.conflict) return { source }
-        if (envelope.tool !== undefined && !candidates.some((c) => c.source === 'codex-input')) {
-          candidates.push({ tool: envelope.tool, source })
+        if (envelope.tool !== undefined) {
+          const targetDef = definitions.get(envelope.tool)
+          const argsRecord = envelope.hasArguments ? plainToolRecord(envelope.arguments) : undefined
+          if (
+            targetDef !== undefined &&
+            argsRecord !== undefined &&
+            Object.keys(argsRecord).length > 0 &&
+            !directMcpArgumentsCompatible(argsRecord, targetDef.parameters, visible?.get(envelope.tool)?.parameters)
+          ) {
+            return { source }
+          }
+          if (!candidates.some((c) => c.source === source)) {
+            candidates.push({ tool: envelope.tool, source, routerEnvelope: true })
+          }
         }
       }
     }
 
+    // Shape A: Direct & `_meta` qualified MCP tool calls.
     if (meta?.toolName != null) {
       candidates.push({ tool: qualifiedMcpTool(serverName, meta.toolName, definitions), source: 'claude-meta' })
     }
@@ -134,7 +173,7 @@ export function bridgeToolIdentity(
     }
     if (typeof call.name === 'string') {
       const qualified = qualifiedMcpTool(serverName, call.name, definitions)
-      if (qualified !== undefined || call.name.startsWith('mcp__')) {
+      if (qualified !== undefined || explicitForeignQualifiedMcpTool(call.name, serverName)) {
         candidates.push({ tool: qualified, source: 'name' })
       }
     }
@@ -173,21 +212,24 @@ export function bridgeToolIdentity(
       return call.name == null ? {} : { source: 'name' }
     }
     // A CodeBuddy connection may also send ordinary ACP-qualified calls; keep
-    // that pre-existing exact-name path. Codex metadata alone is not a
-    // substitute for CodeBuddy's deferred envelope on this runtime.
+    // that pre-existing exact-name path. Missing-argument Codex metadata alone
+    // is not a substitute for a concrete Router envelope on CodeBuddy.
     if (
       wireProfile === 'codebuddy' &&
       deferred === undefined &&
+      first.source === 'codex-input' &&
       !candidates.some((candidate) => candidate.source === 'name')
     )
       return { source: first.source }
+    const hasRouterCandidate = candidates.some((candidate) => candidate.routerEnvelope === true)
     if (
       first.tool === undefined ||
       candidates.some((candidate) => candidate.tool !== first.tool) ||
-      (call.name != null &&
-        call.name !== first.tool &&
-        qualifiedMcpTool(serverName, call.name, definitions) !== first.tool &&
-        !(wireProfile === 'codebuddy' && deferred !== undefined && call.name === 'DeferExecuteTool'))
+      (hasRouterCandidate
+        ? isOuterRouterNameConflicting(call.name, first.tool, serverName, definitions)
+        : call.name != null &&
+          call.name !== first.tool &&
+          qualifiedMcpTool(serverName, call.name, definitions) !== first.tool)
     )
       return { source: first.source }
     return { tool: first.tool, source: first.source }
@@ -201,7 +243,7 @@ export function bridgeToolIdentity(
     return tool === undefined ? undefined : definitions.get(tool)
   }
   const elicitationTarget = (request: acp.CreateElicitationRequest, call: acp.ToolCallUpdate | undefined) => {
-    const tool = wireProfile === 'codex' ? codexElicitationTool(request, call, serverName) : undefined
+    const tool = wireProfile === 'codex' ? codexElicitationTool(request, call, serverName, definitions) : undefined
     return tool === undefined ? undefined : definitions.get(tool)
   }
   const inspectPermission: NonNullable<AcpMcpLease['inspectPermission']> = async (request, peerIdentity) => {
@@ -268,8 +310,8 @@ export function bridgeToolIdentity(
       source !== undefined &&
       source !== 'devin-title' &&
       source !== 'antigravity-title' &&
-      !(wireProfile === 'codebuddy' && codeBuddyConflictsWithTool(call, serverName, definition.name)) &&
-      !(wireProfile === 'codex' && codexConflictsWithTool(call, serverName, definition.name))
+      !(wireProfile === 'codebuddy' && codeBuddyConflictsWithTool(call, serverName, definition.name, definitions)) &&
+      !(wireProfile === 'codex' && codexConflictsWithTool(call, serverName, definition.name, request._meta))
     return {
       ...facts,
       toolName: definition.name,

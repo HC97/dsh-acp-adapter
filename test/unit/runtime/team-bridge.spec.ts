@@ -2237,6 +2237,55 @@ describe('session-owned native Teams MCP bridge', () => {
         expect(Reflect.get(envelope('changed', 'foreign', 'bash'), hostProgramCalls)).toBeNull()
         expect(claim('changed', changed)).toBeUndefined()
         expect(claim('call-error', failed)).toBeDefined()
+        // Multi-frame streaming router call (e.g. agy 1.6.1 `call_mcp_tool`): Frame 1 carries
+        // the router envelope, Frame 2 repeats `name: 'call_mcp_tool'` without `rawInput` and
+        // delivers the ProgramCallReceipts token. Frame 2 must claim the tree without conflict.
+        const streamed = await client.callTool({
+          name: RUN_CODE_NAME,
+          arguments: { code: 'two reads', description: 'Router streaming tree' },
+        })
+        const frame1 = lease.presentTool!({
+          toolCallId: 'agy-router-ptc',
+          kind: 'execute',
+          name: 'call_mcp_tool',
+          title: `MCP Tool ${RUN_CODE_NAME}`,
+          rawInput: {
+            ServerName: server.name,
+            ToolName: RUN_CODE_NAME,
+            Arguments: { code: 'two reads', description: 'Router streaming tree' },
+          },
+        })
+        expect(frame1).toMatchObject({
+          name: RUN_CODE_NAME,
+          title: RUN_CODE_NAME,
+          kind: 'other',
+          rawInput: { code: 'two reads', description: 'Router streaming tree' },
+        })
+        const frame2 = lease.presentTool!({
+          toolCallId: 'agy-router-ptc',
+          kind: 'execute',
+          name: 'call_mcp_tool',
+          status: 'completed',
+          rawOutput: streamed,
+        })
+        expect(frame2).toMatchObject({
+          name: RUN_CODE_NAME,
+          title: RUN_CODE_NAME,
+          kind: 'other',
+          status: 'completed',
+        })
+        expect(Reflect.get(frame2, hostProgramCalls)).toMatchObject({
+          calls: [
+            expect.objectContaining({ name: 'file_read', isError: false }),
+            expect.objectContaining({ name: 'file_read', isError: false }),
+          ],
+        })
+        const frame3Mutated = lease.presentTool!({
+          toolCallId: 'agy-router-ptc',
+          name: 'call_mcp_tool',
+          rawInput: { ServerName: 'foreign', ToolName: 'bash', Arguments: {} },
+        })
+        expect(Reflect.get(frame3Mutated, hostProgramCalls)).toBeNull()
         lease.endPrompt({ stopReason: 'end_turn' })
         expect(claim('call-error', failed)).toBeUndefined()
         lease.beginPrompt(new AbortController().signal)
@@ -2566,7 +2615,12 @@ describe('session-owned native Teams MCP bridge', () => {
         rawInput: { toolName: `mcp__${generic.server.name}__${name}`, params: {} },
       },
     }
-    expect(await generic.lease.inspectPermission!(genericWrapper)).toMatchObject({ reason: 'identity-unmatched' })
+    expect(await generic.lease.inspectPermission!(genericWrapper)).toMatchObject({
+      reason: 'approval-required',
+      toolName: name,
+      verifiedToolName: name,
+      identitySource: 'mcp-input',
+    })
     expect((await generic.lease.inspectPermission!(genericWrapper)).response).toBeUndefined()
 
     expect(await ask.lease.inspectPermission!(deferred('another_server'))).toMatchObject({

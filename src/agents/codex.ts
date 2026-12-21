@@ -1,6 +1,11 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { ToolCallUpdate, CreateElicitationRequest } from '@agentclientprotocol/sdk'
-import { plainToolRecord } from './mcp-tool.ts'
+import {
+  isOuterRouterNameConflicting,
+  mcpDispatcherEnvelope,
+  plainToolRecord,
+  type KnownToolLookup,
+} from './mcp-tool.ts'
 
 /** Identifies the AIR wire format only. Each historical child still needs replay verification. */
 export function isCodexMessageForkPeer(
@@ -43,6 +48,7 @@ export function codexElicitationTool(
   request: CreateElicitationRequest,
   call: ToolCallUpdate | undefined,
   serverName: string,
+  knownTools?: KnownToolLookup,
 ): string | undefined {
   const form = request as { toolCallId?: unknown }
   if (
@@ -53,9 +59,12 @@ export function codexElicitationTool(
     call.toolCallId !== form.toolCallId
   )
     return undefined
-  const tool = codexMcpInput(call, serverName)?.tool
-  if (!tool || (call.name != null && call.name !== tool && call.name !== `mcp__${serverName}__${tool}`))
-    return undefined
+  const envelope = mcpDispatcherEnvelope(call.rawInput, serverName, request._meta, knownTools, {
+    allowMissingArguments: plainToolRecord(call._meta)?.is_mcp_tool_call === true,
+  })
+  const tool =
+    envelope !== undefined ? (envelope.conflict ? undefined : envelope.tool) : codexMcpInput(call, serverName)?.tool
+  if (!tool || isOuterRouterNameConflicting(call.name, tool, serverName, knownTools)) return undefined
   if (call._meta?.claudeCode != null || call._meta?.['cognition.ai/toolName'] != null || call._meta?.mcp != null)
     return undefined
   return tool
@@ -88,12 +97,38 @@ export function codexElicitationPolicyAvailable(
   )
 }
 
-export function codexConflictsWithTool(call: ToolCallUpdate, serverName: string, tool: string): boolean {
+export function codexConflictsWithTool(
+  call: ToolCallUpdate,
+  serverName: string,
+  tool: string,
+  requestMeta?: unknown,
+): boolean {
   const input = plainToolRecord(call.rawInput)
-  return (
-    (input !== undefined &&
-      ((Object.hasOwn(input, 'server') && input.server !== serverName) ||
-        (Object.hasOwn(input, 'tool') && input.tool !== tool))) ||
-    (call._meta != null && Object.hasOwn(call._meta, 'is_mcp_tool_call') && call._meta.is_mcp_tool_call !== true)
-  )
+  if (input !== undefined) {
+    const isStandaloneApprovalShape =
+      Object.hasOwn(input, 'serverName') &&
+      Object.keys(input).every((key) => key === 'serverName' || key === 'description' || key === 'schema')
+    if (isStandaloneApprovalShape) {
+      if (input.serverName !== serverName) return true
+      const envelope = mcpDispatcherEnvelope(
+        input,
+        serverName,
+        requestMeta ?? { is_mcp_tool_approval: true },
+        undefined,
+        { allowMissingArguments: true },
+      )
+      if (envelope?.conflict || (envelope?.tool !== undefined && envelope.tool !== tool)) return true
+    } else {
+      const envelope = mcpDispatcherEnvelope(input, serverName, requestMeta, undefined, { allowMissingArguments: true })
+      if (envelope !== undefined) {
+        if (envelope.conflict || (envelope.tool !== undefined && envelope.tool !== tool)) return true
+      } else if (
+        (Object.hasOwn(input, 'server') && input.server !== serverName) ||
+        (Object.hasOwn(input, 'tool') && input.tool !== tool)
+      ) {
+        return true
+      }
+    }
+  }
+  return call._meta != null && Object.hasOwn(call._meta, 'is_mcp_tool_call') && call._meta.is_mcp_tool_call !== true
 }

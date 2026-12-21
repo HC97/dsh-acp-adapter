@@ -37,12 +37,60 @@ const DISPATCHER_CORE_AND_META_KEYS: ReadonlySet<string> = new Set([
   ...MCP_DISPATCHER_META_KEYS,
 ])
 
+/** Explicit native shell/filesystem function names that must never be accepted as an outer MCP router wrapper. */
+export const NATIVE_OUTER_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'bash',
+  'pwsh',
+  'run_command',
+  'exec_command',
+  'read_file',
+  'view_file',
+  'write_file',
+  'write_to_file',
+  'edit_file',
+  'replace_file_content',
+  'apply_patch',
+])
+
+export function explicitForeignQualifiedMcpTool(value: unknown, serverName: string): boolean {
+  if (typeof value !== 'string') return false
+  if (!value.startsWith('mcp__') && !value.startsWith('mcp:') && !value.startsWith('mcp/')) return false
+  return qualifiedMcpTool(serverName, value) === undefined
+}
+
+/**
+ * When `rawInput` is verified as a protocol-level MCP router envelope targeting `serverName` and `targetTool`,
+ * allow any generic outer router function name (e.g. `call_mcp_tool`, `DeferExecuteTool`, `use_mcp_tool`,
+ * `invoke_mcp`) and reject only explicit identity conflicts.
+ */
+export function isOuterRouterNameConflicting(
+  outerName: string | null | undefined,
+  targetTool: string,
+  serverName: string,
+  knownTools?: KnownToolLookup,
+): boolean {
+  if (outerName == null || outerName === targetTool) return false
+  if (explicitForeignQualifiedMcpTool(outerName, serverName)) return true
+  const qualified = qualifiedMcpTool(serverName, outerName, knownTools)
+  if (qualified !== undefined) return qualified !== targetTool
+  if (knownTools?.has(outerName)) return true
+  if (NATIVE_OUTER_TOOL_NAMES.has(outerName)) return true
+  return false
+}
+
+export interface McpDispatcherEnvelopeOptions {
+  /** Allow an envelope with no argument field (e.g. non-CodeBuddy `_meta.is_mcp_tool_call === true` pre-notification). */
+  readonly allowMissingArguments?: boolean
+}
+
 export interface McpDispatcherEnvelopeMatch {
   readonly tool?: string
   readonly arguments?: unknown
   readonly hasArguments?: boolean
   readonly unwrapped?: boolean
   readonly conflict?: boolean
+  /** True when matched via `{ <toolKey>: "mcp__<server>__<tool>", <argKey>: {...} }` without explicit server key. */
+  readonly qualifiedToolEnvelope?: boolean
 }
 
 function escapeRegExp(text: string): string {
@@ -50,15 +98,19 @@ function escapeRegExp(text: string): string {
 }
 
 /**
- * Protocol-structural parser for generic MCP dispatcher `rawInput` envelopes across ACP Agents
- * (`{ server, tool, arguments }`, `{ serverName, toolName, input }`, `{ ServerName, ToolName, Arguments }`,
- * or standalone ACP `is_mcp_tool_approval` permission envelopes).
+ * Protocol-structural parser for generic MCP dispatcher `rawInput` envelopes across ACP Agents:
+ * - explicit dual-field router envelopes (`{ server, tool, arguments }`, `{ serverName, toolName, input }`,
+ *   `{ ServerName, ToolName, Arguments }`, etc.)
+ * - qualified tool-name router envelopes (`{ toolName: "mcp__<server>__<tool>", params: {...} }`,
+ *   `mcp:<server>:<tool>`, `mcp/<server>/<tool>`)
+ * - standalone ACP `is_mcp_tool_approval` permission envelopes
  */
 export function mcpDispatcherEnvelope(
   rawInput: unknown,
   serverName: string,
   requestMeta?: unknown,
   knownTools?: KnownToolLookup,
+  options?: McpDispatcherEnvelopeOptions,
 ): McpDispatcherEnvelopeMatch | undefined {
   const input = plainToolRecord(rawInput)
   if (input === undefined || serverName.length === 0) return undefined
@@ -79,41 +131,96 @@ export function mcpDispatcherEnvelope(
   }
 
   const presentServerKeys = MCP_DISPATCHER_SERVER_KEYS.filter((key) => Object.hasOwn(input, key))
-  if (presentServerKeys.length === 0) return undefined
+  const presentToolKeys = MCP_DISPATCHER_TOOL_KEYS.filter((key) => Object.hasOwn(input, key))
+  const presentArgKeys = MCP_DISPATCHER_ARG_KEYS.filter((key) => Object.hasOwn(input, key))
 
-  for (const key of presentServerKeys) {
-    if (typeof input[key] !== 'string' || input[key] !== serverName) return { conflict: true }
+  if (presentServerKeys.length > 0) {
+    for (const key of presentServerKeys) {
+      if (typeof input[key] !== 'string' || input[key] !== serverName) return { conflict: true }
+    }
+
+    if (Object.keys(input).some((key) => NATIVE_NON_MCP_ENVELOPE_KEYS.has(key))) return { conflict: true }
+    if (presentToolKeys.length === 0) return { conflict: true }
+
+    let resolvedTool: string | undefined
+    for (const key of presentToolKeys) {
+      const raw = input[key]
+      if (typeof raw !== 'string' || raw.length === 0) return { conflict: true }
+      if (explicitForeignQualifiedMcpTool(raw, serverName)) return { conflict: true }
+      const normalized = qualifiedMcpTool(serverName, raw, knownTools) ?? raw
+      if (resolvedTool === undefined) resolvedTool = normalized
+      else if (resolvedTool !== normalized) return { conflict: true }
+    }
+    if (resolvedTool === undefined) return { conflict: true }
+
+    let resolvedArgs: unknown
+    for (const [index, key] of presentArgKeys.entries()) {
+      if (index === 0) resolvedArgs = input[key]
+      else if (!isDeepStrictEqual(resolvedArgs, input[key])) return { conflict: true }
+    }
+
+    let normalizedArgs: Record<string, unknown> | undefined
+    if (presentArgKeys.length > 0) {
+      const normalized = normalizeMcpDispatcherArguments(resolvedArgs)
+      normalizedArgs = plainToolRecord(normalized)
+      if (normalizedArgs === undefined) return { conflict: true }
+    } else if (options?.allowMissingArguments !== true) {
+      return { conflict: true }
+    }
+
+    const isLegacyLowercase = Object.hasOwn(input, 'server') && Object.hasOwn(input, 'tool')
+    const hasUnknownOuterKeys = Object.keys(input).some((key) => !DISPATCHER_CORE_AND_META_KEYS.has(key))
+    return {
+      tool: resolvedTool,
+      ...(presentArgKeys.length > 0 ? { arguments: normalizedArgs, hasArguments: true } : {}),
+      unwrapped: !isLegacyLowercase && !hasUnknownOuterKeys,
+    }
   }
 
-  if (Object.keys(input).some((key) => NATIVE_NON_MCP_ENVELOPE_KEYS.has(key))) return { conflict: true }
+  if (presentToolKeys.length === 0) return undefined
 
-  const presentToolKeys = MCP_DISPATCHER_TOOL_KEYS.filter((key) => Object.hasOwn(input, key))
-  if (presentToolKeys.length === 0) return { conflict: true }
+  const hasQualifiedToolField = presentToolKeys.some((key) => {
+    const raw = input[key]
+    return (
+      qualifiedMcpTool(serverName, raw, knownTools) !== undefined || explicitForeignQualifiedMcpTool(raw, serverName)
+    )
+  })
+  if (!hasQualifiedToolField) return undefined
+
+  if (Object.keys(input).some((key) => NATIVE_NON_MCP_ENVELOPE_KEYS.has(key))) return { conflict: true }
 
   let resolvedTool: string | undefined
   for (const key of presentToolKeys) {
     const raw = input[key]
     if (typeof raw !== 'string' || raw.length === 0) return { conflict: true }
+    if (explicitForeignQualifiedMcpTool(raw, serverName)) return { conflict: true }
     const normalized = qualifiedMcpTool(serverName, raw, knownTools) ?? raw
     if (resolvedTool === undefined) resolvedTool = normalized
     else if (resolvedTool !== normalized) return { conflict: true }
   }
   if (resolvedTool === undefined) return { conflict: true }
 
-  const presentArgKeys = MCP_DISPATCHER_ARG_KEYS.filter((key) => Object.hasOwn(input, key))
   let resolvedArgs: unknown
   for (const [index, key] of presentArgKeys.entries()) {
     if (index === 0) resolvedArgs = input[key]
     else if (!isDeepStrictEqual(resolvedArgs, input[key])) return { conflict: true }
   }
-  const normalizedArgs = presentArgKeys.length > 0 ? normalizeMcpDispatcherArguments(resolvedArgs) : undefined
 
-  const isLegacyLowercase = Object.hasOwn(input, 'server') && Object.hasOwn(input, 'tool')
+  let normalizedArgs: Record<string, unknown> | undefined
+  if (presentArgKeys.length > 0) {
+    const normalized = normalizeMcpDispatcherArguments(resolvedArgs)
+    normalizedArgs = plainToolRecord(normalized)
+    if (normalizedArgs === undefined) return { conflict: true }
+  } else if (options?.allowMissingArguments !== true) {
+    return { conflict: true }
+  }
+
   const hasUnknownOuterKeys = Object.keys(input).some((key) => !DISPATCHER_CORE_AND_META_KEYS.has(key))
   return {
     tool: resolvedTool,
     ...(presentArgKeys.length > 0 ? { arguments: normalizedArgs, hasArguments: true } : {}),
-    unwrapped: !isLegacyLowercase && !hasUnknownOuterKeys,
+    unwrapped: !hasUnknownOuterKeys,
+    qualifiedToolEnvelope: true,
   }
 }
 

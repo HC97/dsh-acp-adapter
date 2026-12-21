@@ -102,12 +102,16 @@ export const NATIVE_NON_MCP_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
   'questions',
 ])
 
+const SHELL_COMMAND_INPUT_KEYS = ['CommandLine', 'command', 'command_line', 'cmd', 'argv'] as const
+
 const DISPATCHER_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
   ...MCP_DISPATCHER_SERVER_KEYS,
   ...MCP_DISPATCHER_TOOL_KEYS,
   ...MCP_DISPATCHER_ARG_KEYS,
   ...MCP_DISPATCHER_SUMMARY_KEYS,
 ])
+
+const MCP_ROUTER_OR_QUALIFIED_NAME_RE = /^(?:call_mcp_tool|use_mcp_tool|mcp_tool|mcp[_:/])/i
 
 export function normalizeMcpDispatcherArguments(value: unknown): unknown {
   if (typeof value !== 'string') return value
@@ -128,9 +132,10 @@ export interface GenericMcpToolCall {
   readonly hasArguments: boolean
   readonly outerSummary?: string
   readonly extraFields: Record<string, unknown>
+  readonly shape?: 'router-envelope' | 'meta-qualified' | 'direct-qualified'
 }
 
-function splitQualifiedMcpString(value: unknown): { server: string; tool: string } | undefined {
+function splitStrictQualifiedMcpString(value: unknown): { server: string; tool: string } | undefined {
   if (typeof value !== 'string') return undefined
   const trimmed = value.trim()
   if (trimmed.length === 0 || /[\r\n;|&><`$]/.test(trimmed)) return undefined
@@ -138,11 +143,54 @@ function splitQualifiedMcpString(value: unknown): { server: string; tool: string
     /^mcp__([A-Za-z0-9_.-]{1,64}?)__([A-Za-z0-9_.-]+)$/.exec(trimmed) ??
     /^mcp:([A-Za-z0-9_.-]{1,64}?):([A-Za-z0-9_.-]+)$/.exec(trimmed) ??
     /^mcp\/([A-Za-z0-9_.-]{1,64}?)\/([A-Za-z0-9_.-]+)$/.exec(trimmed) ??
-    /^(?:(?:Run|Call|Calling|Running|Invoke|Invoking|Execute|Executing)\s+)?mcp_(dsh_host|dsh|dshteam_[0-9a-f]{16}|[A-Za-z0-9.-]{1,64})_([A-Za-z0-9_.-]+)$/i.exec(
+    /^mcp_(dsh_host|dsh|dshteam_[0-9a-f]{16}|[A-Za-z0-9.-]{1,64})_([A-Za-z0-9_.-]+)$/.exec(trimmed)
+  if (match?.[1] && match[2]) return { server: match[1], tool: match[2] }
+  return undefined
+}
+
+function splitQualifiedMcpString(value: unknown): { server: string; tool: string } | undefined {
+  const strict = splitStrictQualifiedMcpString(value)
+  if (strict !== undefined) return strict
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (trimmed.length === 0 || /[\r\n;|&><`$]/.test(trimmed)) return undefined
+  const match =
+    /^(?:Run|Call|Calling|Running|Invoke|Invoking|Execute|Executing)\s+mcp_(dsh_host|dsh|dshteam_[0-9a-f]{16}|[A-Za-z0-9.-]{1,64})_([A-Za-z0-9_.-]+)$/i.exec(
       trimmed,
     )
   if (match?.[1] && match[2]) return { server: match[1], tool: match[2] }
   return undefined
+}
+
+function buildRouterEnvelopeCall(
+  input: Record<string, unknown>,
+  server: string,
+  tool: string,
+): GenericMcpToolCall | undefined {
+  const presentArgKeys = MCP_DISPATCHER_ARG_KEYS.filter((key) => Object.hasOwn(input, key))
+  let resolvedArgs: unknown
+  for (const [index, key] of presentArgKeys.entries()) {
+    if (index === 0) resolvedArgs = input[key]
+    else if (!deepMcpValueEqual(resolvedArgs, input[key])) return undefined
+  }
+  let outerSummary: string | undefined
+  for (const key of MCP_DISPATCHER_SUMMARY_KEYS) {
+    const val = input[key]
+    if (typeof val === 'string' && val.trim() !== '') {
+      outerSummary = val.trim()
+      break
+    }
+  }
+  const extraFields = Object.fromEntries(Object.entries(input).filter(([key]) => !DISPATCHER_ENVELOPE_KEYS.has(key)))
+  return {
+    server,
+    tool,
+    ...(presentArgKeys.length > 0 ? { arguments: normalizeMcpDispatcherArguments(resolvedArgs) } : {}),
+    hasArguments: presentArgKeys.length > 0,
+    ...(outerSummary !== undefined ? { outerSummary } : {}),
+    extraFields,
+    shape: 'router-envelope',
+  }
 }
 
 export function parseGenericMcpToolCall(call: {
@@ -152,9 +200,15 @@ export function parseGenericMcpToolCall(call: {
   readonly _meta?: unknown
 }): GenericMcpToolCall | undefined {
   const input = plainMcpRecord(call.rawInput)
-  if (input !== undefined && !Object.keys(input).some((key) => NATIVE_NON_MCP_ENVELOPE_KEYS.has(key))) {
+  if (input !== undefined && Object.keys(input).some((key) => NATIVE_NON_MCP_ENVELOPE_KEYS.has(key))) {
+    return undefined
+  }
+
+  if (input !== undefined) {
     const presentServerKeys = MCP_DISPATCHER_SERVER_KEYS.filter((key) => Object.hasOwn(input, key))
     const presentToolKeys = MCP_DISPATCHER_TOOL_KEYS.filter((key) => Object.hasOwn(input, key))
+
+    // 1. Explicit dual-field router envelope: { <serverKey>: S, <toolKey>: T, <argKey>?: A }
     if (presentServerKeys.length > 0 && presentToolKeys.length > 0) {
       let server: string | undefined
       for (const key of presentServerKeys) {
@@ -167,74 +221,112 @@ export function parseGenericMcpToolCall(call: {
       for (const key of presentToolKeys) {
         const val = input[key]
         if (typeof val !== 'string' || val.trim() === '') return undefined
+        const split = splitStrictQualifiedMcpString(val)
+        if (split !== undefined && server !== undefined && split.server !== server) return undefined
         const normalized = server ? (qualifiedMcpToolName(server, val) ?? val) : val
         if (tool === undefined) tool = normalized
         else if (tool !== normalized) return undefined
       }
-      const presentArgKeys = MCP_DISPATCHER_ARG_KEYS.filter((key) => Object.hasOwn(input, key))
-      let resolvedArgs: unknown
-      for (const [index, key] of presentArgKeys.entries()) {
-        if (index === 0) resolvedArgs = input[key]
-        else if (!deepMcpValueEqual(resolvedArgs, input[key])) return undefined
-      }
       if (server !== undefined && tool !== undefined) {
-        let outerSummary: string | undefined
-        for (const key of MCP_DISPATCHER_SUMMARY_KEYS) {
-          const val = input[key]
-          if (typeof val === 'string' && val.trim() !== '') {
-            outerSummary = val.trim()
-            break
+        return buildRouterEnvelopeCall(input, server, tool)
+      }
+      return undefined
+    }
+
+    // 2. Qualified tool-name router envelope: { <toolKey>: "<qualified S + T>", <argKey>?: A }
+    if (presentServerKeys.length === 0 && presentToolKeys.length > 0) {
+      const parsedTools = presentToolKeys.map((key) => ({
+        raw: input[key],
+        qualified: splitStrictQualifiedMcpString(input[key]),
+      }))
+      if (parsedTools.some((entry) => entry.qualified !== undefined)) {
+        let server: string | undefined
+        let tool: string | undefined
+        for (const entry of parsedTools) {
+          if (typeof entry.raw !== 'string' || entry.raw.trim() === '') return undefined
+          if (entry.qualified !== undefined) {
+            if (server === undefined) server = entry.qualified.server
+            else if (server !== entry.qualified.server) return undefined
+            if (tool === undefined) tool = entry.qualified.tool
+            else if (tool !== entry.qualified.tool) return undefined
+          } else {
+            if (tool !== undefined && entry.raw !== tool) return undefined
+            tool = entry.raw
           }
         }
-        const extraFields = Object.fromEntries(
-          Object.entries(input).filter(([key]) => !DISPATCHER_ENVELOPE_KEYS.has(key)),
-        )
-        return {
-          server,
-          tool,
-          ...(presentArgKeys.length > 0 ? { arguments: normalizeMcpDispatcherArguments(resolvedArgs) } : {}),
-          hasArguments: presentArgKeys.length > 0,
-          ...(outerSummary !== undefined ? { outerSummary } : {}),
-          extraFields,
+        if (server !== undefined && tool !== undefined) {
+          return buildRouterEnvelopeCall(input, server, tool)
         }
+        return undefined
       }
     }
   }
 
-  if (input !== undefined && Object.keys(input).some((key) => NATIVE_NON_MCP_ENVELOPE_KEYS.has(key))) {
-    return undefined
-  }
-
+  // 3. Direct or `_meta` qualified calls
   const meta = plainMcpRecord(call._meta)
   const mcpMeta = plainMcpRecord(meta?.mcp)
-  if (
-    typeof mcpMeta?.server === 'string' &&
-    mcpMeta.server.length > 0 &&
-    typeof mcpMeta.tool === 'string' &&
-    mcpMeta.tool.length > 0
-  ) {
-    return {
-      server: mcpMeta.server,
-      tool: mcpMeta.tool,
-      ...(call.rawInput !== undefined ? { arguments: call.rawInput } : {}),
-      hasArguments: call.rawInput !== undefined,
-      extraFields: {},
+  if (mcpMeta !== undefined) {
+    const server = mcpMeta.server ?? mcpMeta.serverName
+    const tool = mcpMeta.tool ?? mcpMeta.toolName
+    const serverConflict =
+      Object.hasOwn(mcpMeta, 'server') && Object.hasOwn(mcpMeta, 'serverName') && mcpMeta.server !== mcpMeta.serverName
+    const toolConflict =
+      Object.hasOwn(mcpMeta, 'tool') && Object.hasOwn(mcpMeta, 'toolName') && mcpMeta.tool !== mcpMeta.toolName
+    if (
+      !serverConflict &&
+      !toolConflict &&
+      typeof server === 'string' &&
+      server.length > 0 &&
+      typeof tool === 'string' &&
+      tool.length > 0
+    ) {
+      return {
+        server,
+        tool,
+        ...(call.rawInput !== undefined ? { arguments: call.rawInput } : {}),
+        hasArguments: call.rawInput !== undefined,
+        extraFields: {},
+        shape: 'meta-qualified',
+      }
     }
   }
 
-  const qualified =
-    splitQualifiedMcpString(call.name) ??
-    splitQualifiedMcpString(meta?.toolName ?? meta?.tool) ??
-    splitQualifiedMcpString(plainMcpRecord(meta?.claudeCode)?.toolName) ??
-    splitQualifiedMcpString(meta?.['cognition.ai/toolName']) ??
-    splitQualifiedMcpString(call.title)
-  if (qualified !== undefined) {
+  const directName = splitQualifiedMcpString(call.name)
+  if (directName !== undefined) {
     return {
-      server: qualified.server,
-      tool: qualified.tool,
+      server: directName.server,
+      tool: directName.tool,
       ...(call.rawInput !== undefined ? { arguments: call.rawInput } : {}),
       hasArguments: call.rawInput !== undefined,
       extraFields: {},
+      shape: 'direct-qualified',
+    }
+  }
+
+  const metaQualified =
+    splitQualifiedMcpString(meta?.toolName ?? meta?.tool) ??
+    splitQualifiedMcpString(plainMcpRecord(meta?.claudeCode)?.toolName) ??
+    splitQualifiedMcpString(meta?.['cognition.ai/toolName'])
+  if (metaQualified !== undefined) {
+    return {
+      server: metaQualified.server,
+      tool: metaQualified.tool,
+      ...(call.rawInput !== undefined ? { arguments: call.rawInput } : {}),
+      hasArguments: call.rawInput !== undefined,
+      extraFields: {},
+      shape: 'meta-qualified',
+    }
+  }
+
+  const directTitle = splitQualifiedMcpString(call.title)
+  if (directTitle !== undefined) {
+    return {
+      server: directTitle.server,
+      tool: directTitle.tool,
+      ...(call.rawInput !== undefined ? { arguments: call.rawInput } : {}),
+      hasArguments: call.rawInput !== undefined,
+      extraFields: {},
+      shape: 'direct-qualified',
     }
   }
   return undefined
@@ -248,11 +340,18 @@ export function isLikelyMcpToolCall(call: {
   readonly _meta?: unknown
 }): boolean {
   if (parseGenericMcpToolCall(call) !== undefined) return true
+  const input = plainMcpRecord(call.rawInput)
+  const hasShellCommandInput = input !== undefined && SHELL_COMMAND_INPUT_KEYS.some((key) => Object.hasOwn(input, key))
+  if (hasShellCommandInput) return false
+
+  if (typeof call.name === 'string' && MCP_ROUTER_OR_QUALIFIED_NAME_RE.test(call.name.trim())) {
+    return true
+  }
   const meta = plainMcpRecord(call._meta)
   if (meta?.is_mcp_tool_call === true) return true
   if (
     typeof (meta?.toolName ?? meta?.tool) === 'string' &&
-    /^(?:call_mcp_tool|use_mcp_tool|mcp_tool|mcp[_:/])/i.test(String(meta?.toolName ?? meta?.tool).trim())
+    MCP_ROUTER_OR_QUALIFIED_NAME_RE.test(String(meta?.toolName ?? meta?.tool).trim())
   ) {
     return true
   }

@@ -1,5 +1,12 @@
 import type { ToolCallUpdate } from '@agentclientprotocol/sdk'
-import { plainToolRecord, qualifiedMcpTool, serverQualifiedTitleTool, type KnownToolLookup } from './mcp-tool.ts'
+import {
+  isOuterRouterNameConflicting,
+  mcpDispatcherEnvelope,
+  plainToolRecord,
+  qualifiedMcpTool,
+  serverQualifiedTitleTool,
+  type KnownToolLookup,
+} from './mcp-tool.ts'
 
 /** Refined Antigravity wrapper's documented executable override. */
 export const antigravityCompatibility = {
@@ -74,12 +81,17 @@ export function antigravityToolIdentity(
   if (typeof tool !== 'string' || tool.length === 0) return { source: 'antigravity-meta' }
   const metaMatches = (record: Record<string, unknown>, key: string, expected: string): boolean =>
     !Object.hasOwn(record, key) || record[key] === expected
+  const envelope = mcpDispatcherEnvelope(call.rawInput, serverName, undefined, undefined, {
+    allowMissingArguments: metadata.is_mcp_tool_call === true,
+  })
+  const routerMatches = envelope !== undefined && !envelope.conflict && envelope.tool === tool
   const nameMatches =
     call.name == null ||
     call.name === tool ||
     call.name === `mcp__${serverName}__${tool}` ||
     call.name === `${serverName}_${tool}` ||
-    call.name === `mcp:${serverName}:${tool}`
+    call.name === `mcp:${serverName}:${tool}` ||
+    (routerMatches && !isOuterRouterNameConflicting(call.name, tool, serverName))
   const claudeCode = plainToolRecord(metadata.claudeCode)
   const claudeIdentityValid =
     !Object.hasOwn(metadata, 'claudeCode') ||

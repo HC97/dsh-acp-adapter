@@ -1,6 +1,6 @@
 import type { ToolCallUpdate } from '@agentclientprotocol/sdk'
 import { isAnonymousCodeBuddyLaunch } from '../contract/codebuddy-profile.ts'
-import { plainToolRecord, qualifiedMcpTool } from './mcp-tool.ts'
+import { isOuterRouterNameConflicting, plainToolRecord, qualifiedMcpTool, type KnownToolLookup } from './mcp-tool.ts'
 import type { AcpAgentId, AcpStubAgentConfig } from '../contract/agent-config.ts'
 
 /** CodeBuddy resets its remote session after cancelling a prompt. The shared
@@ -28,6 +28,7 @@ export function isCodeBuddyPeer(agentName: string | undefined): boolean {
 export function codeBuddyDeferredInput(
   call: ToolCallUpdate,
   serverName: string,
+  knownTools?: KnownToolLookup,
 ):
   | {
       tool?: string
@@ -36,33 +37,42 @@ export function codeBuddyDeferredInput(
   | undefined {
   const input = plainToolRecord(call.rawInput)
   if (call.name !== 'DeferExecuteTool' && !(input && Object.hasOwn(input, 'toolName'))) return undefined
-  const tool = qualifiedMcpTool(serverName, input?.toolName)
+  const tool = qualifiedMcpTool(serverName, input?.toolName, knownTools)
   const params = plainToolRecord(input?.params)
   if (tool === undefined || params === undefined) return {}
-  if (call.name != null && call.name !== 'DeferExecuteTool' && qualifiedMcpTool(serverName, call.name) !== tool)
-    return {}
+  if (isOuterRouterNameConflicting(call.name, tool, serverName, knownTools)) return {}
   return { tool, params }
 }
 
 /** For preflight, a deferred request must contain only the named tool and its arguments. */
-export function exactCodeBuddyDeferredArguments(call: ToolCallUpdate, serverName: string, tool: string) {
+export function exactCodeBuddyDeferredArguments(
+  call: ToolCallUpdate,
+  serverName: string,
+  tool: string,
+  knownTools?: KnownToolLookup,
+) {
   const input = plainToolRecord(call.rawInput)
   if (!input || Object.keys(input).length !== 2 || !Object.hasOwn(input, 'toolName') || !Object.hasOwn(input, 'params'))
     return
   if (Object.keys(call._meta ?? {}).some((key) => key !== 'codebuddy.ai/toolName')) return
-  const deferred = codeBuddyDeferredInput(call, serverName)
+  const deferred = codeBuddyDeferredInput(call, serverName, knownTools)
   if (deferred?.tool === tool) return deferred.params
 }
 
 /** The CLI can identify a native tool separately from the displayed ACP name. */
-export function codeBuddyConflictsWithTool(call: ToolCallUpdate, serverName: string, tool: string): boolean {
+export function codeBuddyConflictsWithTool(
+  call: ToolCallUpdate,
+  serverName: string,
+  tool: string,
+  knownTools?: KnownToolLookup,
+): boolean {
   const meta = call._meta
   if (!meta) return false
   if (Object.hasOwn(meta, 'is_mcp_tool_call') && meta.is_mcp_tool_call !== true) return true
   if (!Object.hasOwn(meta, 'codebuddy.ai/toolName')) return false
   const name = meta['codebuddy.ai/toolName']
-  if (name === 'DeferExecuteTool') return codeBuddyDeferredInput(call, serverName)?.tool !== tool
-  return qualifiedMcpTool(serverName, name) !== tool
+  if (name === 'DeferExecuteTool') return codeBuddyDeferredInput(call, serverName, knownTools)?.tool !== tool
+  return qualifiedMcpTool(serverName, name, knownTools) !== tool
 }
 
 export function isCodeBuddyConnection(

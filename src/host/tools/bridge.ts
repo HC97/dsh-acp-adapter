@@ -1,23 +1,63 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
+import { performance } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
-import { Context } from '@deepseek-ai/cordis'
+import type { Context } from '@deepseek-ai/cordis'
+import type * as acp from '@agentclientprotocol/sdk'
+import type { ToolSchema } from '@deepseek-ai/dsh-llm'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import type {} from '@deepseek-ai/dsh-tools'
 import {
   RUN_CODE_NAME,
   TOOL_ABORTED_BEFORE_DISPATCH,
   ToolBatchExecutionError,
   ToolRegistryUnavailableError,
+  type ToolBatchResult,
+  type ToolDefinition,
+  type ToolExecutionResult,
 } from '@deepseek-ai/dsh-tools'
-import type { ToolDefinition, ToolExecutionResult, ToolBatchResult } from '@deepseek-ai/dsh-tools'
 import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
-import type { ApprovalReviewIntents } from '../subagent/approval-intent.ts'
-import type { ReadStepToolAdmission } from './step-tool-admissions.ts'
-import { currentTool } from './current-tool.ts'
-import { revisitForgePanel } from './forge-panel.ts'
-import { nativeToolProvider } from './native-tool-provider.ts'
+import { NodeStreamableHTTPServerTransport } from '@modelcontextprotocol/node'
+import { Server } from '@modelcontextprotocol/server'
+import { antigravityToolIdentity } from '../../agents/antigravity.ts'
+import { codeBuddyConflictsWithTool, exactCodeBuddyDeferredArguments } from '../../agents/codebuddy.ts'
+import { codexConflictsWithTool, exactCodexMcpArguments } from '../../agents/codex.ts'
+import { toolDiscoveryInstructions } from '../../agents/compatibility.ts'
 import { acpWorktreeUnsupported } from '../../contract/fork-messages.ts'
+import type {
+  LiveDiagnosticTargetRole,
+  LiveDiagnosticTool,
+  LiveDiagnosticTrace,
+} from '../../contract/live-diagnostic-trace.ts'
+import { hostToolMcpAnnotations } from '../../contract/supplements.ts'
+import { toolFilesRecord } from '../../contract/tool-files.ts'
+import { createAcpLogger } from '../../domain/observability/logging.ts'
+import { uniqueOpenCodeProjectTools } from '../../runtime/process/opencode-project-permissions.ts'
+import { waitWithin } from '../../runtime/process/timeout.ts'
+import { AcpHostSettlementError, type AcpMcpLease } from '../../runtime/session/mcp-lease.ts'
+import { generatedContextBlock } from '../../runtime/text-block-boundary.ts'
+import type {} from '../composition/live-diagnostics.ts'
+import type { ApprovalReviewIntents } from '../subagent/approval-intent.ts'
+import { bridgeDefinitions, bridgeInstructions } from './bridge-catalog.ts'
+import {
+  diagnosticErrorKind,
+  diagnosticInboxCounts,
+  diagnosticTool,
+  hasSourceKind,
+  isPendingPeerMessage,
+  TEAM_TOOLS,
+} from './bridge-diagnostics.ts'
+import { createBridgeFeedbackCoordinator, toolErrorInfoCode, toolFailureText } from './bridge-feedback.ts'
+import { createBridgeToolPresenter } from './bridge-presentation.ts'
+import { bridgeToolIdentity } from './bridge-tool-identity.ts'
+import { currentTool } from './current-tool.ts'
+import { DEFERRED_WAIT_TEXT, DeferredWaitReceipts } from './deferred-wait-receipts.ts'
+import { FileDiffReceipts } from './file-diff-receipts.ts'
+import { revisitForgePanel } from './forge-panel.ts'
 import { dshPatchSyntaxError, hasDynamicToolHost, registersFileTool } from './native-file-routing.ts'
+import { nativeToolProvider } from './native-tool-provider.ts'
+import { isProgramTool, ProgramCallReceipts } from './program-call-receipts.ts'
+import type { ReadStepToolAdmission } from './step-tool-admissions.ts'
 import {
   ANTIGRAVITY_EAGER_HOST_TOOLS,
   acpSupplementPolicyKey,
@@ -25,48 +65,11 @@ import {
   isToolAllowedByAcpSupplementPolicy,
   type ReadAcpSupplementPolicy,
 } from './supplement-policy.ts'
-import { ToolDirectoryOwner } from './tool-directory-owner.ts'
-import type { ToolSchema } from '@deepseek-ai/dsh-llm'
-import type * as acp from '@agentclientprotocol/sdk'
-import { Server } from '@modelcontextprotocol/server'
-import { NodeStreamableHTTPServerTransport } from '@modelcontextprotocol/node'
-import { AcpHostSettlementError } from '../../runtime/session/mcp-lease.ts'
-import type { AcpMcpLease } from '../../runtime/session/mcp-lease.ts'
-import { bridgeToolIdentity } from './bridge-tool-identity.ts'
-import { withDshTeamPermissionPresentation } from '../../domain/policy/permissions.ts'
-import {
-  isAntigravityInteractionCall,
-  antigravityPresentationTool,
-  antigravityToolIdentity,
-} from '../../agents/antigravity.ts'
-import {
-  codeBuddyConflictsWithTool,
-  codeBuddyDeferredInput,
-  exactCodeBuddyDeferredArguments,
-} from '../../agents/codebuddy.ts'
-import { codexConflictsWithTool, exactCodexMcpArguments } from '../../agents/codex.ts'
-import { mcpDispatcherEnvelope, plainToolRecord } from '../../agents/mcp-tool.ts'
-import { hostToolMcpAnnotations } from '../../contract/supplements.ts'
-import { SessionLogOffset, type Session, type SessionEvent } from '@deepseek-ai/dsh-session'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
-import { toolFilesRecord } from '../../contract/tool-files.ts'
-import { confirmedToolFiles } from './tool-files.ts'
-import { FileDiffReceipts, hostFileDiff } from './file-diff-receipts.ts'
-import { hostProgramCalls, isProgramTool, ProgramCallReceipts } from './program-call-receipts.ts'
 import { toolContent } from './tool-content.ts'
-import { generatedContextBlock } from '../../runtime/text-block-boundary.ts'
+import { ToolDirectoryOwner } from './tool-directory-owner.ts'
 import { ToolExecutionScheduler } from './tool-execution-scheduler.ts'
-import { waitWithin } from '../../runtime/process/timeout.ts'
-import type {} from '../composition/live-diagnostics.ts'
-import type {
-  LiveDiagnosticErrorKind,
-  LiveDiagnosticTrace,
-  LiveDiagnosticTargetRole,
-  LiveDiagnosticTool,
-} from '../../contract/live-diagnostic-trace.ts'
-import { performance } from 'node:perf_hooks'
-import { normalizeAntigravityPresentation, resolveAntigravityNativeTool } from './antigravity.ts'
-import { bridgeDefinitions, bridgeInstructions } from './bridge-catalog.ts'
+import { confirmedToolFiles } from './tool-files.ts'
+
 export { createDshToolBridgeKey } from './bridge-catalog.ts'
 
 /**
@@ -75,319 +78,8 @@ export { createDshToolBridgeKey } from './bridge-catalog.ts'
  * reconnects, and new sessions while keeping the 256-bit random loopback URL path secret per lease.
  */
 export const DSH_HOST_MCP_SERVER_NAME = 'dsh_host'
-import { DEFERRED_WAIT_TEXT, DeferredWaitReceipts } from './deferred-wait-receipts.ts'
-import { redactSecretText } from '../../contract/redaction.ts'
-import { createAcpLogger } from '../../domain/observability/logging.ts'
-import { uniqueOpenCodeProjectTools } from '../../runtime/process/opencode-project-permissions.ts'
-import { toolDiscoveryInstructions } from '../../agents/compatibility.ts'
 
 const NATIVE_MCP_HANDSHAKE_PROFILES: ReadonlySet<string> = new Set(['antigravity', 'codex', 'claude', 'opencode'])
-
-const TEAM_TOOLS = [
-  'subagent',
-  'subagent_fork',
-  'subagent_oar',
-  'send_message',
-  'list_agents',
-  'wait_agent',
-  'interrupt_agent',
-  'team_task_create',
-  'team_task_list',
-  'team_task_get',
-  'team_task_update',
-] as const
-const diagnosticTools = new Set<string>(TEAM_TOOLS)
-const diagnosticErrorKinds = new Set<LiveDiagnosticErrorKind>([
-  'ACP_PROTOCOL_ERROR',
-  'ACP_RESOURCE_EXHAUSTED',
-  'ACP_TIMEOUT',
-  'ACP_ABORTED',
-  'ACP_STEERING_OUTCOME_UNKNOWN',
-  'ACP_TEAM_TOOL_FAILED',
-  'TEAM_INVALID_ARGUMENT',
-  'TEAM_INVALID_TARGET',
-  'TEAM_SELF_MESSAGE',
-  'TEAM_MAILBOX_FULL',
-  'UNKNOWN_TOOL',
-  'INVALID_ARGS',
-  'TOOL_TIMEOUT',
-])
-function diagnosticTool(name: string): LiveDiagnosticTool {
-  return diagnosticTools.has(name) ? (name as LiveDiagnosticTool) : 'other'
-}
-function diagnosticErrorKind(
-  error: unknown,
-  trace: LiveDiagnosticTrace | undefined,
-): LiveDiagnosticErrorKind | undefined {
-  try {
-    if (typeof error !== 'object' || error === null || !('code' in error)) return undefined
-    const code = (error as { readonly code?: unknown }).code
-    return typeof code === 'string' && diagnosticErrorKinds.has(code as LiveDiagnosticErrorKind)
-      ? (code as LiveDiagnosticErrorKind)
-      : undefined
-  } catch {
-    trace?.noteFailure()
-    return undefined
-  }
-}
-function diagnosticInboxCounts(agent: NonNullable<ReturnType<typeof bridgeDefinitions>>['agent']) {
-  try {
-    const sourceCounts = (messages: readonly { readonly source?: { readonly kind?: unknown } }[]) => {
-      const counts = { user: 0, 'team-message': 0, system: 0, other: 0 }
-      for (const message of messages) {
-        const kind = message.source?.kind
-        // Keep the diagnostic wire bucket stable across the Host's mailbox → inbox migration.
-        if (isPendingPeerMessage(message)) counts['team-message'] += 1
-        else if (kind === 'user' || kind === 'system') counts[kind] += 1
-        else counts.other += 1
-      }
-      return counts
-    }
-    const nextStep = agent.inbox.nextStep
-    const nextTurn = agent.inbox.nextTurn
-    const nextStepSources = sourceCounts(nextStep)
-    const nextTurnSources = sourceCounts(nextTurn)
-    return {
-      nextStepCount: nextStep.length,
-      nextTurnCount: nextTurn.length,
-      nextStepTeamMessageCount: nextStepSources['team-message'],
-      nextTurnTeamMessageCount: nextTurnSources['team-message'],
-      nextStepSourceCounts: nextStepSources,
-      nextTurnSourceCounts: nextTurnSources,
-    }
-  } catch {
-    return undefined
-  }
-}
-function hasSourceKind(value: unknown, kind: string): boolean {
-  if (typeof value !== 'object' || value === null || !('source' in value)) return false
-  const source = (value as { readonly source?: unknown }).source
-  return typeof source === 'object' && source !== null && 'kind' in source && source.kind === kind
-}
-/** Current Agent inbox relay attribution, plus already persisted Team mailbox messages. */
-function isPendingPeerMessage(value: unknown): boolean {
-  if (hasSourceKind(value, 'team-message')) return true
-  if (!hasSourceKind(value, 'agent-message')) return false
-  const source = (value as { readonly source: { readonly form?: unknown; readonly senderSessionId?: unknown } }).source
-  return source.form === 'relay' && typeof source.senderSessionId === 'string' && source.senderSessionId.length > 0
-}
-type FeedbackMessage = { readonly id?: unknown; readonly source?: unknown; readonly content?: unknown }
-type FeedbackAgent = NonNullable<ReturnType<typeof bridgeDefinitions>>['agent']
-type FeedbackBoundary = {
-  readonly eventCount?: SessionLogOffset
-  readonly existingAccepted: boolean
-}
-type FeedbackContinuity = {
-  readonly sessionId: string
-  readonly eventCount: SessionLogOffset
-  readonly headerDigest: string
-  readonly prefixDigest: string
-  readonly lastUserMessage: { readonly id: string; readonly seq: number }
-}
-type FeedbackAcceptance = 'accepted' | 'missing' | 'unknown'
-
-function toolErrorInfoCode(error: unknown): unknown {
-  try {
-    if (typeof error !== 'object' || error === null || !('info' in error)) return undefined
-    const info = (error as { readonly info?: unknown }).info
-    return typeof info === 'object' && info !== null && 'code' in info
-      ? (info as { readonly code?: unknown }).code
-      : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function feedbackMessageKey(value: unknown): string | undefined {
-  if (typeof value !== 'object' || value === null || !('id' in value)) return undefined
-  const message = value as FeedbackMessage
-  if (typeof message.id !== 'string' || message.id.length === 0) return undefined
-  try {
-    const stable = (item: unknown): unknown => {
-      if (Array.isArray(item)) return item.map(stable)
-      if (item === null || typeof item !== 'object') return item
-      return Object.fromEntries(
-        Object.entries(item)
-          .sort(([left], [right]) => left.localeCompare(right))
-          .map(([key, entry]) => [key, stable(entry)]),
-      )
-    }
-    return JSON.stringify(stable({ id: message.id, source: message.source, content: message.content }))
-  } catch {
-    return undefined
-  }
-}
-
-function canonicalJson(value: unknown): string | undefined {
-  const ancestors = new WeakSet<object>()
-  const normalize = (item: unknown): unknown => {
-    if (item === null || typeof item === 'string' || typeof item === 'boolean') return item
-    if (typeof item === 'number' && Number.isFinite(item)) return item
-    if (typeof item !== 'object') throw new TypeError('non-JSON value')
-    if (ancestors.has(item)) throw new TypeError('cyclic value')
-    ancestors.add(item)
-    try {
-      if (Array.isArray(item)) {
-        const output: unknown[] = []
-        for (let index = 0; index < item.length; index++) {
-          if (!Object.hasOwn(item, index)) throw new TypeError('sparse array')
-          output.push(normalize(item[index]))
-        }
-        return output
-      }
-      const prototype = Reflect.getPrototypeOf(item)
-      if (prototype !== Object.prototype && prototype !== null) throw new TypeError('non-plain object')
-      const output = Object.create(null) as Record<string, unknown>
-      for (const key of Object.keys(item).sort()) output[key] = normalize((item as Record<string, unknown>)[key])
-      return output
-    } finally {
-      ancestors.delete(item)
-    }
-  }
-  try {
-    const json = JSON.stringify(normalize(value))
-    return typeof json === 'string' ? json : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function digest(value: unknown): string | undefined {
-  const json = canonicalJson(value)
-  return json === undefined ? undefined : createHash('sha256').update(json, 'utf8').digest('hex')
-}
-
-/** readEvents fixes its end when the read starts. A gap can never prove non-delivery. */
-async function feedbackRange(
-  session: Session,
-  from: SessionLogOffset | undefined,
-  end: SessionLogOffset,
-): Promise<readonly SessionEvent[] | undefined> {
-  if (from === undefined || !Number.isSafeInteger(end) || end < from) return undefined
-  try {
-    const events = await session.readEvents(from, end)
-    if (!Array.isArray(events) || events.length !== end - from) return undefined
-    for (let i = 0; i < events.length; i++) {
-      if (events[i]?.seq !== from + i) return undefined
-    }
-    return events
-  } catch {
-    return undefined
-  }
-}
-
-/** Capture immutable continuity evidence only when an inject failure needs retention. */
-async function feedbackContinuityOf(
-  session: Session,
-  eventCount: SessionLogOffset | undefined,
-): Promise<FeedbackContinuity | undefined> {
-  if (eventCount === undefined) return undefined
-  try {
-    if (
-      typeof session.id !== 'string' ||
-      session.id.length === 0 ||
-      session.header?.id !== session.id ||
-      !Number.isSafeInteger(session.seq) ||
-      session.seq < eventCount
-    )
-      return undefined
-    const headerDigest = digest(session.header)
-    if (headerDigest === undefined) return undefined
-    const prefix = await feedbackRange(session, SessionLogOffset(0), eventCount)
-    if (!prefix) return undefined
-    let lastUserMessage: FeedbackContinuity['lastUserMessage'] | undefined
-    for (const event of prefix) {
-      if (event.type !== 'user/message') continue
-      const id = event.data.id
-      if (typeof id !== 'string' || id.length === 0) return undefined
-      lastUserMessage = { id, seq: event.seq }
-    }
-    if (lastUserMessage === undefined) return undefined
-    const prefixDigest = digest(prefix)
-    if (prefixDigest === undefined) return undefined
-    return {
-      sessionId: session.id,
-      eventCount,
-      headerDigest,
-      prefixDigest,
-      lastUserMessage,
-    }
-  } catch {
-    return undefined
-  }
-}
-
-async function matchesFeedbackContinuity(session: Session, expected: FeedbackContinuity | undefined): Promise<boolean> {
-  if (expected === undefined) return false
-  const actual = await feedbackContinuityOf(session, expected.eventCount)
-  return (
-    actual !== undefined &&
-    actual.sessionId === expected.sessionId &&
-    actual.eventCount === expected.eventCount &&
-    actual.headerDigest === expected.headerDigest &&
-    actual.prefixDigest === expected.prefixDigest &&
-    actual.lastUserMessage.id === expected.lastUserMessage.id &&
-    actual.lastUserMessage.seq === expected.lastUserMessage.seq
-  )
-}
-
-function eventContainsFeedback(event: unknown, key: string): boolean {
-  if (typeof event !== 'object' || event === null || !('type' in event) || !('data' in event)) return false
-  const entry = event as { readonly type?: unknown; readonly data?: unknown }
-  if (entry.type === 'user/message') return feedbackMessageKey(entry.data) === key
-  if (entry.type !== 'agent/inbox/spliced' || typeof entry.data !== 'object' || entry.data === null) return false
-  const inserted = (entry.data as { readonly inserted?: unknown }).inserted
-  return Array.isArray(inserted) && inserted.some((message) => feedbackMessageKey(message) === key)
-}
-
-function inboxContainsFeedback(agent: FeedbackAgent, key: string): boolean | undefined {
-  try {
-    return [...agent.inbox.nextStep, ...agent.inbox.nextTurn].some((message) => feedbackMessageKey(message) === key)
-  } catch {
-    return undefined
-  }
-}
-
-function feedbackBoundary(agent: FeedbackAgent, context: unknown): FeedbackBoundary {
-  const key = feedbackMessageKey(context)
-  if (key !== undefined && inboxContainsFeedback(agent, key) === true) return { existingAccepted: true }
-  try {
-    const eventCount = agent.session.seq
-    if (typeof eventCount === 'number' && Number.isSafeInteger(eventCount) && eventCount >= 0)
-      return { eventCount, existingAccepted: false }
-  } catch {
-    /* An unavailable sequence boundary makes missing acceptance unprovable. */
-  }
-  return { existingAccepted: false }
-}
-
-/** Decide synchronously at the point of delivery, after checking ownership again. */
-function observeFeedbackAcceptance(
-  agent: FeedbackAgent,
-  key: string,
-  end: SessionLogOffset,
-  delta: readonly SessionEvent[] | undefined,
-): FeedbackAcceptance {
-  const queued = inboxContainsFeedback(agent, key)
-  if (queued || delta?.some((event) => eventContainsFeedback(event, key))) return 'accepted'
-  if (queued === undefined || !delta || agent.session.seq !== end) return 'unknown'
-  return 'missing'
-}
-
-const TOOL_FAILURE_DETAIL_MAX = 1_000
-
-/** Report a batch failure by its cause; the wrapper message alone cannot be diagnosed. */
-function toolFailureText(error: unknown): string {
-  if (!(error instanceof Error)) return 'ACP_TEAM_TOOL_FAILED'
-  const safe = (value: string) =>
-    redactSecretText(value)
-      .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
-      .slice(0, TOOL_FAILURE_DETAIL_MAX)
-  if (!(error instanceof ToolBatchExecutionError)) return safe(error.message)
-  const cause = error.cause
-  const detail = cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : ''
-  return safe(detail.length === 0 ? error.message : `${error.message}: ${detail}`)
-}
 
 /** Publish current root entries from the model request. A production lease borrows the Host step. */
 export async function createDshToolBridge(
@@ -464,6 +156,10 @@ export async function createDshToolBridge(
   let onTeamReport: (() => void) | undefined
   let onTurnConcluded: (() => void) | undefined
   let onSuccessfulToolResult: (() => void) | undefined
+  type ToolCallRecord = {
+    promise?: Promise<unknown>
+    abortedBeforeDispatch?: boolean
+  }
   type PromptExecution = {
     readonly generation: number
     readonly calls: Set<ToolCallRecord>
@@ -476,165 +172,29 @@ export async function createDshToolBridge(
     externallyAborted: boolean
     handoff: 'none' | 'yield' | 'concluded'
   }
-  type PendingFeedback = {
-    readonly context: unknown
-    readonly scope: PromptExecution
-    readonly key: string
-    /** Original complete-log boundary, reused for retries without rescanning history. */
-    readonly boundary: FeedbackBoundary
-    /** The first Session object remains the only permissible source of a continuity baseline. */
-    readonly baselineSession: Session
-    recovery: Promise<void> | undefined
-    continuity: FeedbackContinuity | undefined
-  }
-  type ToolCallRecord = {
-    promise?: Promise<unknown>
-    abortedBeforeDispatch?: boolean
-  }
   let promptExecution: PromptExecution | undefined
   const drainingPrompts = new Set<PromptExecution>()
-  const pendingFeedback = new Map<string, PendingFeedback>()
-  let feedbackIdentity = 0
   let seenRequestIds: Set<string | number> | undefined = liveDiagnosticTraceEnabled() ? new Set() : undefined
   let requestHistoryTruncated = false
   let previousArgsByTool: Map<string, string | undefined> | undefined = liveDiagnosticTraceEnabled()
     ? new Map()
     : undefined
-  const serviceContext = ctx[Context.root] ?? ctx
-  // A Host without a Session store may rely on the Agent registry alone.
-  // Withdrawing an existing store must not silently weaken that check.
-  const requireSessionOwner = serviceContext.get('sessions', false) !== undefined
-  const currentFeedbackAgent = () => {
-    const registry = serviceContext.get('agents', false) ?? (ctx[Context.root] === undefined ? agents : undefined)
-    const target = registry?.get(sessionId as never)
-    const sessions = serviceContext.get('sessions', false)
-    if (target?.id !== sessionId) return
-    if (sessions ? sessions.get(sessionId as never) !== target.session : requireSessionOwner) return
-    return target
-  }
-  const updateFeedbackScope = (scope: PromptExecution) => {
-    const unsettled = [...pendingFeedback.values()].some((entry) => entry.scope === scope)
-    if (
-      !unsettled &&
-      !scope.batchFailed &&
-      promptExecution === scope &&
-      !scope.remoteOutcomeKnown &&
-      !scope.externallyAborted
-    )
-      scope.accepting = true
-    if (scope.calls.size === 0 && !unsettled && !scope.batchFailed) drainingPrompts.delete(scope)
-  }
 
-  // Initial recovery and later flushes share the same proof and a single retry.
-  // A different owner may receive retained feedback only on an explicit flush.
-  const recoverFeedback = async (pending: PendingFeedback, initial: boolean) => {
-    const { key, context, boundary, baselineSession } = pending
-    try {
-      const target = currentFeedbackAgent()
-      if (!target || feedbackMessageKey(context) !== key) return
-      const session = target.session
-      if (initial && (target !== agent || session !== baselineSession)) return
-      const current = () =>
-        pendingFeedback.get(key) === pending && currentFeedbackAgent() === target && target.session === session
-      if (session !== baselineSession) {
-        pending.continuity ??= await feedbackContinuityOf(baselineSession, boundary.eventCount)
-        if (!(await matchesFeedbackContinuity(session, pending.continuity)) || !current()) return
-      }
-      for (let attempt = 0; attempt <= 1; attempt++) {
-        if (inboxContainsFeedback(target, key)) {
-          pendingFeedback.delete(key)
-          return
-        }
-        const end = session.seq
-        const delta = await feedbackRange(session, boundary.eventCount, end)
-        if (!current()) return
-        const acceptance = observeFeedbackAcceptance(target, key, end, delta)
-        if (acceptance === 'accepted') {
-          pendingFeedback.delete(key)
-          return
-        }
-        if (acceptance !== 'missing' || attempt !== 0) return
-        try {
-          target.inject(context as never)
-          if (current()) pendingFeedback.delete(key)
-          return
-        } catch {
-          // An observer may have thrown after commit. Look again without reinjecting.
-          if (!current()) return
-        }
-      }
-    } catch {
-      // Registry withdrawal or unreadable Session state leaves delivery unconfirmed.
-    } finally {
-      if (initial && pendingFeedback.get(key) === pending)
-        pending.continuity = await feedbackContinuityOf(baselineSession, boundary.eventCount)
-    }
-  }
+  const feedback = createBridgeFeedbackCoordinator<PromptExecution>({
+    ctx,
+    sessionId,
+    agent,
+    agents,
+    getCurrentPrompt: () => promptExecution,
+    drainingPrompts,
+  })
 
-  const retryFeedback = (pending: PendingFeedback, initial = false) => {
-    // Publish the promise before a provider can synchronously re-enter flush.
-    pending.recovery ??= Promise.resolve()
-      .then(() => recoverFeedback(pending, initial))
-      .finally(() => {
-        pending.recovery = undefined
-        updateFeedbackScope(pending.scope)
-      })
-    return pending.recovery
-  }
-
-  const injectFeedback = async (contexts: readonly unknown[], scope: PromptExecution) => {
-    const baselineSession = agent.session
-    let retained: PendingFeedback | undefined
-    for (const context of contexts) {
-      const boundary = feedbackBoundary(agent, context)
-      if (boundary.existingAccepted) continue
-      const key = feedbackMessageKey(context) ?? `local-feedback-${++feedbackIdentity}`
-      // A missing acknowledgement blocks the rest of this batch. Reuse its
-      // original log cut and let flush process the retained messages in order.
-      if (retained) {
-        if (!pendingFeedback.has(key)) pendingFeedback.set(key, { ...retained, key, context, recovery: undefined })
-        continue
-      }
-      const previous = pendingFeedback.get(key)
-      if (previous) {
-        await previous.recovery
-        retained = pendingFeedback.get(key)
-        continue
-      }
-      try {
-        // Recovery for a previous context may have yielded to a replacement Agent.
-        if (currentFeedbackAgent() === agent && agent.session === baselineSession) {
-          agent.inject(context as never)
-          continue
-        }
-      } catch {
-        // The observer may have failed before or after the native append.
-      }
-      const pending: PendingFeedback = {
-        key,
-        context,
-        scope,
-        boundary,
-        baselineSession,
-        continuity: undefined,
-        recovery: undefined,
-      }
-      pendingFeedback.set(key, pending)
-      scope.accepting = false
-      await retryFeedback(pending, true)
-      retained = pendingFeedback.get(key)
-    }
-    // Pending feedback gates the whole prompt, but only this call's own
-    // receipt can turn its already-executed tool result into an error.
-    return retained === undefined
-  }
   const serverName = wireProfile === 'devin' ? 'dsh' : DSH_HOST_MCP_SERVER_NAME
   const fileDiffReceipts = new FileDiffReceipts(serverName)
   const path = `/${randomBytes(32).toString('hex')}`
   // The connection owns caller identity. Keep native tool names intact so
   // upstream prompts, descriptions and plugin instructions share one contract.
   const scopedInstructions = bridgeInstructions(definitions)
-  const presented = new Map<string, string>()
   const { identityOf, definitionOf, elicitationTarget, inspectPermission } = bridgeToolIdentity(
     wireProfile,
     serverName,
@@ -642,6 +202,22 @@ export async function createDshToolBridge(
     directory,
     visible,
   )
+  const presenter = createBridgeToolPresenter({
+    ctx,
+    agent,
+    wireProfile,
+    serverName,
+    definitions,
+    directory,
+    teamContext,
+    identityOf,
+    programCallReceipts,
+    fileDiffReceipts,
+    deferredWaitReceipts,
+    identifiedWaitCalls,
+    waitCallsWithOtherContent,
+  })
+
   const sessions = new Set<Server>()
   const calls = new Set<Promise<unknown>>()
   const waitForAcceptedCalls = async (): Promise<void> => {
@@ -1102,7 +678,7 @@ export async function createDshToolBridge(
               callPrompt.batchFailed = true
               callPrompt.accepting = false
               callPrompt.queueAbort.abort(error)
-              await injectFeedback(error.partial.additionalContexts, callPrompt)
+              await feedback.injectFeedback(error.partial.additionalContexts, callPrompt)
             }
             if (diagnosticEnabled && diagnosticBase !== undefined) {
               const errorKind = collectLiveDiagnostic(() => diagnosticErrorKind(error, trace))
@@ -1119,7 +695,7 @@ export async function createDshToolBridge(
             bodySignal.removeEventListener('abort', onDispatchAbort)
           }
           const additionalContexts = batch.additionalContexts
-          if (additionalContexts.length > 0 && !(await injectFeedback(additionalContexts, callPrompt)))
+          if (additionalContexts.length > 0 && !(await feedback.injectFeedback(additionalContexts, callPrompt)))
             throw new AcpHostSettlementError('ACP_HOST_FEEDBACK_COMMIT_FAILED', {
               remoteOutcomeKnown: callPrompt.remoteOutcomeKnown,
             })
@@ -1378,7 +954,7 @@ export async function createDshToolBridge(
     beginPrompt(signal, reportCallback, promptOrdinal, concludedCallback, bodySignal, successfulToolResultCallback) {
       if ([...drainingPrompts].some((scope) => scope.batchFailed))
         throw new AcpHostSettlementError('ACP_HOST_TOOL_RECONCILIATION_REQUIRED')
-      if (promptExecution?.accepting === true || calls.size > 0 || pendingFeedback.size > 0)
+      if (promptExecution?.accepting === true || calls.size > 0 || feedback.hasPendingFeedback())
         throw new AcpHostSettlementError('ACP_HOST_GENERATION_STILL_ACTIVE')
       directory.beginPrompt(signal)
       onTeamReport = reportCallback
@@ -1386,7 +962,7 @@ export async function createDshToolBridge(
       onSuccessfulToolResult = successfulToolResultCallback
       if (liveDiagnosticTraceEnabled()) leasePromptOrdinal++
       adapterPromptOrdinal = promptOrdinal
-      presented.clear()
+      presenter.clear()
       programCallReceipts.clear()
       fileDiffReceipts.clear()
       deferredWaitReceipts.clear()
@@ -1421,7 +997,7 @@ export async function createDshToolBridge(
       onTurnConcluded = undefined
       onSuccessfulToolResult = undefined
       adapterPromptOrdinal = undefined
-      presented.clear()
+      presenter.clear()
       programCallReceipts.clear()
       fileDiffReceipts.clear()
     },
@@ -1437,7 +1013,7 @@ export async function createDshToolBridge(
             throw new AcpHostSettlementError('ACP_HOST_TOOL_RECONCILIATION_REQUIRED', {
               remoteOutcomeKnown: scope.remoteOutcomeKnown,
             })
-          if ([...pendingFeedback.values()].some((entry) => entry.scope === scope))
+          if (feedback.hasScopePendingFeedback(scope))
             throw new AcpHostSettlementError('ACP_HOST_FEEDBACK_COMMIT_FAILED', {
               remoteOutcomeKnown: scope.remoteOutcomeKnown,
             })
@@ -1454,222 +1030,14 @@ export async function createDshToolBridge(
         }),
       )
     },
-    async flushHostFeedback() {
-      for (const [key, pending] of [...pendingFeedback]) {
-        if (pendingFeedback.get(key) !== pending) continue
-        await retryFeedback(pending)
-        if (pendingFeedback.has(key))
-          throw new AcpHostSettlementError('ACP_HOST_FEEDBACK_COMMIT_FAILED', {
-            remoteOutcomeKnown: pending.scope.remoteOutcomeKnown,
-          })
-      }
-    },
+    flushHostFeedback: feedback.flushHostFeedback,
     hasPendingCalls() {
       return calls.size > 0
     },
-    hasUncommittedFeedback() {
-      return pendingFeedback.size > 0
-    },
-    hasRetainedFeedback() {
-      return pendingFeedback.size > 0
-    },
+    hasUncommittedFeedback: feedback.hasPendingFeedback,
+    hasRetainedFeedback: feedback.hasPendingFeedback,
     waitForCallsSettled: waitForAcceptedCalls,
-    presentTool(call) {
-      if (wireProfile === 'antigravity' && isAntigravityInteractionCall(call)) return call
-      const identity = identityOf(call)
-      const previousName = presented.get(call.toolCallId)
-      const reportedTool = identity.tool ?? (identity.source === 'name' ? call.name : undefined)
-      // A status-only update may echo a receipt. An explicit or previously
-      // resolved identity must agree with the Host program that issued it.
-      // The activity renderer also reads unmarked MCP envelopes. They may
-      // contradict a receipt, but must never establish permission identity.
-      const input = plainToolRecord(call.rawInput)
-      const envelope =
-        wireProfile !== 'codebuddy' && wireProfile !== 'devin'
-          ? mcpDispatcherEnvelope(call.rawInput, serverName, undefined, definitions)
-          : undefined
-      const displayed =
-        typeof input?.tool === 'string' && plainToolRecord(input.arguments)
-          ? input.tool
-          : envelope && !envelope.conflict && envelope.hasArguments
-            ? envelope.tool
-            : undefined
-      const conflict =
-        (displayed !== undefined &&
-          ((input?.server !== undefined && input.server !== serverName) ||
-            envelope?.conflict === true ||
-            (reportedTool !== undefined && displayed !== reportedTool))) ||
-        (identity.source !== undefined && !reportedTool) ||
-        (previousName !== undefined &&
-          definitions.has(previousName) &&
-          reportedTool !== undefined &&
-          reportedTool !== previousName)
-      if ('sessionUpdate' in call) {
-        const file = fileDiffReceipts.claim(
-          call.toolCallId,
-          call.rawOutput,
-          conflict ? null : (reportedTool ?? displayed ?? previousName),
-          (name) => {
-            const definition = definitions.get(name)
-            return (
-              !!definition &&
-              !!directory.prompt &&
-              !directory.prompt.aborted &&
-              directory.isLive() &&
-              directory.isDefinitionLive(definition)
-            )
-          },
-        )
-        if (file !== undefined) call = Object.assign({ ...call }, { [hostFileDiff]: file })
-      }
-      const receipt = programCallReceipts.claim(
-        call.toolCallId,
-        call.rawOutput,
-        conflict ? null : (reportedTool ?? displayed ?? previousName),
-      )
-      if (receipt === null) {
-        presented.delete(call.toolCallId)
-        call = Object.assign({ ...call }, { [hostProgramCalls]: null })
-      } else if (receipt !== undefined) {
-        const { toolName, program } = receipt
-        presented.set(call.toolCallId, toolName)
-        return Object.assign({ ...call, name: toolName, title: toolName }, { [hostProgramCalls]: program })
-      }
-      const deferred = wireProfile === 'codebuddy' ? codeBuddyDeferredInput(call, serverName) : undefined
-      const acceptedDeferred =
-        deferred?.tool !== undefined &&
-        identity.source === 'codebuddy-deferred-input' &&
-        identity.tool === deferred.tool
-      const wrapperCall = deferred !== undefined
-      const definition = identity.tool === undefined ? undefined : definitions.get(identity.tool)
-      if (wireProfile === 'codex') {
-        // Nonempty ACP content may contain new diagnostics independent of the
-        // prior rawOutput. Never hide it behind a remembered control receipt.
-        if (call.content != null) {
-          if (call.content.length > 0) waitCallsWithOtherContent.add(call.toolCallId)
-          else waitCallsWithOtherContent.delete(call.toolCallId)
-        }
-        if (codexConflictsWithTool(call, serverName, 'wait_agent')) {
-          identifiedWaitCalls.delete(call.toolCallId)
-          deferredWaitReceipts.revoke(call.toolCallId)
-        } else if (
-          definition?.name === 'wait_agent' &&
-          directory.isLive() &&
-          directory.isDefinitionLive(definition) &&
-          directory.prompt !== undefined &&
-          !directory.prompt.aborted
-        ) {
-          identifiedWaitCalls.add(call.toolCallId)
-        } else if (identity.source !== undefined && !(identity.source === 'name' && call.name === 'wait_agent')) {
-          identifiedWaitCalls.delete(call.toolCallId)
-          deferredWaitReceipts.revoke(call.toolCallId)
-        }
-        if (
-          call.rawOutput !== undefined &&
-          directory.isLive() &&
-          directory.prompt !== undefined &&
-          !directory.prompt.aborted &&
-          identifiedWaitCalls.has(call.toolCallId)
-        ) {
-          deferredWaitReceipts.observe(call.toolCallId, call.rawOutput)
-        }
-        if (waitCallsWithOtherContent.has(call.toolCallId)) deferredWaitReceipts.revoke(call.toolCallId)
-      }
-      let name = definition?.name ?? (wrapperCall ? undefined : presented.get(call.toolCallId))
-      if (name === undefined && wireProfile === 'antigravity') {
-        const tool = antigravityPresentationTool(call, serverName, definitions)
-        name = (tool !== undefined && definitions.has(tool) ? tool : undefined) ?? resolveAntigravityNativeTool(call)
-      }
-      if (name === undefined) return call
-      presented.set(call.toolCallId, name)
-      const acceptedEnvelope =
-        envelope !== undefined &&
-        !envelope.conflict &&
-        envelope.unwrapped === true &&
-        envelope.hasArguments === true &&
-        definition !== undefined &&
-        envelope.tool === definition.name
-          ? envelope
-          : undefined
-      const unwrappedInput =
-        acceptedDeferred && deferred.params !== undefined
-          ? deferred.params
-          : acceptedEnvelope !== undefined
-            ? acceptedEnvelope.arguments
-            : call.rawInput
-      const presentTeam = (result: acp.ToolCallUpdate): acp.ToolCallUpdate => {
-        if (
-          !teamContext ||
-          !definition ||
-          (definition.name !== 'subagent' &&
-            definition.name !== 'subagent_fork' &&
-            definition.name !== 'subagent_oar' &&
-            definition.name !== 'send_message') ||
-          !directory.isLive() ||
-          !directory.isDefinitionLive(definition) ||
-          !directory.prompt ||
-          directory.prompt.aborted
-        )
-          return result
-        // The native delegation tools inherit the parent's directory; none accepts a cwd argument.
-        const workspace =
-          definition.name === 'send_message' ? undefined : ctx.get('workingDirectory', false)?.get(agent.session)
-        return withDshTeamPermissionPresentation(result, { tool: definition.name, ...(workspace && { workspace }) })
-      }
-
-      if (wireProfile !== 'antigravity') {
-        return presentTeam({
-          ...call,
-          ...((acceptedDeferred && deferred.params !== undefined) || acceptedEnvelope !== undefined
-            ? { rawInput: unwrappedInput }
-            : {}),
-          title: name,
-          name,
-          ...(name === 'bash'
-            ? { kind: 'execute' as const }
-            : definition !== undefined && !name.startsWith('terminal_') && call.kind === 'execute'
-              ? { kind: 'other' as const }
-              : {}),
-        })
-      }
-
-      const { rawInput, rawOutput, content, title } = normalizeAntigravityPresentation(
-        unwrappedInput,
-        call.rawOutput,
-        call.content,
-        name,
-      )
-
-      const isShellTool = name === 'bash' || name === 'pwsh' || name.startsWith('terminal_')
-      // Same tool title as the native host. Transport capability names stay out of the conversation row.
-      return presentTeam({
-        ...call,
-        rawInput,
-        rawOutput,
-        ...(content !== undefined ? { content } : {}),
-        title: typeof title === 'string' && title.trim() ? title : name,
-        name,
-        ...(isShellTool ? { kind: 'execute' as const } : {}),
-        ...(name === 'read' || name === 'read_image' ? { kind: 'read' as const } : {}),
-        ...(name === 'edit' || name === 'write' || name === 'str_replace_editor' ? { kind: 'edit' as const } : {}),
-        ...(name === 'glob' || name === 'grep' ? { kind: 'search' as const } : {}),
-        ...(name === 'web_fetch' || name === 'web_search' ? { kind: 'fetch' as const } : {}),
-        ...(!isShellTool &&
-        definition !== undefined &&
-        call.kind === 'execute' &&
-        name !== 'read' &&
-        name !== 'read_image' &&
-        name !== 'edit' &&
-        name !== 'write' &&
-        name !== 'str_replace_editor' &&
-        name !== 'glob' &&
-        name !== 'grep' &&
-        name !== 'web_fetch' &&
-        name !== 'web_search'
-          ? { kind: 'other' as const }
-          : {}),
-      })
-    },
+    presentTool: presenter.presentTool,
     toolControlOutcome(toolCallId) {
       return directory.isLive() && directory.prompt !== undefined && !directory.prompt.aborted
         ? deferredWaitReceipts.outcome(toolCallId)
@@ -1680,7 +1048,7 @@ export async function createDshToolBridge(
       const definition = definitions.get(name)
       if (
         !definition ||
-        codeBuddyConflictsWithTool(call, serverName, name) ||
+        codeBuddyConflictsWithTool(call, serverName, name, definitions) ||
         codexConflictsWithTool(call, serverName, name) ||
         (call._meta && Object.hasOwn(call._meta, 'mcp') && antigravityToolIdentity(call, serverName).tool !== name) ||
         !nativeToolProvider(ctx, agent, definition, '@deepseek-ai/dsh-experimental-tool-worktree')
@@ -1696,7 +1064,7 @@ export async function createDshToolBridge(
     },
     invalidPatchFeedback(call) {
       // A matching qualified name must not override contradictory MCP metadata.
-      if (codeBuddyConflictsWithTool(call, serverName, 'apply_patch')) return
+      if (codeBuddyConflictsWithTool(call, serverName, 'apply_patch', definitions)) return
       if (
         call._meta &&
         Object.hasOwn(call._meta, 'mcp') &&
@@ -1708,7 +1076,7 @@ export async function createDshToolBridge(
       // presentation reconstructed from earlier streaming updates.
       const wrapped =
         wireProfile === 'codebuddy'
-          ? exactCodeBuddyDeferredArguments(call, serverName, 'apply_patch')
+          ? exactCodeBuddyDeferredArguments(call, serverName, 'apply_patch', definitions)
           : wireProfile === 'codex'
             ? exactCodexMcpArguments(call, serverName, 'apply_patch')
             : undefined
@@ -1760,7 +1128,7 @@ export async function createDshToolBridge(
           promptExecution = undefined
         }
         directory.endPrompt()
-        presented.clear()
+        presenter.clear()
         programCallReceipts.clear()
         fileDiffReceipts.clear()
         // Revoke execution and stop admission immediately, but keep admitted
