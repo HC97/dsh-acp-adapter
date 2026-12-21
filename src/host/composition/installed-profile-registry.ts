@@ -4,7 +4,7 @@
 import type * as acp from '@agentclientprotocol/sdk'
 import { ACP_SUPPORT_EXPORT_ROW_LIMIT } from '../../contract/diagnostics.ts'
 import { resolveAcpSupplements } from '../../contract/supplements.ts'
-import { openCodeProjectToolSelection } from './local-profile-file-tools.ts'
+import { openCodeProjectToolSelection } from './opencode-project-selection.ts'
 import { supportsFork } from '../../protocol/v1/connection.ts'
 import {
   extractSkillCatalogNamesFromMessages,
