@@ -22,6 +22,7 @@ import {
 } from './agent-session-controls.ts'
 import type { RemoteStreamFactory } from '@deepseek-ai/dsh-api-gateway/client'
 import { agentSessionStream } from '../data/agent-session-stream.ts'
+import type { AcpSessionCommandStore } from '../data/session-commands-store.ts'
 import type { AcpUiFeedback } from '../data/feedback.ts'
 import type { SessionAccessSource } from './session-action-access.ts'
 import { localizedDiagnostic } from '../data/diagnostics.ts'
@@ -38,26 +39,13 @@ import {
 const emptySettingsSnapshot = { status: 'loading' as const } as unknown as AcpScopeSnapshot
 const fallbackAgentSettings: SnapshotSelectorHook<AcpScopeSnapshot> = (select) => select(emptySettingsSnapshot)
 
-function focusSessionComposer(doc: Document | undefined, sessionId: string): void {
-  if (!doc) return
-  const sessionRoot =
-    Array.from(doc.querySelectorAll<HTMLElement>('[data-conversation-session]')).find(
-      (element) => element.dataset.conversationSession === sessionId,
-    ) ?? doc
-  const editor =
-    sessionRoot.querySelector<HTMLElement>('[data-composer-input] [contenteditable="true"]') ??
-    sessionRoot.querySelector<HTMLElement>('[contenteditable="true"][role="textbox"]') ??
-    sessionRoot.querySelector<HTMLElement>('[contenteditable="true"]') ??
-    sessionRoot.querySelector<HTMLElement>('[role="textbox"]')
-  editor?.focus()
-}
-
 type AgentControlProps = PropsRuntime<'conversation.input.left'> &
   PropsLocale<'acpActivity'> &
   Pick<ComposerDefaultProvider, 'watchDefaultProvider'> & {
     getDefaultSelection(): Promise<{ provider: string; model: string } | undefined>
     readonly remote: AcpRemoteLike
     readonly streamFactory: RemoteStreamFactory
+    readonly commandStore?: AcpSessionCommandStore
     readonly useAgentSettings?: SnapshotSelectorHook<AcpScopeSnapshot>
     readonly useRouteOwnership: UseRouteOwnership
     readonly nativeStopLabel: () => string
@@ -84,10 +72,10 @@ export function AcpAgentControl({
   useProjection,
   useSession,
   useAccess,
-  inputActions,
   t,
   remote,
   streamFactory,
+  commandStore,
   useRouteOwnership,
   useAgentSettings,
   nativeStopLabel,
@@ -157,6 +145,11 @@ export function AcpAgentControl({
           confirmsFirstTurnIntent(value, pending)
         )
           finishFirstTurnIntent(intentKey, pending)
+        if (value === null) {
+          commandStore?.publish(sessionId, selectedProvider, undefined)
+        } else if (value.sessionId === sessionId && `acp-${value.profileId}` === selectedProvider) {
+          commandStore?.publish(sessionId, selectedProvider, value.nativeCommands)
+        }
         setSnapshot(value)
         setError(null)
         setReadFailed(false)
@@ -176,7 +169,7 @@ export function AcpAgentControl({
       abort.abort()
       void stream.dispose()
     }
-  }, [selectedProvider, model, supportsPreselection, remote, streamFactory, sessionId, retry, intentKey])
+  }, [selectedProvider, model, supportsPreselection, remote, streamFactory, commandStore, sessionId, retry, intentKey])
 
   if (
     selectedProvider === undefined ||
@@ -241,7 +234,6 @@ export function AcpAgentControl({
         ? t('agentStateStale')
         : undefined
   if (snapshot.preselection && status && !unconfirmed) footer.push({ type: 'label', id: 'preselection', text: status })
-  const nativeCommands = readFailed ? undefined : snapshot.nativeCommands
   if (snapshot.freshness === 'stale' && !snapshot.preselection && !running)
     footer.push({
       type: 'label',
@@ -254,17 +246,8 @@ export function AcpAgentControl({
     })
   if (snapshot.pendingModeId != null)
     footer.push({ type: 'label', id: 'pending-mode', text: t('agentControlModePending') })
-  if (
-    groups.length === 0 &&
-    footer.length === 0 &&
-    error === null &&
-    !snapshot.preselected?.length &&
-    !intent &&
-    !nativeCommands
-  )
+  if (groups.length === 0 && footer.length === 0 && error === null && !snapshot.preselected?.length && !intent)
     return null
-  if (snapshot.preselection && !readFailed && !nativeCommands)
-    footer.push({ type: 'label', id: 'commands-pending', text: t('agentCommandsPending') })
   if (running || (!visibleSnapshot.editable && snapshot.freshness === 'live'))
     footer.push({ type: 'label', id: 'read-only', text: t(running ? 'agentControlRunning' : 'agentControlReadOnly') })
   if (error !== null) footer.push({ type: 'label', id: 'error', text: localizedDiagnostic(t, error.key, error.detail) })
@@ -334,15 +317,6 @@ export function AcpAgentControl({
       snapshot.preselection ? item.write : undefined,
     )
   }
-  const selectCommand = (command: { readonly name: string }): void => {
-    inputActions?.setDraft(`/${command.name} `)
-    setOpen(false)
-    const doc = page ?? (typeof document !== 'undefined' ? document : undefined)
-    queueMicrotask(() => {
-      focusSessionComposer(doc, sessionId)
-      doc?.defaultView?.requestAnimationFrame?.(() => focusSessionComposer(doc, sessionId))
-    })
-  }
   const actions = []
   if (
     supportsPreselection &&
@@ -366,7 +340,6 @@ export function AcpAgentControl({
   return h(AgentSessionMenu, {
     agentIcon: profileIcon(snapshot.profileId, profile),
     groups,
-    ...(nativeCommands && { nativeCommands: { ...nativeCommands, owner: snapshot.profileId } }),
     primaryGroup: primary,
     pendingIntent: intent !== null,
     actions,
@@ -383,6 +356,5 @@ export function AcpAgentControl({
       setOpen(value)
     },
     onSelect: select,
-    onSelectCommand: selectCommand,
   })
 }

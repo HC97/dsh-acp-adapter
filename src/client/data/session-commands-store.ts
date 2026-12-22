@@ -1,0 +1,93 @@
+import type { AcpNativeCommandDirectory } from '../../contract/remote.ts'
+
+export interface SessionCommandRecord {
+  readonly settled: boolean
+  readonly directory: AcpNativeCommandDirectory | undefined
+}
+
+function keyOf(sessionId: string, provider: string): string {
+  return `${sessionId}\0${provider}`
+}
+
+function sameDirectory(
+  left: AcpNativeCommandDirectory | undefined,
+  right: AcpNativeCommandDirectory | undefined,
+): boolean {
+  if (left === right) return true
+  if (!left || !right) return false
+  if (left.connectionId !== right.connectionId || left.commands.length !== right.commands.length) return false
+  return left.commands.every((cmd, idx) => {
+    const other = right.commands[idx]
+    return (
+      other !== undefined &&
+      cmd.name === other.name &&
+      cmd.description === other.description &&
+      cmd.inputHint === other.inputHint
+    )
+  })
+}
+
+/**
+ * Shared client cache of per-(sessionId, provider) ACP native slash commands.
+ * Populated live by `AcpAgentControl`'s `agentSessionStream` and on-demand by
+ * the `+` / `/` input-trigger source so menu opens incur zero extra streams.
+ */
+export class AcpSessionCommandStore {
+  private readonly entries = new Map<string, AcpNativeCommandDirectory | undefined>()
+  private readonly listeners = new Set<(sessionId: string) => void>()
+
+  get(sessionId: string, provider: string): SessionCommandRecord {
+    const key = keyOf(sessionId, provider)
+    if (!this.entries.has(key)) return { settled: false, directory: undefined }
+    return { settled: true, directory: this.entries.get(key) }
+  }
+
+  publish(sessionId: string, provider: string, directory: AcpNativeCommandDirectory | undefined): void {
+    const key = keyOf(sessionId, provider)
+    const had = this.entries.has(key)
+    const previous = this.entries.get(key)
+    if (had && sameDirectory(previous, directory)) return
+    this.entries.set(key, directory)
+    this.notify(sessionId)
+  }
+
+  clearSession(sessionId: string): void {
+    const prefix = `${sessionId}\0`
+    let removed = false
+    for (const key of [...this.entries.keys()]) {
+      if (key.startsWith(prefix)) {
+        this.entries.delete(key)
+        removed = true
+      }
+    }
+    if (removed) this.notify(sessionId)
+  }
+
+  clearAll(): void {
+    if (this.entries.size === 0) return
+    const sessionIds = new Set<string>()
+    for (const key of this.entries.keys()) {
+      const sep = key.indexOf('\0')
+      if (sep > 0) sessionIds.add(key.slice(0, sep))
+    }
+    this.entries.clear()
+    for (const sessionId of sessionIds) this.notify(sessionId)
+  }
+
+  subscribe(listener: (sessionId: string) => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  private notify(sessionId: string): void {
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(sessionId)
+      } catch {
+        /* isolate subscriber failures */
+      }
+    }
+  }
+}

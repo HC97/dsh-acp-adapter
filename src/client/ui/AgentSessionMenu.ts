@@ -1,4 +1,4 @@
-import { createElement as h, useEffect, useRef, useState } from 'react'
+import { createElement as h, useRef } from 'react'
 import type { ReactNode } from 'react'
 import {
   IconChevronDownOutlineMedium,
@@ -9,11 +9,9 @@ import {
   IconQuestionOutlineMedium,
   IconRefreshOutlineMedium,
   IconSlidersTwoOutlineMedium,
-  IconTerminalOutlineMedium,
   IconWarningTriangleOutlineMedium,
   Menu,
   Tooltip,
-  focusWithoutRing,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { bypassChoice } from './agent-session-controls.ts'
@@ -21,14 +19,11 @@ import type { AgentControlChoice, AgentControlGroup, AgentControlTranslate } fro
 import { isCollaborationModeOption, isPlanChoiceValue } from './agent-control-localization.ts'
 import { adapterPackage } from './portal-scope.ts'
 import css from './AcpAgentControl.module.css'
-import type { AcpNativeCommandDirectory } from '../../contract/remote.ts'
-import { NativeCommandDirectory } from './NativeCommandDirectory.ts'
 
 const MAX_FLATTENED_GROUP_CHOICES = 5
 
 type Props = {
   readonly groups: readonly AgentControlGroup[]
-  readonly nativeCommands?: AcpNativeCommandDirectory & { readonly owner: string }
   readonly footer?: readonly MenuEntry[]
   readonly label: string
   readonly agentIcon?: ReactNode
@@ -44,7 +39,6 @@ type Props = {
   readonly align?: 'start' | 'end'
   readonly onOpenChange: (open: boolean) => void
   readonly onSelect: (choice: AgentControlChoice) => void
-  readonly onSelectCommand?: (command: AcpNativeCommandDirectory['commands'][number]) => void
 }
 
 function normalizedChoiceKey(choice: AgentControlChoice | undefined): string | undefined {
@@ -102,7 +96,6 @@ function isPlanChoice(choice: AgentControlChoice | undefined): boolean {
 /** Unified single-trigger session control; secondary groups with <= 5 choices flatten into first-level sections. */
 export function AgentSessionMenu({
   groups,
-  nativeCommands,
   footer,
   label,
   agentIcon,
@@ -118,10 +111,7 @@ export function AgentSessionMenu({
   align = 'start',
   onOpenChange,
   onSelect,
-  onSelectCommand,
 }: Props): ReactNode {
-  const [directoryConnection, setDirectoryConnection] = useState<string | null>(null)
-  useEffect(() => setDirectoryConnection(null), [nativeCommands?.connectionId])
   const anchor = useRef<HTMLButtonElement>(null)
   const main = primaryGroup?.choices.find((choice) => choice.current)
   const warn = bypassChoice(primaryGroup, main)
@@ -195,7 +185,7 @@ export function AgentSessionMenu({
     if (items.length > 0) items.push({ type: 'separator', id: `sep:${group.id}` })
     items.push(...rows(group))
   }
-  if (items.length > 0 && (drillSecondary.length > 0 || nativeCommands || actions?.length))
+  if (items.length > 0 && (drillSecondary.length > 0 || actions?.length))
     items.push({ type: 'separator', id: 'settings-divider' })
   for (const item of drillSecondary) {
     items.push({
@@ -212,8 +202,6 @@ export function AgentSessionMenu({
       ...(item.choices.length && { submenu: rows(item, true) }),
     })
   }
-  if (nativeCommands)
-    items.push({ id: 'native-commands', label: t('agentCommands'), icon: h(IconTerminalOutlineMedium, { size: 14 }) })
   for (const action of actions ?? [])
     items.push({ id: `action:${action.id}`, label: action.label, icon: h(IconRefreshOutlineMedium, { size: 14 }) })
   if (items.length === 0)
@@ -245,13 +233,6 @@ export function AgentSessionMenu({
       submenuBackLabel: t('agentControlBack'),
       onClose: () => onOpenChange(false),
       onSelect: (id: string) => {
-        if (id === 'native-commands' && nativeCommands) {
-          // The menu row unmounts before Modal captures its return-focus target.
-          if (anchor.current) focusWithoutRing(anchor.current)
-          onOpenChange(false)
-          setDirectoryConnection(nativeCommands.connectionId)
-          return
-        }
         const action = actions?.find((candidate) => `action:${candidate.id}` === id)
         if (action !== undefined) {
           onOpenChange(false)
@@ -306,23 +287,5 @@ export function AgentSessionMenu({
       }),
       ...(footer === undefined || footer.length === 0 ? {} : { footer }),
     }),
-    nativeCommands && directoryConnection === nativeCommands.connectionId
-      ? h(NativeCommandDirectory, {
-          key: directoryConnection,
-          directory: nativeCommands,
-          owner: nativeCommands.owner,
-          t,
-          close: () => setDirectoryConnection(null),
-          ...(onSelectCommand
-            ? {
-                onSelectCommand: (command: AcpNativeCommandDirectory['commands'][number]) => {
-                  setDirectoryConnection(null)
-                  onOpenChange(false)
-                  onSelectCommand(command)
-                },
-              }
-            : {}),
-        })
-      : null,
   )
 }

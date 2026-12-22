@@ -3,10 +3,14 @@ import { effectiveRuntimeOf, type AcpAgentId, type AcpStubAgentConfig } from '..
 import {
   ACP_AUTO_APPROVE_HOST_SUPPLEMENT_MODES,
   ACTION_VERIFIED_HOST_SUPPLEMENT_TOOLS,
+  ALWAYS_EXCLUDED_ACP_SKILLS,
   AUTO_APPROVED_VERIFIED_HOST_TOOLS,
   READ_ONLY_VERIFIED_HOST_SUPPLEMENT_TOOLS,
+  excludedAcpBuiltInSkills,
+  hasNativeAgentsSkills,
   isActionVerifiedHostSupplementTool,
   isAutoApproveHostSupplementMode,
+  isNativeAgentsSkillEntry,
   resolveVerifiedHostToolAutoApproval,
   type ResolvedAcpSupplements,
   type VerifiedHostToolAutoApprovalScope,
@@ -15,10 +19,14 @@ import {
 export {
   ACP_AUTO_APPROVE_HOST_SUPPLEMENT_MODES,
   ACTION_VERIFIED_HOST_SUPPLEMENT_TOOLS,
+  ALWAYS_EXCLUDED_ACP_SKILLS,
   AUTO_APPROVED_VERIFIED_HOST_TOOLS,
   READ_ONLY_VERIFIED_HOST_SUPPLEMENT_TOOLS,
+  excludedAcpBuiltInSkills,
+  hasNativeAgentsSkills,
   isActionVerifiedHostSupplementTool,
   isAutoApproveHostSupplementMode,
+  isNativeAgentsSkillEntry,
   resolveVerifiedHostToolAutoApproval,
   type VerifiedHostToolAutoApprovalScope,
 }
@@ -32,9 +40,6 @@ export const ALWAYS_ON_HOST_TOOLS: ReadonlySet<string> = new Set(['present', 'as
  * native tools without forcing bulk external `mcp__*` connectors or optional groups eager.
  */
 export const ANTIGRAVITY_EAGER_HOST_TOOLS: ReadonlySet<string> = AUTO_APPROVED_VERIFIED_HOST_TOOLS
-
-/** Bundled DSH skills always masked in ACP sessions regardless of toggle state. */
-export const ALWAYS_EXCLUDED_ACP_SKILLS: ReadonlySet<string> = new Set(['dsh-upgrade-plugin'])
 
 /** Layer 1: DSH MCP resource tools registered by @deepseek-ai/dsh-mcp-resources. */
 export const HOST_MCP_RESOURCE_TOOLS: ReadonlySet<string> = new Set([
@@ -147,23 +152,6 @@ export function acpSupplementPolicyKey(policy: AcpSupplementPolicyState): string
     policy.supplements.agyReadImageFallback,
     policy.hasHostSkills !== false,
   ])
-}
-
-/**
- * Built-in DSH skills masked from ACP sessions under the current supplement policy.
- * Always hides `dsh-upgrade-plugin` (requires blocked `plugin_manager` / internal app.asar),
- * hides `office` unless office supplement is on, hides `dsh-doc` unless cordisInspect is on,
- * and hides `computer-use` unless `cua_run_code` is active in the session.
- */
-export function excludedAcpBuiltInSkills(
-  policy: Pick<AcpSupplementPolicyState, 'supplements'>,
-  hasCuaTool: boolean,
-): Set<string> {
-  const excluded = new Set<string>(ALWAYS_EXCLUDED_ACP_SKILLS)
-  if (!policy.supplements.office) excluded.add('office')
-  if (!policy.supplements.cordisInspect) excluded.add('dsh-doc')
-  if (!hasCuaTool) excluded.add('computer-use')
-  return excluded
 }
 
 const SKILL_CATALOG_LINE_RE = /^\s*-\s+`([^`]+)`\s*:/
@@ -286,23 +274,4 @@ export function hasNativeWorkspaceInstructions(
     config?.catalogId === 'opencode' ||
     /(?:^|[\\/])opencode(?:\.exe|\.cmd)?$/i.test(config?.command ?? '')
   )
-}
-
-/** External CLI agents that natively scan workspace/user `.agents/skills` directories. */
-export function hasNativeAgentsSkills(
-  profileId: string,
-  config?: Pick<AcpStubAgentConfig, 'runtime' | 'catalogId' | 'command'>,
-): boolean {
-  const runtime = effectiveRuntimeOf(profileId, config)
-  return runtime === 'antigravity' || runtime === 'codex'
-}
-
-/** Identify DSH skill entries originating from `.agents/skills` that overlap with native backend discovery. */
-export function isNativeAgentsSkillEntry(entry: { readonly source?: string; readonly path?: string }): boolean {
-  if (entry.source === 'project-agents' || entry.source === 'user-agents') return true
-  if (typeof entry.path === 'string') {
-    const normalized = entry.path.replaceAll('\\', '/')
-    if (normalized.includes('/.agents/skills/')) return true
-  }
-  return false
 }

@@ -80,6 +80,33 @@ export interface AcpStubAdapterOptions {
   onProcessWarn?: (provider: string, message: string) => void
 }
 
+/** Normalized slash command advertised by an ACP peer during discovery or live session setup. */
+export interface AcpDiscoveredCommand {
+  readonly name: string
+  readonly description: string
+  readonly inputHint?: string
+}
+
+function normalizeDiscoveredCommands(
+  commands: readonly acp.AvailableCommand[] | undefined,
+): readonly AcpDiscoveredCommand[] | undefined {
+  if (commands === undefined) return undefined
+  return commands.flatMap((entry) => {
+    if (typeof entry?.name !== 'string' || typeof entry.description !== 'string') return []
+    const name = entry.name.trim()
+    if (name.length === 0) return []
+    const hint =
+      typeof entry.input?.hint === 'string' && entry.input.hint.trim().length > 0 ? entry.input.hint : undefined
+    return [
+      {
+        name,
+        description: entry.description,
+        ...(hint === undefined ? {} : { inputHint: hint }),
+      },
+    ]
+  })
+}
+
 /** One cached probe outcome; failures are cached too (see {@link AcpStubAdapter.listModels}). */
 export interface AcpProbeCacheEntry {
   /** Config hash the entry was produced from. */
@@ -103,6 +130,8 @@ export interface AcpProbeCacheEntry {
         readonly configOptions: readonly acp.SessionConfigOption[] | undefined
         /** Omitted when every model uses the session’s reasoning choices. */
         readonly modelConfigOptions?: Readonly<Record<string, readonly acp.SessionConfigOption[]>>
+        /** Normalized slash commands captured during probe, when pushed by the Agent. */
+        readonly availableCommands?: readonly AcpDiscoveredCommand[]
       }
     | {
         readonly kind: 'error'
@@ -115,7 +144,7 @@ export interface AcpProbeCacheEntry {
 /** Verified selection metadata is independent of the latest probe's health outcome. */
 type AcpVerifiedModelCatalog = Pick<
   Extract<AcpProbeCacheEntry['result'], { kind: 'ok' }>,
-  'models' | 'configOptions' | 'modelConfigOptions'
+  'models' | 'configOptions' | 'modelConfigOptions' | 'availableCommands'
 > & { readonly key: string }
 
 /** Resolve ACP thought-level metadata into DSH's adapter-owned reasoning shape. */
@@ -358,6 +387,11 @@ export class AcpStubAdapter extends LlmAdapter {
     return this.currentCatalog(provider)?.configOptions
   }
 
+  /** Slash commands discovered from the last verified catalog for the current config. */
+  availableCommands(provider: string): readonly AcpDiscoveredCommand[] | undefined {
+    return this.currentCatalog(provider)?.availableCommands
+  }
+
   /** Configuration confirmed after selecting one model in the disposable
    * probe session. A missing model-specific result cannot borrow another
    * model's reasoning choices. Agents without model-specific discovery keep
@@ -405,6 +439,9 @@ export class AcpStubAdapter extends LlmAdapter {
         (this.options.onProcessWarn === undefined
           ? undefined
           : (message: string) => this.options.onProcessWarn!(provider, message))
+      const commandDiscoverySettleMs =
+        this.probeOptions.commandDiscoverySettleMs ??
+        (this.probeOptions.eofGraceMs !== undefined ? Math.min(this.probeOptions.eofGraceMs, 50) : 800)
       const probe = await AcpClientConnection.probe(
         preparation === undefined
           ? { argv, cwd: os.tmpdir(), env: { ...config.env }, subprocess: resolution.seam }
@@ -416,6 +453,7 @@ export class AcpStubAdapter extends LlmAdapter {
               subprocess: resolution.seam,
             },
         {
+          commandDiscoverySettleMs,
           ...this.probeOptions,
           ...(preparation?.cwd === undefined ? {} : { cwd: preparation.cwd }),
           ...modelDiscovery,
@@ -423,6 +461,7 @@ export class AcpStubAdapter extends LlmAdapter {
         },
       )
       const models = probeModels(provider, probe.configOptions)
+      const availableCommands = normalizeDiscoveredCommands(probe.availableCommands)
       const entry = {
         key,
         at: Date.now(),
@@ -447,6 +486,7 @@ export class AcpStubAdapter extends LlmAdapter {
                   ]),
                 ),
               }),
+          ...(availableCommands === undefined ? {} : { availableCommands }),
         },
       } satisfies AcpProbeCacheEntry
       this.cache.set(provider, entry)
@@ -457,6 +497,7 @@ export class AcpStubAdapter extends LlmAdapter {
         ...(entry.result.modelConfigOptions === undefined
           ? {}
           : { modelConfigOptions: entry.result.modelConfigOptions }),
+        ...(availableCommands === undefined ? {} : { availableCommands }),
       })
       return models
     } catch (error: unknown) {

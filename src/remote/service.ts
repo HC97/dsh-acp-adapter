@@ -481,8 +481,9 @@ export class AcpRemoteService extends TypertRemoteService {
       wake?.()
     }
     const unsubscribe = changes.subscribe(sessionId, notify)
-    const unsubscribeDiscovery =
-      typeof target === 'string' ? undefined : resolver(target.provider)?.subscribeDiscoveryChanges?.(notify)
+    let discoveryProvider = typeof target === 'string' ? undefined : target.provider
+    let unsubscribeDiscovery =
+      discoveryProvider === undefined ? undefined : resolver(discoveryProvider)?.subscribeDiscoveryChanges?.(notify)
     signal.addEventListener('abort', notify, { once: true })
     let previous: string | undefined
     try {
@@ -495,6 +496,14 @@ export class AcpRemoteService extends TypertRemoteService {
         if (signal.aborted) break
         dirty = false
         const bound = await facts.readBindingProvider(sessionId)
+        if (typeof target === 'string' && bound !== discoveryProvider) {
+          unsubscribeDiscovery?.()
+          discoveryProvider = bound
+          unsubscribeDiscovery =
+            discoveryProvider === undefined
+              ? undefined
+              : resolver(discoveryProvider)?.subscribeDiscoveryChanges?.(notify)
+        }
         // A pane can change its selected provider while the old binding still exists.
         const matches = typeof target === 'string' || !bound || target.provider === bound
         const provider = matches ? bound : undefined

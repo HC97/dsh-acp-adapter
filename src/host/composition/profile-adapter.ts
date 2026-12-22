@@ -757,7 +757,7 @@ export class AcpProfileAdapter extends LlmAdapter {
     if (!feedback.possiblyDelivered) return acpDeclaredModelRoute(intent.target)
   }
 
-  /** The actual command list lives only on the transport that owns the committed binding. */
+  /** The actual command list lives on the committed runtime, falling back to verified probe discovery when cold. */
   private nativeCommandView(sessionId: string): Pick<AgentSessionSnapshotView, 'nativeCommands'> {
     const profile = this.readConfig()
     const session = this.sessionOf(sessionId)
@@ -769,6 +769,18 @@ export class AcpProfileAdapter extends LlmAdapter {
     if (!binding || runtime.acpSessionId !== binding.agentSessionId) return {}
     const nativeCommands = runtime.nativeCommands
     return nativeCommands === undefined ? {} : { nativeCommands }
+  }
+
+  private probeCommandView(provider: string): Pick<AgentSessionSnapshotView, 'nativeCommands'> {
+    if (this.closing || !this.readConfig()) return {}
+    const discovered = this.models.availableCommands(provider)
+    if (discovered === undefined) return {}
+    return {
+      nativeCommands: {
+        connectionId: `probe:${provider}`,
+        commands: discovered,
+      },
+    }
   }
 
   /** Never start a process when a composer subscribes. Only the selected Agent in an eligible blank conversation may borrow discovery choices. */
@@ -790,11 +802,12 @@ export class AcpProfileAdapter extends LlmAdapter {
     if (runtime && (this.runtimeBindings.get(runtime)?.committedPromptOrdinal ?? 0) > 0) return
     const probe = this.probeSnapshot(provider)?.result
     const source = runtime ?? (probe?.kind === 'ok' ? discoveredSessionOptions(probe, model) : undefined)
+    const liveCommands = this.nativeCommandView(sessionId)
     return withPreselection(
       withDefaultPreselectionMode(
         {
           ...this.sessionControls.liveAgentSessionSnapshot(sessionId, source ?? {}),
-          ...this.nativeCommandView(sessionId),
+          ...(liveCommands.nativeCommands !== undefined ? liveCommands : this.probeCommandView(provider)),
           preselection: true,
           preselectionRevision: Math.max(
             session.facts.preselectionRevision ?? 0,
@@ -873,9 +886,14 @@ export class AcpProfileAdapter extends LlmAdapter {
         named,
       )
     }
+    const liveCommands = this.nativeCommandView(sessionId)
     return {
       ...view,
-      ...this.nativeCommandView(sessionId),
+      ...(liveCommands.nativeCommands !== undefined
+        ? liveCommands
+        : view.nativeCommands !== undefined
+          ? {}
+          : this.probeCommandView(provider)),
     }
   }
 

@@ -134,8 +134,10 @@ describe('client contribution', () => {
     })
     const dispose = await apply(ctx as never)
     expect(lifecycle).toEqual(['mount'])
-    expect(uiInjects).toEqual(expect.arrayContaining([[...inject, 'remote.dshAcp'], ['modelDirectories']]))
-    expect(uiInjects).toHaveLength(2)
+    expect(uiInjects).toEqual(
+      expect.arrayContaining([[...inject, 'remote.dshAcp'], ['inputTriggers'], ['modelDirectories']]),
+    )
+    expect(uiInjects).toHaveLength(3)
     expect(registerMenu).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ id: 'dsh-acp.troubleshooting', target: 'sessionHeader' }),
     )

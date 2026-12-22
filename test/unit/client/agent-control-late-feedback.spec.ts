@@ -94,6 +94,10 @@ const agentSnapshot = (sessionId: string): AcpAgentSessionSnapshotView => ({
     : {}),
   contextUsage: null,
   note: null,
+  nativeCommands: {
+    connectionId: 'conn-1',
+    commands: [{ name: 'review', description: 'Review diff' }],
+  },
 })
 
 vi.mock('../../../src/client/data/agent-session-stream.ts', () => ({
@@ -131,6 +135,7 @@ vi.mock('../../../src/client/data/agent-session-stream.ts', () => ({
 import { AcpAgentControl } from '../../../src/client/ui/AcpAgentControl.ts'
 import { AgentSessionMenu } from '../../../src/client/ui/AgentSessionMenu.ts'
 import { AcpOutcomeToast } from '../../../src/client/ui/AcpOutcomeToast.ts'
+import { AcpSessionCommandStore } from '../../../src/client/data/session-commands-store.ts'
 import { AcpUiFeedback } from '../../../src/client/data/feedback.ts'
 import { en, zh } from '../../../src/client/ui/locales.ts'
 
@@ -450,28 +455,20 @@ it('translates open control errors through a stable native translator without re
   expect(runtime.streamEvents).toEqual(['agent:start:session-source'])
 })
 
-it('inserts selected native Agent commands into inputActions draft and focuses the session composer', async () => {
+it('publishes discovered native Agent commands to the shared command store without rendering a secondary menu modal', () => {
   const fixture = setup()
-  const setDraft = vi.fn()
-  const focus = vi.fn()
-  const editor = { focus }
-  const sessionRoot = {
-    dataset: { conversationSession: 'session-source' },
-    querySelector: (selector: string) =>
-      selector === '[data-composer-input] [contenteditable="true"]' ? editor : null,
-  }
-  const fakePage = {
-    querySelectorAll: (selector: string) => (selector === '[data-conversation-session]' ? [sessionRoot] : []),
-    defaultView: undefined,
-  } as unknown as Document
+  const commandStore = new AcpSessionCommandStore()
   const menu = render({
     ...fixture.props,
-    page: fakePage,
-    inputActions: { setDraft } as never,
-  }) as Menu & { props: { onSelectCommand?: (cmd: { name: string }) => void } }
-  expect(menu.props.onSelectCommand).toBeTypeOf('function')
-  menu.props.onSelectCommand!({ name: 'review' })
-  expect(setDraft).toHaveBeenCalledExactlyOnceWith('/review ')
-  await Promise.resolve()
-  expect(focus).toHaveBeenCalledOnce()
+    commandStore,
+  }) as Menu & { props: Record<string, unknown> }
+  expect(commandStore.get('session-source', 'acp-codex')).toEqual({
+    settled: true,
+    directory: {
+      connectionId: 'conn-1',
+      commands: [{ name: 'review', description: 'Review diff' }],
+    },
+  })
+  expect(menu.props.nativeCommands).toBeUndefined()
+  expect(menu.props.onSelectCommand).toBeUndefined()
 })

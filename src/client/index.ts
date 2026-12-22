@@ -36,6 +36,7 @@ import {
   followAcpActivityDefinitions,
 } from './ui/activity-definitions.ts'
 import { installNativePermissionControl } from './ui/native-permission-control.ts'
+import { installAcpInputTriggers } from './ui/acp-input-triggers.ts'
 import { installNativeTeamOptionGuard } from './ui/native-team-option-guard.ts'
 import { installNativeToolRenderer } from './ui/native-tool-renderer.ts'
 import { installAcpAssistantStream } from './ui/AcpAssistantStream.ts'
@@ -45,6 +46,7 @@ import { installAcpModelLabelIcon } from './ui/acp-model-label-icon.ts'
 import { installAcpContextMeter } from './ui/AcpContextMeter.ts'
 import { installAcpTrajectoryNotice } from './ui/AcpTrajectoryNotice.ts'
 import { AcpActivityJournalHub } from './data/activity-journal.ts'
+import { AcpSessionCommandStore } from './data/session-commands-store.ts'
 import { AcpUiFeedback, followAcpQuestionLimitations, type AcpUiOutcome } from './data/feedback.ts'
 import type {} from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import { UnroutedHistoryDock } from './ui/UnroutedHistoryDock.ts'
@@ -779,6 +781,17 @@ async function registerUi(ctx: ClientContext): Promise<void> {
       AcpRecoveryDock,
     ),
   )
+  const sessionCommandStore = new AcpSessionCommandStore()
+  installAcpInputTriggers(ctx, {
+    sessions,
+    routes: managedRoutes,
+    defaults: composerDefault,
+    loadModelCatalog,
+    settingsScope,
+    remote: acpRemote,
+    commandStore: sessionCommandStore,
+    translate: ctx.locale.bind('acpActivity'),
+  })
   installNativePermissionControl(ctx, managedRoutes, composerDefault, () => feedback.report('agent-permission-mode'))
   ctx.slots.inject('conversation.input.left', () =>
     ctx.slots.register(
@@ -791,6 +804,7 @@ async function registerUi(ctx: ClientContext): Promise<void> {
           remote: acpRemote,
           sessionAccessSource,
           streamFactory: ctx.remote,
+          commandStore: sessionCommandStore,
           hooks: {
             routeOwnership: managedRoutes.store,
             agentSettings: settingsScope,

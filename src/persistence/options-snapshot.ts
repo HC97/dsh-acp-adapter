@@ -24,6 +24,10 @@ export const ACP_SNAPSHOT_FIELD_MAX = 128 as const
 export const ACP_SNAPSHOT_MODE_DESCRIPTION_MAX = 1024 as const
 /** 快照单选项的可选值条数硬上限（超出截断）。 */
 export const ACP_SNAPSHOT_VALUES_LIMIT = 64 as const
+/** Bounded slash-command entries retained in cold session snapshots. */
+export const ACP_SNAPSHOT_COMMANDS_LIMIT = 96 as const
+/** Bounded slash-command summary length retained in cold session snapshots. */
+export const ACP_SNAPSHOT_COMMAND_DESCRIPTION_MAX = 256 as const
 /** The stored JSON budget is measured in UTF-16 code units, including for existing non-ASCII snapshots. */
 export const ACP_SNAPSHOT_TOTAL_CODE_UNITS = 16_384 as const
 
@@ -74,6 +78,12 @@ export interface AcpOptionsSnapshotRecord {
       readonly description?: string | null
     }[]
   } | null
+  /** Last advertised slash commands for cold-start composer discovery; trimmed before any control option. */
+  readonly commands?: readonly {
+    readonly name: string
+    readonly description: string
+    readonly inputHint?: string
+  }[]
 }
 
 /** 截断到 {@link ACP_SNAPSHOT_FIELD_MAX}（快照字段的统一截断点）。 */
@@ -134,6 +144,33 @@ function snapshotOptionOf(option: SessionConfigOption): AcpOptionsSnapshotOption
 
 type SnapshotModes = NonNullable<AcpOptionsSnapshotRecord['modes']>
 type SnapshotContextUsage = NonNullable<AcpOptionsSnapshotRecord['contextUsage']>
+type SnapshotCommands = NonNullable<AcpOptionsSnapshotRecord['commands']>
+
+function snapshotCommandsOf(commands: SnapshotCommands | undefined): SnapshotCommands | undefined {
+  if (commands === undefined) return undefined
+  if (!Array.isArray(commands)) return undefined
+  const normalized: SnapshotCommands[number][] = []
+  for (const entry of commands) {
+    if (normalized.length >= ACP_SNAPSHOT_COMMANDS_LIMIT) break
+    if (typeof entry?.name !== 'string' || typeof entry.description !== 'string') continue
+    const name = entry.name.trim()
+    if (name.length === 0 || name.length > ACP_CONFIG_IDENTIFIER_MAX) continue
+    const description =
+      entry.description.length > ACP_SNAPSHOT_COMMAND_DESCRIPTION_MAX
+        ? entry.description.slice(0, ACP_SNAPSHOT_COMMAND_DESCRIPTION_MAX)
+        : entry.description
+    const hint =
+      typeof entry.inputHint === 'string' && entry.inputHint.trim().length > 0
+        ? snapshotField(entry.inputHint.trim())
+        : undefined
+    normalized.push({
+      name,
+      description,
+      ...(hint === undefined ? {} : { inputHint: hint }),
+    })
+  }
+  return normalized
+}
 
 /** Keep stable mode ids intact; trim only display labels and descriptions. */
 function snapshotModesOf(modes: SnapshotModes | null | undefined): SnapshotModes | null | undefined {
@@ -217,7 +254,7 @@ export function acpOptionsSnapshotOf(
   currentModeId: string | undefined,
   fingerprint: string,
   updatedAt: number,
-  extras?: Pick<AcpOptionsSnapshotRecord, 'contextUsage' | 'modes'>,
+  extras?: Pick<AcpOptionsSnapshotRecord, 'contextUsage' | 'modes' | 'commands'>,
 ): AcpOptionsSnapshotRecord {
   const model = acpSelectOption(configOptions, 'model')
   let reservedModel = model && snapshotOptionOf(model)
@@ -232,12 +269,14 @@ export function acpOptionsSnapshotOf(
   }
   const normalizedModes = snapshotModesOf(extras?.modes)
   const normalizedUsage = snapshotContextUsageOf(extras?.contextUsage)
+  const normalizedCommands = snapshotCommandsOf(extras?.commands)
   const stableCurrentModeId =
     typeof currentModeId === 'string' && currentModeId.length <= ACP_CONFIG_IDENTIFIER_MAX ? currentModeId : null
   const build = (
     list: readonly AcpOptionsSnapshotOption[],
     modes: SnapshotModes | null | undefined,
     contextUsage: SnapshotContextUsage | null | undefined,
+    commands: SnapshotCommands | undefined,
   ): AcpOptionsSnapshotRecord => ({
     options: list,
     currentModeId: stableCurrentModeId,
@@ -245,9 +284,32 @@ export function acpOptionsSnapshotOf(
     fingerprint,
     ...(contextUsage === undefined ? {} : { contextUsage }),
     ...(modes === undefined ? {} : { modes }),
+    ...(commands === undefined ? {} : { commands }),
   })
-  let record = build(options, normalizedModes, normalizedUsage)
+  let record = build(options, normalizedModes, normalizedUsage, normalizedCommands)
   while (JSON.stringify(record).length > ACP_SNAPSHOT_TOTAL_CODE_UNITS) {
+    // Trim auxiliary slash-command metadata before dropping any session control, mode, or usage fact.
+    if (record.commands !== undefined) {
+      if (record.commands.some((cmd) => cmd.description.length > 64 || cmd.inputHint !== undefined)) {
+        const compactCommands = record.commands.map((cmd) => ({
+          name: cmd.name,
+          description: cmd.description.length > 64 ? cmd.description.slice(0, 64) : cmd.description,
+        }))
+        record = build(record.options, record.modes, record.contextUsage, compactCommands)
+        continue
+      }
+      if (record.commands.length > 16) {
+        record = build(
+          record.options,
+          record.modes,
+          record.contextUsage,
+          record.commands.slice(0, Math.max(16, Math.floor(record.commands.length / 2))),
+        )
+        continue
+      }
+      record = build(record.options, record.modes, record.contextUsage, undefined)
+      continue
+    }
     // Never let display names displace a prior control, value, or legacy mode.
     if (record.options.some((option) => option.selectedName)) {
       const withoutLabels = record.options.map((option) => {
@@ -255,7 +317,7 @@ export function acpOptionsSnapshotOf(
         const { selectedName: _, ...rest } = option
         return rest
       })
-      record = build(withoutLabels, record.modes, record.contextUsage)
+      record = build(withoutLabels, record.modes, record.contextUsage, record.commands)
       continue
     }
     if (record.options.some((option) => option.modeNames)) {
@@ -264,7 +326,7 @@ export function acpOptionsSnapshotOf(
         const { modeNames: _, ...rest } = option
         return rest
       })
-      record = build(withoutLabels, record.modes, record.contextUsage)
+      record = build(withoutLabels, record.modes, record.contextUsage, record.commands)
       continue
     }
     const list = [...record.options]
@@ -273,7 +335,7 @@ export function acpOptionsSnapshotOf(
     )
     if (dropIndex >= 0) {
       list.splice(dropIndex, 1)
-      record = build(list, record.modes, record.contextUsage)
+      record = build(list, record.modes, record.contextUsage, record.commands)
       continue
     }
     const valueIndex = list.findLastIndex((option) => option.values !== null && option.values.length > 0)
@@ -282,7 +344,7 @@ export function acpOptionsSnapshotOf(
       const currentOnly = { ...option, values: null }
       if (option === reservedModel) reservedModel = currentOnly
       list[valueIndex] = currentOnly
-      record = build(list, record.modes, record.contextUsage)
+      record = build(list, record.modes, record.contextUsage, record.commands)
       continue
     }
     const modes = record.modes
@@ -291,11 +353,11 @@ export function acpOptionsSnapshotOf(
       const availableModes = [...modes.availableModes]
       if (nonCurrentIndex >= 0) availableModes.splice(nonCurrentIndex, 1)
       else availableModes.length = 0
-      record = build(record.options, { ...modes, availableModes }, record.contextUsage)
+      record = build(record.options, { ...modes, availableModes }, record.contextUsage, record.commands)
       continue
     }
     if (record.contextUsage !== undefined && record.contextUsage !== null) {
-      record = build(record.options, record.modes, undefined)
+      record = build(record.options, record.modes, undefined, record.commands)
       continue
     }
     throw new TypeError('ACP option snapshot cannot be represented within its bounded storage format')
@@ -434,6 +496,35 @@ export function toOptionsSnapshotRecord(raw: unknown): AcpOptionsSnapshotRecord 
     }
     modes = { currentModeId: raw.modes.currentModeId as string, availableModes }
   } else if (raw.modes === null) modes = null
+  let commands: AcpOptionsSnapshotRecord['commands']
+  if (raw.commands !== undefined) {
+    if (!Array.isArray(raw.commands) || raw.commands.length > ACP_SNAPSHOT_COMMANDS_LIMIT) return undefined
+    const parsedCommands: NonNullable<AcpOptionsSnapshotRecord['commands']>[number][] = []
+    for (const rawCommand of raw.commands as unknown[]) {
+      if (
+        !isPlainObject(rawCommand) ||
+        typeof rawCommand.name !== 'string' ||
+        rawCommand.name.length === 0 ||
+        rawCommand.name.length > ACP_CONFIG_IDENTIFIER_MAX ||
+        typeof rawCommand.description !== 'string' ||
+        rawCommand.description.length > ACP_SNAPSHOT_COMMAND_DESCRIPTION_MAX
+      )
+        return undefined
+      if (
+        rawCommand.inputHint !== undefined &&
+        (typeof rawCommand.inputHint !== 'string' ||
+          rawCommand.inputHint.length === 0 ||
+          rawCommand.inputHint.length > ACP_SNAPSHOT_FIELD_MAX)
+      )
+        return undefined
+      parsedCommands.push({
+        name: rawCommand.name,
+        description: rawCommand.description,
+        ...(rawCommand.inputHint === undefined ? {} : { inputHint: rawCommand.inputHint }),
+      })
+    }
+    commands = parsedCommands
+  }
   return {
     options,
     currentModeId: raw.currentModeId as string | null,
@@ -441,5 +532,6 @@ export function toOptionsSnapshotRecord(raw: unknown): AcpOptionsSnapshotRecord 
     fingerprint: raw.fingerprint,
     ...(contextUsage === undefined ? {} : { contextUsage }),
     ...(modes === undefined ? {} : { modes }),
+    ...(commands === undefined ? {} : { commands }),
   }
 }

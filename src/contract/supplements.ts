@@ -1,3 +1,5 @@
+import { effectiveRuntimeOf, type AcpStubAgentConfig } from './agent-config.ts'
+
 /**
  * Pure DSH Layer-1 UI interaction and read-only host skill loader tools (`present`,
  * `ask_user_question`, `todo_write`, `skill`). Cryptographically verified calls from
@@ -176,4 +178,43 @@ export function resolveAcpSupplements(config?: AcpSupplementsConfig): ResolvedAc
     // AGY image read fallback only activates alongside Office document rendering.
     agyReadImageFallback: office && config?.agyReadImageFallback === true,
   }
+}
+
+/** Bundled DSH skills always masked in ACP sessions regardless of toggle state. */
+export const ALWAYS_EXCLUDED_ACP_SKILLS: ReadonlySet<string> = new Set(['dsh-upgrade-plugin'])
+
+/**
+ * Built-in DSH skills masked from ACP sessions under the current supplement policy.
+ * Always hides `dsh-upgrade-plugin` (requires blocked `plugin_manager` / internal app.asar),
+ * hides `office` unless office supplement is on, hides `dsh-doc` unless cordisInspect is on,
+ * and hides `computer-use` unless `cua_run_code` is active in the session.
+ */
+export function excludedAcpBuiltInSkills(
+  policy: { readonly supplements: ResolvedAcpSupplements },
+  hasCuaTool: boolean,
+): Set<string> {
+  const excluded = new Set<string>(ALWAYS_EXCLUDED_ACP_SKILLS)
+  if (!policy.supplements.office) excluded.add('office')
+  if (!policy.supplements.cordisInspect) excluded.add('dsh-doc')
+  if (!hasCuaTool) excluded.add('computer-use')
+  return excluded
+}
+
+/** External CLI agents that natively scan workspace/user `.agents/skills` directories. */
+export function hasNativeAgentsSkills(
+  profileId: string,
+  config?: Pick<AcpStubAgentConfig, 'runtime' | 'catalogId' | 'command'>,
+): boolean {
+  const runtime = effectiveRuntimeOf(profileId, config)
+  return runtime === 'antigravity' || runtime === 'codex'
+}
+
+/** Identify DSH skill entries originating from `.agents/skills` that overlap with native backend discovery. */
+export function isNativeAgentsSkillEntry(entry: { readonly source?: string; readonly path?: string }): boolean {
+  if (entry.source === 'project-agents' || entry.source === 'user-agents') return true
+  if (typeof entry.path === 'string') {
+    const normalized = entry.path.replaceAll('\\', '/')
+    if (normalized.includes('/.agents/skills/')) return true
+  }
+  return false
 }

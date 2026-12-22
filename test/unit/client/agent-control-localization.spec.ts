@@ -217,7 +217,7 @@ describe('AgentSessionMenu unified single-trigger and first-level flattening', (
       .join('')
     expect(labelText).toBe(`${zh.modeLabelAutoReview} · ${zh.collabTriggerPlanSuffix}`)
 
-    const menuNode = (tree.props.children as Tree[])[0]!
+    const menuNode = (Array.isArray(tree.props.children) ? tree.props.children[0] : tree.props.children) as Tree
     const items = menuNode.props.items as { id: string; text?: string; submenu?: unknown }[]
     const selectedIds = menuNode.props.selectedIds as string[]
     expect(items.some((item) => item.text === zh.collabGroupTitle)).toBe(true)
@@ -268,7 +268,7 @@ describe('AgentSessionMenu unified single-trigger and first-level flattening', (
       onOpenChange: vi.fn(),
       onSelect: vi.fn(),
     }) as Tree
-    const menuNode = (tree.props.children as Tree[])[0]!
+    const menuNode = (Array.isArray(tree.props.children) ? tree.props.children[0] : tree.props.children) as Tree
     const items = menuNode.props.items as { id: string; submenu?: unknown[] }[]
     const submenuRow = items.find((item) => item.id === 'setting:config:profile_theme')
     expect(submenuRow).toBeDefined()

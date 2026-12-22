@@ -163,7 +163,7 @@ export function profileBindingSettlement(
 }
 
 export function runtimeControlsSnapshot(
-  runtime: Pick<AcpProfileRuntime, 'configOptions' | 'currentModeId' | 'contextUsage' | 'modes'>,
+  runtime: Pick<AcpProfileRuntime, 'configOptions' | 'currentModeId' | 'contextUsage' | 'modes' | 'nativeCommands'>,
   generation: string,
 ) {
   return acpOptionsSnapshotOf(runtime.configOptions, runtime.currentModeId, generation, Date.now(), {
@@ -179,6 +179,7 @@ export function runtimeControlsSnapshot(
               ...(mode.description === undefined ? {} : { description: mode.description }),
             })),
           },
+    ...(runtime.nativeCommands === undefined ? {} : { commands: runtime.nativeCommands.commands }),
   })
 }
 

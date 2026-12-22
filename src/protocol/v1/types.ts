@@ -223,6 +223,8 @@ export interface AcpProbeResult {
   /** Detached per-model configuration, excluding the repeated model catalog.
    * Only an exact Agent-confirmed model response authorizes these controls. */
   modelConfigOptions?: Readonly<Record<string, readonly acp.SessionConfigOption[]>>
+  /** Slash commands pushed via `available_commands_update` for the probed session, when advertised. */
+  availableCommands?: acp.AvailableCommand[] | undefined
   /** 拆除前抓取的脱敏 stderr 尾。 */
   stderrTail: string[]
 }
@@ -232,6 +234,8 @@ export interface AcpProbeOptions extends AcpConnectionOptions {
   cwd?: string
   /** initialize 与 session/new 各自的超时预算（默认 15s，devin 冷启动实测约 3s）。 */
   timeoutMs?: number
+  /** Bounded wait window (ms) after session setup for an asynchronous `available_commands_update` push; resolves immediately on arrival. */
+  commandDiscoverySettleMs?: number
   /** Capture each model's controls without a prompt. A recognized launch can
    * opt in only when the peer omits its identity in initialize. */
   probeModelConfigOptions?: boolean | 'if-anonymous'

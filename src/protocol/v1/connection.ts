@@ -1002,6 +1002,7 @@ export class AcpClientConnection {
     const {
       cwd,
       timeoutMs,
+      commandDiscoverySettleMs = 0,
       probeModelConfigOptions = false,
       probeModelConfigConcurrency = 1,
       ...connectionOptions
@@ -1011,10 +1012,19 @@ export class AcpClientConnection {
     const ownsCwd = cwd === undefined
     // devin 实测在 session/new 响应前推送 config_option_update 快照；响应缺字段时以推送兜底
     const pushedConfigOptions = new Map<string, acp.SessionConfigOption[]>()
+    const pushedCommands = new Map<string, acp.AvailableCommand[]>()
+    const commandWaiters = new Map<string, Set<() => void>>()
     const callerOnUpdate = connectionOptions.onSessionUpdate
     connectionOptions.onSessionUpdate = (notification) => {
       if (notification.update.sessionUpdate === 'config_option_update') {
         pushedConfigOptions.set(notification.sessionId, notification.update.configOptions)
+      } else if (notification.update.sessionUpdate === 'available_commands_update') {
+        pushedCommands.set(notification.sessionId, [...notification.update.availableCommands])
+        const waiters = commandWaiters.get(notification.sessionId)
+        if (waiters !== undefined) {
+          commandWaiters.delete(notification.sessionId)
+          for (const wake of waiters) wake()
+        }
       }
       callerOnUpdate?.(notification)
     }
@@ -1076,6 +1086,24 @@ export class AcpClientConnection {
           throw markProbePhase(error, 'session')
         }
       }
+      if (!pushedCommands.has(session.sessionId) && commandDiscoverySettleMs > 0) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            const waiters = commandWaiters.get(session.sessionId)
+            waiters?.delete(wake)
+            if (waiters?.size === 0) commandWaiters.delete(session.sessionId)
+            resolve()
+          }, commandDiscoverySettleMs)
+          const wake = () => {
+            clearTimeout(timer)
+            resolve()
+          }
+          const waiters = commandWaiters.get(session.sessionId) ?? new Set<() => void>()
+          waiters.add(wake)
+          commandWaiters.set(session.sessionId, waiters)
+        })
+      }
+      const availableCommands = pushedCommands.get(session.sessionId)
       const cleanup = await cleanupSessions()
       return {
         sessionId: session.sessionId,
@@ -1088,6 +1116,7 @@ export class AcpClientConnection {
         modes: session.modes,
         configOptions: initialConfigOptions,
         ...(modelConfigOptions === undefined ? {} : { modelConfigOptions }),
+        ...(availableCommands === undefined ? {} : { availableCommands }),
         stderrTail: conn.stderrLines(),
       }
     } finally {

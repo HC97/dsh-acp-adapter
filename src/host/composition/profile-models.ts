@@ -19,6 +19,7 @@ import {
   AcpStubAdapter,
   supportsNamedModelSwitch,
   reasoningInfoFromConfigOptions,
+  type AcpDiscoveredCommand,
   type AcpProbeCacheEntry,
 } from './llm-stub.ts'
 import { acpSelectValues } from './session-controls.ts'
@@ -38,6 +39,7 @@ export interface ProfileGeneration {
     invalidateProbe?(provider: string): void
     configOptions?(provider: string): readonly acp.SessionConfigOption[] | undefined
     configOptionsForModel?(provider: string, model: string): readonly acp.SessionConfigOption[] | undefined
+    availableCommands?(provider: string): readonly AcpDiscoveredCommand[] | undefined
   }
 }
 
@@ -133,6 +135,16 @@ export class ProfileModelCatalog {
   /** The profile adapter is the single probe cache owner for both ModelPicker and health. */
   probeSnapshot(routeId: string): AcpProbeCacheEntry | undefined {
     return this.currentProbeGeneration()?.probe.probeSnapshot?.(routeId)
+  }
+
+  /** Retained slash command catalog from the last verified probe for this profile configuration. */
+  availableCommands(routeId: string): readonly AcpDiscoveredCommand[] | undefined {
+    const generation = this.currentProbeGeneration()
+    if (generation === undefined) return undefined
+    const retained = generation.probe.availableCommands?.(routeId)
+    if (retained !== undefined) return retained
+    const latest = generation.probe.probeSnapshot?.(routeId)?.result
+    return latest?.kind === 'ok' ? latest.availableCommands : undefined
   }
 
   supportsNamedModelSwitch(provider: string): boolean {

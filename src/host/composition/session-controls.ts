@@ -207,8 +207,10 @@ export class SessionControls<Runtime extends SessionControlRuntime> {
       (await this.access.bindingCompatible(binding.binding)) &&
       (recovery === undefined || recovery.kind === 'healthy')
     const pending = compatible && intent?.bindingKey === modeIntentBindingKey(binding.binding) ? intent.modeId : null
+    const { nativeCommands: _staleCommands, ...withoutStaleCommands } = snapshot
+    const baseSnapshot = !compatible && snapshot.freshness === 'stale' ? withoutStaleCommands : snapshot
     return {
-      ...snapshot,
+      ...baseSnapshot,
       ...(binding?.status === 'ok' &&
       binding.binding.provider === `acp-${this.profileId}` &&
       binding.binding.committedPromptOrdinal > 0
@@ -406,6 +408,14 @@ export class SessionControls<Runtime extends SessionControlRuntime> {
                   : 0,
               cost: snapshot.contextUsage.cost ?? null,
             },
+      ...(snapshot.commands === undefined
+        ? {}
+        : {
+            nativeCommands: {
+              connectionId: `snapshot:${snapshot.fingerprint}`,
+              commands: snapshot.commands,
+            },
+          }),
       note: 'Last known Agent session state; supported modes may be saved for the next run. Other settings require a connection.',
     }
   }

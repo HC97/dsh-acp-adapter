@@ -218,7 +218,10 @@ export function buildProfileRuntimeOptions(
     }),
     onNativeCommandsChanged: () => {
       const live = getRuntime?.()
-      if (live && host.runtimeForSession(sessionId) === live) host.controlsChanged?.(sessionId)
+      if (live && host.runtimeForSession(sessionId) === live) {
+        host.controlsChanged?.(sessionId)
+        void host.persistRuntimeSnapshot(sessionId, live)
+      }
     },
     onSessionUpdate: (notification): void => {
       const live = getRuntime?.()
