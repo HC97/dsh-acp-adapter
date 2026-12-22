@@ -259,6 +259,7 @@ async function registerUi(ctx: ClientContext): Promise<void> {
     deleteAgent: (id) => panelController.deleteAgent(id),
     notifyOutcome: feedback.report,
     setSessionTool: (name, enabled) => panelController.setSessionTool(name, enabled),
+    setCleanOnArchive: (enabled) => panelController.setCleanOnArchive(enabled),
     setSupplement: (key, enabled) => panelController.setSupplement(key, enabled),
     countBoundSessions: (id) => panelController.countBoundSessions(id),
   }

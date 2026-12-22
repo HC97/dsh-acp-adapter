@@ -1,10 +1,10 @@
 import { createElement as h, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
-import type { ComponentType, ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
-import { Button, IconRefreshOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Button, IconGaugeOutlineMedium, IconRefreshOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import {
   accountPreviewExpiresAt,
   accountUsageLinks,
@@ -18,12 +18,10 @@ import type { AccountResult } from './account-query.ts'
 import { AccountUsageContent } from './AccountUsageRow.ts'
 import { profileIcon } from './AgentIcon.ts'
 import type { AcpSectionWire, AcpTranslate } from './agent-settings-types.ts'
-import { composeNativeSlot, type EntryProps } from './native-tool-renderer.ts'
 import styles from './AcpAccountSettingsSection.module.css'
 
-const NATIVE_SETTINGS_SHELL_MODULE = '@deepseek-ai/dsh-client-ui-settings-general'
-const SHELL_WRAPPER_REGISTRANT = 'acp-account-settings-shell'
-const FALLBACK_REGISTRANT = 'acp-account-settings-fallback'
+export const ACP_ACCOUNTS_SECTION_ID = 'acp-accounts'
+const SECTION_REGISTRANT = 'acp-account-settings'
 
 export interface AcpAccountSettingsDeps {
   settingsScope: {
@@ -156,7 +154,7 @@ export function createAccountQuotaController(readAccountUsage: AcpSectionWire['a
 
   return {
     getSnapshot: () => snapshot,
-    subscribe(listener) {
+    subscribe: (listener) => {
       listeners.add(listener)
       return () => {
         listeners.delete(listener)
@@ -235,22 +233,15 @@ function normalizeRawAgentConfig(raw: Partial<AcpAgentConfig> | undefined): AcpA
   }
 }
 
-function hasActiveConfiguredAgents(snapshot: AcpScopeSnapshot): boolean {
-  if (snapshot.status !== 'ready') return false
-  const agents = snapshot.value?.agents ?? {}
-  return sortedAgentIds(agents).some((id) => {
-    const config = normalizeRawAgentConfig(agents[id])
-    return config !== undefined && retiredAgentReason(id, config) === undefined
-  })
-}
-
 export function ExternalAgentsQuotaSection({
   deps,
   t,
   mayReadAccount = true,
 }: ExternalAgentsQuotaSectionProps): ReactNode {
   const { settingsScope, readAccountUsage, formatLocale } = deps
-  const scope = useSyncExternalStore(settingsScope.subscribe, settingsScope.getSnapshot)
+  const subscribeScope = useCallback((listener: () => void) => settingsScope.subscribe(listener), [settingsScope])
+  const readScope = useCallback(() => settingsScope.getSnapshot(), [settingsScope])
+  const scope = useSyncExternalStore(subscribeScope, readScope)
   const agents = scope.status === 'ready' ? (scope.value?.agents ?? {}) : {}
 
   const items: AgentItem[] = useMemo(() => {
@@ -424,146 +415,50 @@ export function ExternalAgentsQuotaSection({
   )
 }
 
-type RenderFactorySlot = (name: string, factoryProps: Record<string, unknown>) => ReactNode
-
-function ComposedSettingsShell({
-  Native,
-  props,
-  t,
-  deps,
-  isFallbackActive,
-}: {
-  Native: ComponentType<EntryProps>
-  props: EntryProps
-  t: AcpTranslate
-  deps: AcpAccountSettingsDeps
-  isFallbackActive: () => boolean
-}): ReactNode {
-  const useRemoteAccess = (props as unknown as Partial<PropsRuntime<'settings.section'>>).useRemoteAccess
-  const mayReadAccount = useRemoteAccess ? useRemoteAccess('dshAcp/accountUsage') === true : true
-  const sourceRenderFactory = props.renderFactorySlot as RenderFactorySlot | undefined
-  const renderFactorySlot = useMemo(() => {
-    if (typeof sourceRenderFactory !== 'function') return undefined
-    return (name: string, factoryProps: Record<string, unknown>): ReactNode => {
-      const nativeView = sourceRenderFactory(name, factoryProps)
-      if (name !== 'settings.section.view' || factoryProps?.id !== 'account' || isFallbackActive()) return nativeView
-      return h(
-        'div',
-        { className: styles.composed },
-        nativeView,
-        h(ExternalAgentsQuotaSection, { deps, t, mayReadAccount }),
-      )
-    }
-  }, [sourceRenderFactory, isFallbackActive, deps, t, mayReadAccount])
-
-  return h(Native, {
-    ...props,
-    ...(renderFactorySlot === undefined ? {} : { renderFactorySlot }),
-  })
+function AcpAccountsSectionIcon({ size }: PropsRuntime<'settings.section.icon'>): ReactNode {
+  return h(IconGaugeOutlineMedium, { size })
 }
 
 /**
- * Append the external Agent plans & quotas block inside native Settings -> Account & Balance
- * without registering a duplicate `settings.section` entry (`ui-settings-general` and
- * `ui-plugin-manager` iterate raw `ctx.slots.entries('settings.section')` without deduplicating by id).
- * Only registers a standalone `account` fallback section when signed out of DeepSeek and ACP agents exist.
+ * Register a dedicated `settings.section` (`id: 'acp-accounts'`) and matching navigation icon
+ * below native Account & Balance (`order: -10`). `SettingsRoot` mounts only the currently
+ * selected section via `settings.section.view`, so quotas are queried strictly when entering
+ * this page and never collide with native `account` or wrap cross-package shell portals.
  */
 export function installAcpAccountSettingsSection(ctx: Context, deps: AcpAccountSettingsDeps): void {
   const t = ctx.locale.bind('settings.acp')
 
-  const isFallbackActive = () =>
-    ctx.slots.entriesOfSlot('settings.section').find((entry) => entry.options.id === 'account')?.registrant ===
-    FALLBACK_REGISTRANT
-
-  composeNativeSlot(
-    ctx,
-    'sidebar.settings',
-    (entry) => {
-      const winner = ctx.slots.entriesOfSlot('sidebar.settings' as never)[0]
-      return (
-        entry.module === NATIVE_SETTINGS_SHELL_MODULE &&
-        (entry.options.priority ?? 0) === 0 &&
-        (winner === entry || winner?.registrant === SHELL_WRAPPER_REGISTRANT) &&
-        ctx.slots
-          .entries('sidebar.settings' as never)
-          .every(
-            (row) => row === entry || row.registrant === SHELL_WRAPPER_REGISTRANT || (row.options.priority ?? 0) > 0,
-          )
-      )
-    },
-    (Native, props) => h(ComposedSettingsShell, { Native, props, t, deps, isFallbackActive }),
-    () => ({ priority: -Number.MIN_VALUE }),
-    SHELL_WRAPPER_REGISTRANT,
-  )
-
-  const FallbackAccountSection = (
-    props: Partial<PropsRuntime<'settings.section'>> & { t?: AcpTranslate },
-  ): ReactNode => {
+  const AcpAccountSection = (props: Partial<PropsRuntime<'settings.section'>> & { t?: AcpTranslate }): ReactNode => {
     const mayReadAccount = props.useRemoteAccess ? props.useRemoteAccess('dshAcp/accountUsage') === true : true
     return h(
-      'section',
-      { className: styles.standalone, 'aria-label': (props.t ?? t)('externalAgentsAccountSectionNav') },
+      'div',
+      { className: styles.standalone },
       h(ExternalAgentsQuotaSection, { deps, t: props.t ?? t, mayReadAccount }),
     )
   }
 
-  ctx.slots.inject('settings.section', () => {
-    let unregister: (() => void) | undefined
-    let disposed = false
-    let syncing = false
-    let dirty = false
+  ctx.slots.inject('settings.section', () =>
+    ctx.slots.register(
+      {
+        name: 'settings.section',
+        id: ACP_ACCOUNTS_SECTION_ID,
+        order: -9,
+        registrant: SECTION_REGISTRANT,
+        label: () => t('externalAgentsAccountSectionNav'),
+        locale: 'settings.acp',
+      },
+      AcpAccountSection,
+    ),
+  )
 
-    const hasExternalAccountSection = () =>
-      ctx.slots
-        .entries('settings.section')
-        .some((entry) => entry.options.id === 'account' && entry.registrant !== FALLBACK_REGISTRANT)
-
-    const sync = () => {
-      if (disposed) return
-      if (syncing) {
-        dirty = true
-        return
-      }
-      syncing = true
-      try {
-        do {
-          dirty = false
-          const shouldMountFallback =
-            !hasExternalAccountSection() && hasActiveConfiguredAgents(deps.settingsScope.getSnapshot())
-          if (!shouldMountFallback) {
-            const stop = unregister
-            unregister = undefined
-            stop?.()
-          } else if (!unregister) {
-            unregister = ctx.slots.register(
-              {
-                name: 'settings.section',
-                id: 'account',
-                order: -10,
-                priority: 1,
-                registrant: FALLBACK_REGISTRANT,
-                label: () => t('externalAgentsAccountSectionNav'),
-                locale: 'settings.acp',
-              },
-              FallbackAccountSection,
-            )
-          }
-        } while (dirty && !disposed)
-      } finally {
-        syncing = false
-      }
-    }
-
-    const unsubscribeSlots = ctx.slots.subscribe('settings.section', sync)
-    const unsubscribeSettings = deps.settingsScope.subscribe(sync)
-    sync()
-    return () => {
-      disposed = true
-      unsubscribeSlots()
-      unsubscribeSettings()
-      const stop = unregister
-      unregister = undefined
-      stop?.()
-    }
-  })
+  ctx.slots.inject('settings.section.icon', () =>
+    ctx.slots.register(
+      {
+        name: 'settings.section.icon',
+        id: ACP_ACCOUNTS_SECTION_ID,
+        registrant: SECTION_REGISTRANT,
+      },
+      AcpAccountsSectionIcon,
+    ),
+  )
 }

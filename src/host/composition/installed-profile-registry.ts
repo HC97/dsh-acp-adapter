@@ -41,6 +41,7 @@ import { installExternalAgentContext } from './external-agent-context.ts'
 import { externalAgentApproval } from './external-agent-approval.ts'
 import { externalAgentPermissionQuestions } from './external-agent-questions.ts'
 import { AcpProfileAdapter } from './profile-adapter.ts'
+import { installArchiveSessionCleanup, readHostLinkedCapabilities } from './archive-cleanup.ts'
 import { installWorkingDirectoryGuard } from './working-directory-guard.ts'
 import { installAcpForkTools } from './fork-tools.ts'
 import { repairHiddenAcpSessions } from './repair-hidden-sessions.ts'
@@ -547,6 +548,19 @@ export async function installInstalledProfileRegistry(
   const disposeSessionRuntimeCleanup = installAcpSessionRuntimeCleanup(ctx, async (session) => {
     await Promise.all([...profileAdapters.values()].map((adapter) => adapter.disposeSession(session)))
   })
+  const stopArchiveCleanup =
+    sidecar === undefined
+      ? undefined
+      : installArchiveSessionCleanup(ctx, {
+          sidecar,
+          isEnabled: () => config.cleanOnArchive?.get() === true,
+          getProfile: (id) => activeAgents[id],
+          getAdapter: (id) => profileAdapters.get(id),
+          getSession: (sessionId) => sessionStore?.get(sessionId),
+          ownsProvider,
+          subprocess,
+          log,
+        })
   const ownedSidecar = sidecar
   const ownedSessionReadGate = async (sessionId: string): Promise<boolean> => {
     // The sidecar is the authority for both audit and Activity ownership;
@@ -685,6 +699,7 @@ export async function installInstalledProfileRegistry(
       // with executable=false/version=null in the Settings panel.
       subprocess,
       hostVersion: currentHostVersionMismatch,
+      hostCapabilities: () => readHostLinkedCapabilities(ctx),
       // Header/audit facts are read-only host facts.  Keeping them here makes
       // the additive provider composition useful to the stock header utility
       // without creating a second Agent lifecycle in the provider bridge.
@@ -1086,6 +1101,7 @@ export async function installInstalledProfileRegistry(
     yield own(
       ctx.effect(() => async () => {
         disposed = true
+        await stopArchiveCleanup?.()
         await handoffs?.close()
         await stopCreates?.()
         await nativeForkRegistrar?.drain()

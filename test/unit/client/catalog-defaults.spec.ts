@@ -176,10 +176,11 @@ describe('snapshot-owned launch defaults', () => {
         { id: 'kimi', name: 'Kimi Legacy' },
         { id: 'kimi-code', name: 'Kimi Code' },
         { id: 'kimchi', name: 'Kimchi' },
+        { id: 'codex-acp', name: 'Codex' },
         { id: 'claude-acp', name: 'Claude Agent' },
       ],
       {},
     )
-    expect(entries.map((entry) => entry.id)).toEqual(['claude-acp', 'kimchi'])
+    expect(entries.map((entry) => entry.id)).toEqual(['codex-acp', 'kimchi', 'claude-acp'])
   })
 })

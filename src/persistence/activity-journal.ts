@@ -188,6 +188,10 @@ export class ActivityJournal {
     this.activitySubscribers.clear()
   }
 
+  dropSessionSubscribers(sessionId: string): void {
+    this.activitySubscribers.delete(sessionId)
+  }
+
   async upsertActivity(record: AcpActivityInput): Promise<AcpActivityRecord> {
     return (await this.writeActivity(record)).activity
   }

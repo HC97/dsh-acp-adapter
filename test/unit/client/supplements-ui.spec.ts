@@ -33,13 +33,22 @@ vi.mock('react', async () => {
       vi.fn(),
     ],
     useEffect: vi.fn(),
+    useLayoutEffect: vi.fn(),
     useRef: <T>(initial: T) => ({ current: initial }),
   }
 })
 
 import { AcpPanelController, type AcpSettingsOp } from '../../../src/client/data/controller.ts'
-import { draftFromAgent, panelSettingsOf, type AcpScopeSnapshot } from '../../../src/client/data/logic.ts'
+import { supportedCatalogEntries } from '../../../src/client/data/catalog.ts'
+import {
+  decodeHostLinkedCapabilities,
+  draftFromAgent,
+  panelSettingsOf,
+  type AcpScopeSnapshot,
+} from '../../../src/client/data/logic.ts'
 import type { AcpPanelSnapshot } from '../../../src/client/data/stores/panel-store.ts'
+import { AcpSection } from '../../../src/client/ui/AcpSection.ts'
+import { AgentCatalogMenu } from '../../../src/client/ui/AgentCatalogMenu.ts'
 import { AgentForm } from '../../../src/client/ui/AgentForm.ts'
 import { AgentPreferences } from '../../../src/client/ui/AgentPreferences.ts'
 import type { AcpSectionWire } from '../../../src/client/ui/agent-settings-types.ts'
@@ -83,6 +92,7 @@ function makeWire(): AcpSectionWire {
     saveAgent: vi.fn(),
     deleteAgent: vi.fn(),
     setSessionTool: vi.fn(async () => undefined),
+    setCleanOnArchive: vi.fn(async () => undefined),
     setSupplement: vi.fn(async () => undefined),
     countBoundSessions: vi.fn(async () => 0),
   }
@@ -266,5 +276,259 @@ describe('ACP host supplements controller and UI', () => {
     expect(nodes.some((node) => node.type === 'fieldset')).toBe(false)
     expect(nodes.some((node) => String(node.props.id ?? '').includes('native-file-workspaces'))).toBe(false)
     expect(allText(tree)).not.toContain(en.delegatedNativeMode)
+  })
+
+  it('omits OpenCode project permissions UI and uses Codex placeholders in AgentForm', () => {
+    const t = (key: keyof typeof en, params?: Record<string, string | number>) =>
+      en[key].replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name] ?? ''))
+    const draft = draftFromAgent('opencode', {
+      name: 'OpenCode',
+      command: 'opencode',
+      args: ['acp'],
+      env: {},
+    })
+    const tree = expand(
+      AgentForm({
+        t,
+        initial: draft,
+        editingId: 'opencode',
+        agents: {},
+        readOnly: false,
+        panel: makeWire(),
+        editorKey: 2,
+        onClose: vi.fn(),
+        onOpenAgent: vi.fn(),
+      }),
+    )
+    const inputs = allNodes(tree).filter((node) => node.type === 'Input')
+    const placeholders = inputs.map((node) => node.props.placeholder)
+    expect(placeholders).toContain('Codex')
+    expect(placeholders).toContain('codex-acp')
+    expect(placeholders).not.toContain('Devin')
+    expect(allText(tree)).not.toContain(en.openCodeProjectPermissions)
+  })
+
+  it('narrows AgentCatalogMenu strictly to Codex + Google Antigravity + Manual Add and opens editor when already added', () => {
+    expect(supportedCatalogEntries().map((entry) => entry.id)).toEqual(['codex-acp', 'antigravity-acp'])
+    const t = (key: keyof typeof zh, params?: Record<string, string | number>) =>
+      zh[key].replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name] ?? ''))
+    const openAdd = vi.fn()
+    const openEdit = vi.fn()
+    const menuNode = expand(
+      AgentCatalogMenu({
+        t,
+        addTrigger: { current: null },
+        readOnly: false,
+        agents: {
+          codex: { name: 'Codex', command: 'codex-acp', args: [], env: {}, runtime: 'codex' },
+        },
+        openAdd,
+        openEdit,
+      }),
+    )
+    const menu = allNodes(menuNode).find((node) => node.type === 'Menu')!
+    expect(menu).toBeDefined()
+    // No search input in header or menu
+    expect(menu.props.header).toBeUndefined()
+    const items = menu.props.items as Array<{
+      id: string
+      label: unknown
+    }>
+    expect(items.map((item) => item.id)).toEqual(['codex-acp', 'antigravity-acp'])
+    expect(allText(expand(items[0]!.label))).toContain(zh.catalogConfigured)
+    expect(allText(expand(items[1]!.label))).not.toContain(zh.catalogConfigured)
+
+    const onSelect = menu.props.onSelect as (id: string) => void
+    // Clicking already-configured Codex jumps to openEdit('codex')
+    onSelect('codex-acp')
+    expect(openEdit).toHaveBeenCalledWith('codex')
+    expect(openAdd).not.toHaveBeenCalled()
+
+    // Clicking unconfigured Google Antigravity opens add form with antigravity seed
+    onSelect('antigravity-acp')
+    expect(openAdd).toHaveBeenCalledTimes(1)
+    expect(openAdd.mock.calls[0]?.[0]).toMatchObject({
+      id: 'antigravity-acp',
+      runtime: 'antigravity',
+      command: 'agy',
+      argsText: 'acp',
+    })
+
+    // Footer retains Manual Add (+ 手动添加)
+    const footerItems = menu.props.footer as Array<{ id: string; label: unknown }>
+    expect(footerItems).toHaveLength(1)
+    expect(allText(expand(footerItems[0]!.label))).toContain(zh.addCustom)
+  })
+
+  it('scopes AcpSection Check All Agents strictly to configured supported Agents (codex & antigravity)', () => {
+    const t = (key: keyof typeof zh, params?: Record<string, string | number>) =>
+      zh[key].replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name] ?? ''))
+
+    // Case 1: 1 supported Agent (codex) + 1 custom Agent -> batch Check All button is hidden
+    const singleSupportedSnapshot: AcpPanelSnapshot = {
+      settings: {
+        status: 'ready',
+        writable: true,
+        revision: 1,
+        agents: {
+          codex: { name: 'Codex', command: 'codex-acp', args: [], env: {}, runtime: 'codex' },
+          custom: { name: 'Custom ACP', command: 'my-acp', args: [], env: {} },
+        },
+      },
+      health: {
+        status: 'ready',
+        rows: [],
+        fetchedAt: 1,
+        message: undefined,
+        checkingAgentIds: [],
+        agentErrors: {},
+      },
+    }
+    const singlePanel = makeWire()
+    const singleTree = expand(
+      AcpSection({
+        t,
+        panel: singlePanel,
+        useRemoteAccess: () => true,
+        useStore: (select) => select(singleSupportedSnapshot),
+      }),
+    )
+    expect(allText(singleTree)).not.toContain(zh.refreshAll)
+
+    // Case 2: 2 supported Agents (codex + antigravity) + 1 custom Agent -> Check All probes ONLY codex & antigravity
+    const bothSupportedSnapshot: AcpPanelSnapshot = {
+      ...singleSupportedSnapshot,
+      settings: {
+        ...singleSupportedSnapshot.settings,
+        agents: {
+          ...singleSupportedSnapshot.settings.agents,
+          antigravity: {
+            name: 'Google Antigravity',
+            command: 'agy',
+            args: ['acp'],
+            env: {},
+            runtime: 'antigravity',
+          },
+        },
+      },
+    }
+    const bothPanel = makeWire()
+    const bothTree = expand(
+      AcpSection({
+        t,
+        panel: bothPanel,
+        useRemoteAccess: () => true,
+        useStore: (select) => select(bothSupportedSnapshot),
+      }),
+    )
+    const checkAllBtn = allNodes(bothTree).find(
+      (node) => node.type === 'button' && allText(node).includes(zh.refreshAll),
+    )!
+    expect(checkAllBtn).toBeDefined()
+    ;(checkAllBtn.props.onClick as () => void)()
+    expect(bothPanel.refreshHealth).not.toHaveBeenCalledWith(true)
+    expect(bothPanel.refreshAgentHealth).toHaveBeenCalledTimes(2)
+    expect(bothPanel.refreshAgentHealth).toHaveBeenCalledWith('antigravity')
+    expect(bothPanel.refreshAgentHealth).toHaveBeenCalledWith('codex')
+    expect(bothPanel.refreshAgentHealth).not.toHaveBeenCalledWith('custom')
+  })
+
+  it('renders live host-linked capability statuses without extra switches and wires cleanOnArchive in Plugin Maintenance', async () => {
+    expect(
+      decodeHostLinkedCapabilities({
+        hostCapabilities: {
+          computerUse: true,
+          forge: false,
+          worktree: true,
+          externalMcpToolCount: 3,
+          mcpResources: true,
+        },
+      }),
+    ).toEqual({
+      computerUse: true,
+      forge: false,
+      worktree: true,
+      externalMcpToolCount: 3,
+      mcpResources: true,
+    })
+
+    const t = (key: keyof typeof zh, params?: Record<string, string | number>) =>
+      zh[key].replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name] ?? ''))
+    const panel = makeWire()
+    const tree = expand(
+      AgentPreferences({
+        t,
+        panel,
+        snapshot: {
+          settings: {
+            status: 'ready',
+            writable: true,
+            agents: {},
+            cleanOnArchive: false,
+            revision: 1,
+          },
+          health: {
+            status: 'ready',
+            rows: [],
+            fetchedAt: 1,
+            message: undefined,
+            checkingAgentIds: [],
+            agentErrors: {},
+            hostCapabilities: {
+              computerUse: true,
+              forge: false,
+              worktree: true,
+              externalMcpToolCount: 3,
+              mcpResources: false,
+            },
+          },
+        },
+        readOnly: false,
+        mayReadStorage: true,
+        maySchedule: true,
+      }),
+    )
+    const text = allText(tree)
+    expect(text).toContain(zh.supplementsLinkedTitle)
+    expect(text).toContain(zh.linkedComputerUseTitle)
+    expect(text).toContain(zh.hostLinkedActive)
+    expect(text).toContain(zh.hostLinkedInactive)
+    expect(text).toContain(t('hostLinkedMcpCount', { count: 3 }))
+
+    const switches = new Map(
+      allNodes(tree)
+        .filter((node) => node.type === 'Switch')
+        .map((node) => [String(node.props.label), node]),
+    )
+    // Only the 5 optional enhancement switches + 1 cleanOnArchive switch in maintenance exist (0 switches for Category 3)
+    expect([...switches.keys()]).toEqual([
+      zh.supplementOffice,
+      zh.supplementAgyReadImageFallback,
+      zh.supplementSchedule,
+      zh.supplementCordisInspect,
+      zh.createAgentSessionTool,
+      zh.cleanOnArchive,
+    ])
+    expect(switches.get(zh.cleanOnArchive)?.props.checked).toBe(false)
+    ;(switches.get(zh.cleanOnArchive)?.props.onChange as (enabled: boolean) => void)(true)
+    expect(panel.setCleanOnArchive).toHaveBeenCalledWith(true)
+
+    // Verify controller writes top-level ['cleanOnArchive']
+    const writes: AcpSettingsOp[][] = []
+    const controller = new AcpPanelController({
+      scope: {
+        getSnapshot: () => ({ status: 'ready', value: { agents: {} }, revision: 1, writable: true }),
+        subscribe: () => () => undefined,
+      },
+      mutate: async (ops) => {
+        writes.push(ops)
+        return true
+      },
+      refusedMessage: () => 'refused',
+      remote: { health: vi.fn(), boundSessions: vi.fn() } as never,
+    })
+    await controller.setCleanOnArchive(true)
+    expect(writes).toEqual([[{ op: 'set', path: ['cleanOnArchive'], value: true }]])
+    controller.dispose()
   })
 })

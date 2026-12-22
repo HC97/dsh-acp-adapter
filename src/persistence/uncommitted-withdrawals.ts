@@ -44,6 +44,14 @@ export class UncommittedWithdrawals {
     }
   }
 
+  dropSession(database: string, sessionId: string): void {
+    for (const [key, record] of this.records) {
+      if (record.database === database && record.sessionId === sessionId) {
+        this.records.delete(key)
+      }
+    }
+  }
+
   /** The owning plugin may already be disabled when the Host finally stops. */
   async close(): Promise<void> {
     const stores = new Map(Array.from(this.records.values(), (record) => [record.database, record.closeStore] as const))

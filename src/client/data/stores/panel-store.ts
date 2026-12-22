@@ -12,7 +12,7 @@
  * @module @zaimokuza/dsh-acp-adapter/client/stores/panel-store
  */
 
-import type { AcpProviderHealth, PanelSettingsState } from '../logic.ts'
+import type { AcpHostLinkedCapabilitiesView, AcpProviderHealth, PanelSettingsState } from '../logic.ts'
 import { defineStore } from '@deepseek-ai/dsh-client-store'
 import type { ActionsDecl, BakedActions, StoreHandle } from '@deepseek-ai/dsh-client-store'
 
@@ -29,6 +29,8 @@ export interface HealthState {
   agentErrors: Record<string, string>
   /** The Host runs another DSH version than this adapter is built for. */
   hostVersion?: { required: string; running: string }
+  /** Live DSH host capability snapshot for read-only display in ACP host supplements. */
+  hostCapabilities?: AcpHostLinkedCapabilitiesView
 }
 
 /** The panel store's published snapshot. */

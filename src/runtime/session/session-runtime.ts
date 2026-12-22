@@ -432,6 +432,35 @@ export class AcpSessionRuntime {
     if (!this.refreshBeforeRestore || this.refreshBindingSessionId === undefined) return
     await this.close()
   }
+  /** Delete an ACP session over an already-open idle connection when advertised by the peer. */
+  async deleteBoundSessionIfAdvertised(
+    acpSessionId: string,
+    signal?: AbortSignal,
+  ): Promise<'deleted' | 'not-advertised' | 'unavailable'> {
+    const connection = this.connection
+    if (
+      connection === undefined ||
+      connection.isClosed ||
+      !connection.isTransportAvailable ||
+      this.closing !== undefined ||
+      this.starting !== undefined ||
+      this.isBusy
+    ) {
+      return 'unavailable'
+    }
+    const sessionCaps = connection.agentCapabilities?.sessionCapabilities
+    const rpcOptions = signal === undefined ? {} : { signal }
+    if (sessionCaps?.close != null) {
+      await connection.closeSession(acpSessionId, rpcOptions).catch(() => undefined)
+    }
+    if (sessionCaps?.delete == null) return 'not-advertised'
+    try {
+      await connection.deleteSession(acpSessionId, rpcOptions)
+      return 'deleted'
+    } catch {
+      return 'unavailable'
+    }
+  }
   get agentCapabilities(): acp.AgentCapabilities | undefined {
     return this.connection?.agentCapabilities
   }

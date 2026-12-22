@@ -25,6 +25,7 @@ export interface AcpSectionWire {
   deleteAgent(id: string): Promise<string | undefined>
   notifyOutcome?(outcome: 'saved' | 'save-failed' | 'deleted' | 'delete-failed'): void
   setSessionTool(name: 'createAgentSessionTool', enabled: boolean): Promise<string | undefined>
+  setCleanOnArchive?(enabled: boolean): Promise<string | undefined>
   setSupplement(key: AcpSupplementKey, enabled: boolean): Promise<string | undefined>
   /**
    * 删除确认提示：该 profile 的既有会话 binding 计数；undefined = 计数不可

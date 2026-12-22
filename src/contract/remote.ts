@@ -271,6 +271,15 @@ export interface AcpProviderHealth {
       }
 }
 
+/** Live activation snapshot of DSH host-owned capabilities that pass through to ACP routes. */
+export interface AcpHostLinkedCapabilitiesView {
+  readonly computerUse: boolean
+  readonly forge: boolean
+  readonly worktree: boolean
+  readonly externalMcpToolCount: number
+  readonly mcpResources: boolean
+}
+
 /** `health()` 的整包视图。 */
 export interface AcpHealthView {
   readonly providers: readonly AcpProviderHealth[]
@@ -278,6 +287,8 @@ export interface AcpHealthView {
   readonly liveSessions: readonly AcpLiveSessionContinuity[] | null
   /** Present only when this Host runs a DSH version other than the one the adapter is built for. */
   readonly hostVersion?: AcpHostVersionMismatchView
+  /** Live DSH host capability state for read-only display in ACP host supplements settings. */
+  readonly hostCapabilities?: AcpHostLinkedCapabilitiesView
 }
 
 export interface AcpHostVersionMismatchView {

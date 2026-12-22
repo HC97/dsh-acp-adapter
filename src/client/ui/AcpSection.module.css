@@ -85,6 +85,22 @@
   line-height: 18px;
   color: var(--dsw-alias-label-primary);
 }
+.supplementsLinkedRowHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  min-width: 0;
+}
+.supplementsLinkedStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
 .supplementItem {
   display: flex;
   flex-direction: column;

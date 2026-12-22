@@ -1,7 +1,13 @@
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { IconPlusOutlineMedium, Menu } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import { draftFromCatalogEntry, emptyDraft, type AgentDraft } from '../data/logic.ts'
-import { catalogEntries, type AcpCatalogEntry } from '../data/catalog.ts'
+import {
+  draftFromCatalogEntry,
+  effectiveRuntimeOf,
+  emptyDraft,
+  type AcpAgentConfig,
+  type AgentDraft,
+} from '../data/logic.ts'
+import { supportedCatalogEntries, type AcpCatalogEntry } from '../data/catalog.ts'
 import type { AcpTranslate } from './agent-settings-types.ts'
 import { adapterPackage } from './portal-scope.ts'
 import { AgentIcon } from './AgentIcon.ts'
@@ -11,18 +17,20 @@ export function AgentCatalogMenu({
   t,
   addTrigger,
   readOnly,
+  agents = {},
   openAdd,
+  openEdit,
 }: {
   t: AcpTranslate
   addTrigger: RefObject<HTMLButtonElement | null>
   readOnly: boolean
+  agents?: Record<string, AcpAgentConfig>
   openAdd(seed: AgentDraft): void
+  openEdit?(id: string): void
 }) {
   const [addMenuOpen, setAddMenuOpen] = useState(false)
-  const [query, setQuery] = useState('')
   const addFooter = useRef<HTMLSpanElement>(null)
-  // The native search field and footer share this menu's own portaled card.
-  // Scope the card (including its anchor width), even when search has no matches.
+  // The footer shares this menu's own portaled card. Scope the card so CSS module rules apply.
   useLayoutEffect(() => {
     if (!addMenuOpen) return
     const owner = addTrigger.current?.closest('[data-plugin]')?.getAttribute('data-plugin')
@@ -60,65 +68,34 @@ export function AgentCatalogMenu({
     }
   }, [addMenuOpen, addTrigger])
   const customAgentItemId = 'custom'
-  const needle = query.trim().toLowerCase()
-  const entries = addMenuOpen
-    ? catalogEntries().filter((entry) =>
-        [entry.name, entry.id, entry.command].some((field) => field.toLowerCase().includes(needle)),
-      )
-    : []
-  const verified = entries.filter((entry) => entry.verification === 'adapter-tested')
-  const unverified = entries.filter((entry) => entry.verification === 'unverified')
-  const catalogItem = (entry: AcpCatalogEntry) => ({
-    id: entry.id,
-    label: h(
-      'span',
-      { className: css.catalogEntry, title: entry.name },
-      h(AgentIcon, { id: entry.id, size: 17 }),
-      h('span', { className: css.catalogName, 'data-acp-catalog-name': '' }, entry.name),
-      entry.version === undefined ? null : h('span', { className: css.catalogVersion }, entry.version),
-    ),
-  })
+  const entries = supportedCatalogEntries()
+  const existingProfileFor = (entry: AcpCatalogEntry): string | undefined =>
+    entry.runtime === undefined
+      ? undefined
+      : Object.keys(agents).find((id) => effectiveRuntimeOf(id, agents[id]) === entry.runtime)
+  const catalogItem = (entry: AcpCatalogEntry) => {
+    const existingId = existingProfileFor(entry)
+    const badge = existingId !== undefined ? t('catalogConfigured') : entry.version
+    return {
+      id: entry.id,
+      label: h(
+        'span',
+        { className: css.catalogEntry, title: entry.name },
+        h(AgentIcon, { id: entry.id, size: 17 }),
+        h('span', { className: css.catalogName, 'data-acp-catalog-name': '' }, entry.name),
+        badge === undefined ? null : h('span', { className: css.catalogVersion }, badge),
+      ),
+    }
+  }
   return h(Menu, {
     open: addMenuOpen,
     portal: true,
     dense: true,
     maxVisibleRows: 10,
-    search: {
-      label: t('catalogSearch'),
-      value: query,
-      onChange: setQuery,
-      clearLabel: t('catalogClear'),
-      emptyMessage: t('catalogEmpty'),
-      skipAutoFocusOnTouch: true,
-    },
     className: css.addMenu ?? '',
     listClassName: css.catalogMenu,
     minWidthFromAnchor: true,
-    items: [
-      ...(verified.length === 0
-        ? []
-        : [
-            {
-              type: 'label' as const,
-              id: 'verified-label',
-              text: t('catalogVerified', { count: verified.length }),
-            },
-          ]),
-      ...verified.map(catalogItem),
-      ...(verified.length === 0 || unverified.length === 0
-        ? []
-        : [{ type: 'separator' as const, id: 'verification-divider' }]),
-      ...(unverified.length === 0
-        ? []
-        : [
-            {
-              type: 'label' as const,
-              id: 'unverified-label',
-              text: t('catalogUnverified', { count: unverified.length }),
-            },
-          ]),
-      ...unverified.map(catalogItem),
-    ],
+    items: entries.map(catalogItem),
     footer: [
       {
         id: customAgentItemId,
@@ -139,6 +116,12 @@ export function AgentCatalogMenu({
         openAdd(emptyDraft())
         return
       }
+      const selected = supportedCatalogEntries().find((entry) => entry.id === id)
+      const existingId = selected === undefined ? undefined : existingProfileFor(selected)
+      if (existingId !== undefined && openEdit !== undefined) {
+        openEdit(existingId)
+        return
+      }
       const seed = draftFromCatalogEntry(id)
       if (seed !== undefined) openAdd(seed)
     },
@@ -153,7 +136,6 @@ export function AgentCatalogMenu({
         'aria-haspopup': 'menu',
         'aria-expanded': addMenuOpen,
         onClick: () => {
-          setQuery('')
           setAddMenuOpen((previous) => !previous)
         },
       },

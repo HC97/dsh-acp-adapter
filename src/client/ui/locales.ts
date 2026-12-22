@@ -200,13 +200,35 @@ const zh = {
     'ACP 会话优先使用外部 Agent 的原生文件、命令、搜索与子代理能力，仅通过路由级白名单按需补充 DSH 宿主能力（无需单独预设）。',
   supplementsBaseTitle: '常驻宿主底座（始终开启）',
   supplementsBaseDesc:
-    '向所有 ACP 会话提供 present、ask_user_question、todo_write、skill 及你在 DSH 中配置的外部 MCP 连接器工具。',
+    '向所有 ACP 会话提供 present、ask_user_question、todo_write，并在存在可用宿主专属技能时自动挂载 skill。',
   supplementsAutoTitle: '按后端原生缺口自动补充',
   supplementsAutoDesc:
     'Codex 等缺少网页正文抓取的后端自动补充 web_fetch；Antigravity 使用原生 read_url_content，默认不重复暴露。',
-  supplementsLinkedTitle: '宿主插件联动与协议门控',
-  supplementsLinkedDesc:
-    'cua_run_code 与 forge_* 跟随 DSH 插件中心开关自动放行；enter_worktree / exit_worktree 仅在后端支持 session/fork 时暴露。',
+  supplementsLinkedTitle: '跟随 DSH 宿主开启的能力',
+  supplementsLinkedDesc: '以下能力不设插件独立开关，直接绑定 DSH 本体的对应开关或连接器状态暴露给外部 Agent：',
+  linkedComputerUseTitle: '自动电脑操作（Computer Use）',
+  linkedComputerUseDesc:
+    '绑定 DSH「插件 → 自动电脑操作」开关（桌面端默认开启）；开启时向 ACP 会话暴露 cua_run_code 工具、computer-use 技能及桌面操控提示词。',
+  linkedExternalMcpTitle: '外接 MCP 服务与连接器',
+  linkedExternalMcpDesc:
+    '绑定 DSH 中已启用的外部 MCP 服务与第三方连接器；启用时透传对应的 mcp__* 工具及 MCP 资源读取工具（list_mcp_resources、list_mcp_resource_templates、read_mcp_resource）。',
+  linkedForgeTitle: '代码托管集成（Forge）',
+  linkedForgeDesc:
+    '绑定 DSH「插件 → 实验性功能 → 变更请求与工作树」开关；开启时向 ACP 会话暴露 forge_* 变更请求与代码评审工具。',
+  linkedWorktreeTitle: 'Git 工作树切换（Worktree）',
+  linkedWorktreeDesc:
+    '绑定同上实验性插件并受 ACP 协议门控；仅对支持 session/fork 的后端（如 Codex）暴露 enter_worktree 与 exit_worktree，Antigravity 自动隐藏。',
+  hostLinkedActive: '宿主已开启',
+  hostLinkedActiveForkGated: '宿主已开启 · 按分叉能力暴露',
+  hostLinkedInactive: '宿主未开启',
+  hostLinkedMcpCount: '已启用 · {count} 个工具',
+  hostLinkedMcpResources: '已启用 · MCP 资源工具',
+  hostLinkedMcpEmpty: '未启用外接工具',
+  hostLinkedFollow: '跟随 DSH 开关',
+  cleanOnArchive: '归档会话时清理外部会话与插件记录',
+  cleanOnArchiveHint:
+    '开启后，在 DSH 中归档 ACP 会话时将联动删除对应外部 Agent 会话（Codex 走 session/delete，Antigravity 走官方 CLI 清理），清空该会话在插件数据库中的活动与排障记录并立即释放 SQLite 空间。',
+  catalogConfigured: '已添加',
   supplementsOptionalTitle: '可选宿主增强（默认关闭）',
   supplementOffice: 'Office 文档处理与宿主技能',
   supplementOfficeHint:
@@ -851,7 +873,7 @@ const zh = {
   crossBackendDiagnostics: '查看技术详情',
   crossBackendSourceUnavailable: '原 Agent 已移除。历史和草稿会留在这里。如需在此续聊，请先恢复原 Agent。',
   crossBackendExistingHistory: '无法确认原模型。历史和草稿会留在这里。若取消切换，请重新选择模型后再续聊。',
-  externalAgentsAccountSectionNav: '账号与余额',
+  externalAgentsAccountSectionNav: '外部 Agent 额度',
   externalAgentsQuotaTitle: '外部 Agent 套餐与额度',
   externalAgentsQuotaHint: '仅在打开此页面或手动刷新时查询本机外部 Agent 的账户与额度状态，对话期间不会后台轮询。',
   externalAgentsQuotaRefreshAll: '刷新全部',
@@ -1114,13 +1136,36 @@ const en: Record<AcpLocaleKey, string> = {
     'ACP sessions prioritize each Agent’s native file, shell, search, and subagent tools, supplementing only whitelisted DSH host capabilities per route without a separate preset.',
   supplementsBaseTitle: 'Always-on host base',
   supplementsBaseDesc:
-    'Always exposes present, ask_user_question, todo_write, skill, and external MCP connector tools configured in DSH.',
+    'Always exposes present, ask_user_question, and todo_write, and mounts skill whenever DSH host skills are available.',
   supplementsAutoTitle: 'Automatic backend-gap supplements',
   supplementsAutoDesc:
     'Automatically exposes web_fetch for backends without native page fetching (such as Codex); Antigravity uses native read_url_content.',
-  supplementsLinkedTitle: 'Host plugin linkage & capability gates',
+  supplementsLinkedTitle: 'Capabilities following DSH host settings',
   supplementsLinkedDesc:
-    'cua_run_code and forge_* follow DSH plugin switches automatically; enter_worktree / exit_worktree are exposed only when the backend advertises session/fork.',
+    'These capabilities have no separate ACP switch and follow their owning DSH host switches or connectors automatically:',
+  linkedComputerUseTitle: 'Computer Use',
+  linkedComputerUseDesc:
+    'Bound to DSH Plugins → Computer Use (on by default on Desktop); exposes cua_run_code, the computer-use skill, and desktop control instructions.',
+  linkedExternalMcpTitle: 'External MCP servers & connectors',
+  linkedExternalMcpDesc:
+    'Bound to external MCP servers and connectors enabled in DSH; forwards mcp__* tools and MCP resource tools (list_mcp_resources, list_mcp_resource_templates, read_mcp_resource).',
+  linkedForgeTitle: 'Code host integration (Forge)',
+  linkedForgeDesc:
+    'Bound to DSH Plugins → Experimental → Change requests and worktrees; exposes forge_* change-request and review tools.',
+  linkedWorktreeTitle: 'Git worktree switching (Worktree)',
+  linkedWorktreeDesc:
+    'Bound to the same experimental plugin and gated on ACP session/fork; exposes enter_worktree and exit_worktree only on fork-capable Agents such as Codex (hidden on Antigravity).',
+  hostLinkedActive: 'Active in DSH',
+  hostLinkedActiveForkGated: 'Active in DSH · Fork-gated',
+  hostLinkedInactive: 'Off in DSH',
+  hostLinkedMcpCount: 'Active · {count} tools',
+  hostLinkedMcpResources: 'Active · MCP resource tools',
+  hostLinkedMcpEmpty: 'No external tools active',
+  hostLinkedFollow: 'Follows DSH setting',
+  cleanOnArchive: 'Clean external session and plugin records on archive',
+  cleanOnArchiveHint:
+    'When enabled, archiving an ACP session in DSH also deletes its external Agent session (via ACP session/delete on Codex or the official CLI on Antigravity), purges its plugin database records, and immediately compacts SQLite space.',
+  catalogConfigured: 'Added',
   supplementsOptionalTitle: 'Optional host enhancements (off by default)',
   supplementOffice: 'Office document processing & host skill',
   supplementOfficeHint:
@@ -1803,7 +1848,7 @@ const en: Record<AcpLocaleKey, string> = {
     'The original Agent was removed. Your history and draft stay here. Restore that Agent to continue here.',
   crossBackendExistingHistory:
     'The previous model could not be confirmed. Your history and draft stay here. If you cancel, select a model before continuing here.',
-  externalAgentsAccountSectionNav: 'Account & balance',
+  externalAgentsAccountSectionNav: 'External Agent Quotas',
   externalAgentsQuotaTitle: 'External Agent plans & quotas',
   externalAgentsQuotaHint:
     'Queries local external Agent account and quota status only when opening this page or refreshing manually, with no background polling during chats.',

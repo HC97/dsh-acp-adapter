@@ -167,7 +167,7 @@ describe('settings identifiers and catalog defaults', () => {
   })
 
   it('lists verified Agents first and builds valid drafts from the bundled registry', () => {
-    const testedIds = ['devin', 'codebuddy-code', 'codex-acp', 'claude-acp', 'antigravity-acp', 'opencode']
+    const testedIds = ['codex-acp', 'antigravity-acp']
     const tested = catalogEntries().slice(0, testedIds.length)
     const other = catalogEntries().slice(testedIds.length)
     expect(tested.map((entry) => entry.id)).toEqual(testedIds)

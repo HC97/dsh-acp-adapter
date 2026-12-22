@@ -26,6 +26,7 @@ function flushEffects() {
 
 vi.mock('@deepseek-ai/dsh-client-ui-primitives/client', () => ({
   Button: 'Button',
+  IconGaugeOutlineMedium: 'IconGauge',
   IconRefreshOutlineMedium: 'IconRefresh',
   IconRightUpOutlineMedium: 'IconExternal',
   IconChevronDownOutlineMedium: 'IconChevronDown',
@@ -85,7 +86,11 @@ vi.mock('react', async (importOriginal) => ({
   },
   useLayoutEffect: () => {},
   useId: () => ':test-id:',
-  useSyncExternalStore: (_subscribe: unknown, getSnapshot: () => unknown) => getSnapshot(),
+  useSyncExternalStore: (subscribe: (cb: () => void) => () => void, getSnapshot: () => unknown) => {
+    const unsubscribe = subscribe(() => {})
+    unsubscribe()
+    return getSnapshot()
+  },
 }))
 
 import {
@@ -126,22 +131,34 @@ function makeTranslator(dict: typeof zh | typeof en): AcpTranslate {
   return (key, params) => dict[key].replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name] ?? ''))
 }
 
-function makeScope(snapshot: AcpScopeSnapshot) {
-  let current = snapshot
-  const listeners = new Set<() => void>()
-  return {
-    getSnapshot: () => current,
-    subscribe(cb: () => void) {
-      listeners.add(cb)
-      return () => {
-        listeners.delete(cb)
-      }
-    },
-    update(next: AcpScopeSnapshot) {
-      current = next
-      for (const listener of listeners) listener()
-    },
+/** Mirrors DSH's class-based ConfigFormController whose prototype methods access `this`. */
+class MethodBasedSettingsScope {
+  #current: AcpScopeSnapshot
+  readonly #listeners = new Set<() => void>()
+
+  constructor(snapshot: AcpScopeSnapshot) {
+    this.#current = snapshot
   }
+
+  getSnapshot(): AcpScopeSnapshot {
+    return this.#current
+  }
+
+  subscribe(cb: () => void): () => void {
+    this.#listeners.add(cb)
+    return () => {
+      this.#listeners.delete(cb)
+    }
+  }
+
+  update(next: AcpScopeSnapshot): void {
+    this.#current = next
+    for (const listener of this.#listeners) listener()
+  }
+}
+
+function makeScope(snapshot: AcpScopeSnapshot) {
+  return new MethodBasedSettingsScope(snapshot)
 }
 
 beforeEach(() => {
@@ -234,8 +251,9 @@ describe('AcpAccountSettingsSection', () => {
     expect(calls).toHaveLength(callsAfterMount)
     expect(vi.getTimerCount()).toBe(0)
 
-    // Rendered UI displays loaded quota details without "CLI 未提供套餐名称" for Antigravity.
+    // Rendered UI displays loaded quota details without "CLI 未提供套餐名称" for Antigravity, with zero undefined component types.
     const mountedTree = render()
+    expect(allNodes(mountedTree).every((node) => node.type !== undefined)).toBe(true)
     const mountedText = allText(mountedTree)
     expect(mountedText).toContain('Antigravity')
     expect(mountedText).toContain('Codex')
@@ -364,27 +382,16 @@ describe('AcpAccountSettingsSection', () => {
     expect(text).toContain('Plus')
   })
 
-  it('composes sidebar.settings without duplicate settings.section entries when signed in and falls back when signed out', async () => {
+  it('registers a dedicated acp-accounts settings.section and matching icon that coexist cleanly alongside native AccountSection', async () => {
     const slots = new SlotCore()
     const NativeAccountSection = () => ({ type: 'native-account-section', props: { children: 'DeepSeek Account' } })
-    const NativeSettingsShell = (props: Record<string, unknown>) => {
-      const renderFactorySlot = props.renderFactorySlot as (name: string, p: Record<string, unknown>) => unknown
-      return {
-        type: 'native-settings-shell',
-        props: {
-          children: [
-            renderFactorySlot('settings.section.view', { id: 'account' }),
-            renderFactorySlot('settings.section.view', { id: 'general' }),
-          ],
-        },
-      }
-    }
     const root = slots.register(
       {
         name: 'root',
         children: {
           'sidebar.settings': { kind: 'single', scope: 'root' },
           'settings.section': { kind: 'list', scope: 'root' },
+          'settings.section.icon': { kind: 'list', scope: 'root', inline: true },
         },
       } as never,
       () => null,
@@ -396,7 +403,16 @@ describe('AcpAccountSettingsSection', () => {
         inject: (_name: string, setup: () => () => void) => cleanups.push(setup()),
       }),
     }
-    const scope = makeScope({ status: 'ready', revision: 1, writable: true, value: { agents: {} } })
+    const scope = makeScope({
+      status: 'ready',
+      revision: 1,
+      writable: true,
+      value: {
+        agents: {
+          codex: { name: 'Codex', command: 'codex-acp', runtime: 'codex' } as never,
+        },
+      },
+    })
     const deps: AcpAccountSettingsDeps = {
       settingsScope: scope,
       readAccountUsage: vi.fn(),
@@ -405,88 +421,50 @@ describe('AcpAccountSettingsSection', () => {
 
     installAcpAccountSettingsSection(ctx as never, deps)
 
-    // Signed out with zero configured ACP agents: no fallback section registered.
-    expect(slots.entries('settings.section')).toHaveLength(0)
+    // Registers dedicated section and icon without touching sidebar.settings.
+    expect(slots.entries('sidebar.settings')).toHaveLength(0)
+    const sectionEntries = slots.entries('settings.section')
+    expect(sectionEntries).toHaveLength(1)
+    expect(sectionEntries[0]?.options.id).toBe('acp-accounts')
+    expect(sectionEntries[0]?.options.order).toBe(-9)
+    expect(sectionEntries[0]?.registrant).toBe('acp-account-settings')
+    expect(sectionEntries[0]?.locale).toBe('settings.acp')
+    const label = sectionEntries[0]?.options.label
+    expect(typeof label === 'function' ? label() : label).toBe('外部 Agent 额度')
 
-    // Signed out with an active configured ACP agent: standalone fallback account section mounts.
-    scope.update({
-      status: 'ready',
-      revision: 2,
-      writable: true,
-      value: {
-        agents: {
-          codex: { name: 'Codex', command: 'codex-acp', runtime: 'codex' } as never,
-        },
-      },
-    })
-    const fallbackEntries = slots.entries('settings.section')
-    expect(fallbackEntries).toHaveLength(1)
-    expect(fallbackEntries[0]?.registrant).toBe('acp-account-settings-fallback')
-    expect(fallbackEntries[0]?.options.id).toBe('account')
-    expect(fallbackEntries[0]?.options.order).toBe(-10)
-    const label = fallbackEntries[0]?.options.label
-    expect(typeof label === 'function' ? label() : label).toBe(zh.externalAgentsAccountSectionNav)
+    const iconEntries = slots.entries('settings.section.icon')
+    expect(iconEntries).toHaveLength(1)
+    expect(iconEntries[0]?.options.id).toBe('acp-accounts')
+    const iconNode = expand(
+      (iconEntries[0]!.component as (p: Record<string, unknown>) => unknown)({ size: 16, active: true }),
+    )
+    expect(iconNode).toMatchObject({ type: 'IconGauge', props: { size: 16 } })
 
     runtime.cursor = 0
-    const fallbackTree = expand((fallbackEntries[0]!.component as (p: Record<string, unknown>) => unknown)({}))
-    expect(allText(fallbackTree)).toContain(zh.externalAgentsQuotaTitle)
-    expect(allText(fallbackTree)).toContain('Codex')
+    const sectionTree = expand((sectionEntries[0]!.component as (p: Record<string, unknown>) => unknown)({}))
+    const sectionText = allText(sectionTree)
+    expect(sectionText).toContain(zh.externalAgentsQuotaTitle)
+    expect(sectionText).toContain('Codex')
 
-    // Signed in: native SettingsRoot + native AccountSection register.
-    // Fallback unmounts so raw slots.entries('settings.section') has ONLY 1 entry (preventing duplicate tabs).
-    const unregisterShell = slots.register(
-      {
-        name: 'sidebar.settings',
-        module: '@deepseek-ai/dsh-client-ui-settings-general',
-        locale: 'settings',
-      } as never,
-      NativeSettingsShell as never,
-    )
+    // Signed in: native AccountSection (id: 'account', order: -10) coexists ahead of 'acp-accounts' (order: -9) with distinct IDs and labels.
     const unregisterNative = slots.register(
       {
         name: 'settings.section',
         id: 'account',
         order: -10,
+        label: () => '账号与余额',
         module: '@deepseek-ai/dsh-client-ui-settings-account',
         locale: 'settings.account',
       } as never,
       NativeAccountSection as never,
     )
-    await vi.advanceTimersByTimeAsync(0)
+    expect(slots.entries('settings.section').map((entry) => entry.options.id)).toEqual(['account', 'acp-accounts'])
 
-    expect(slots.entries('settings.section')).toHaveLength(1)
-    expect(slots.entries('settings.section')[0]?.module).toBe('@deepseek-ai/dsh-client-ui-settings-account')
-    const shellWinner = slots.entriesOfSlot('sidebar.settings')[0]
-    expect(shellWinner?.registrant).toBe('acp-account-settings-shell')
-
-    resetHooks()
-    runtime.cursor = 0
-    const shellTree = expand(
-      (shellWinner!.component as (p: Record<string, unknown>) => unknown)({
-        renderFactorySlot: (_name: string, factoryProps: Record<string, unknown>) =>
-          factoryProps.id === 'account'
-            ? NativeAccountSection()
-            : { type: 'general-section', props: { children: 'General SettingsOnly' } },
-      }),
-    )
-    const shellText = allText(shellTree)
-    expect(shellText).toContain('DeepSeek Account')
-    expect(shellText).toContain(zh.externalAgentsQuotaTitle)
-    expect(shellText).toContain('Codex')
-    expect(shellText).toContain('General SettingsOnly')
-
-    // Sign out again: fallback restores automatically.
-    unregisterNative()
-    await vi.advanceTimersByTimeAsync(0)
-    const restoredEntries = slots.entries('settings.section')
-    expect(restoredEntries).toHaveLength(1)
-    expect(restoredEntries[0]?.registrant).toBe('acp-account-settings-fallback')
-
-    // Dispose plugin: all registrations removed.
-    unregisterShell()
+    // Dispose plugin: ACP section and icon unmount while native AccountSection stays intact.
     for (const stop of cleanups.reverse()) stop()
-    await vi.advanceTimersByTimeAsync(0)
-    expect(slots.entries('settings.section')).toHaveLength(0)
+    expect(slots.entries('settings.section').map((entry) => entry.options.id)).toEqual(['account'])
+    expect(slots.entries('settings.section.icon')).toHaveLength(0)
+    unregisterNative()
     root()
   })
 })

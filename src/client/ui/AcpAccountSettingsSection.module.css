@@ -1,9 +1,3 @@
-.composed {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-
 .standalone {
   display: flex;
   flex-direction: column;

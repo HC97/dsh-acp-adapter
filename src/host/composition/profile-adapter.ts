@@ -206,6 +206,11 @@ type AcpAttachmentStore = Pick<AttachmentStore, 'readImage' | 'imageLimits'> &
 export interface AcpProfileRuntime {
   /** Negotiate capabilities without creating session/new. */
   initialize?(signal?: AbortSignal): Promise<void>
+  /** Delete an ACP session over an open idle connection when the peer advertises sessionCapabilities.delete. */
+  deleteBoundSessionIfAdvertised?(
+    acpSessionId: string,
+    signal?: AbortSignal,
+  ): Promise<'deleted' | 'not-advertised' | 'unavailable'>
   start(signal?: AbortSignal): Promise<void>
   /**
    * Fork a parent ACP session; absent means the Agent cannot fork.
@@ -4749,6 +4754,37 @@ export class AcpProfileAdapter extends LlmAdapter {
     const sessionId = key.slice(0, key.lastIndexOf(':'))
     this.controlsChanged?.(sessionId)
     await runtime.close().catch(() => undefined)
+  }
+
+  /** Attempt ACP session/delete on any live idle runtime for this DSH session, then tear down its runtime resources. */
+  async archiveAndDeleteSession(
+    session: { readonly id: string; readonly identity?: object },
+    acpSessionId: string | undefined,
+    signal?: AbortSignal,
+  ): Promise<'deleted' | 'not-advertised' | 'unavailable'> {
+    let outcome: 'deleted' | 'not-advertised' | 'unavailable' = 'unavailable'
+    try {
+      if (acpSessionId !== undefined && acpSessionId.length > 0 && !this.closing) {
+        const expectedOwner = session.identity
+        const keys = [...this.runtimes.keys()].filter((key) => key.startsWith(`${session.id}:`))
+        for (const key of keys) {
+          const runtime = this.runtimes.get(key)
+          if (runtime === undefined) continue
+          if (expectedOwner !== undefined && this.runtimeOwners.get(runtime) !== expectedOwner) continue
+          const result = await runtime
+            .deleteBoundSessionIfAdvertised?.(acpSessionId, signal)
+            .catch(() => 'unavailable' as const)
+          if (result === 'deleted') {
+            outcome = 'deleted'
+            break
+          }
+          if (result === 'not-advertised') outcome = 'not-advertised'
+        }
+      }
+    } finally {
+      await this.disposeSession(session)
+    }
+    return outcome
   }
 
   /** Release only the disposed host session's runtimes; keep its durable history. */

@@ -29,6 +29,7 @@ export class AgentHealth {
       | 'imageInputAvailable'
       | 'listLiveSessions'
       | 'hostVersion'
+      | 'hostCapabilities'
     >,
   ) {}
 
@@ -180,12 +181,14 @@ export class AgentHealth {
             .filter((entry) => access.callerCanReadSession(entry.sessionId))
             .map((entry) => ({ sessionId: entry.sessionId, continuity: entry.continuity }))
     const hostVersion = this.resolved.hostVersion()
+    const hostCapabilities = this.resolved.hostCapabilities()
     return {
       providers: access.canManageSettings(principal) ? providers : providers.map(sharedProviderStatus),
       liveSessions,
       ...(hostVersion === undefined
         ? {}
         : { hostVersion: { required: hostVersion.required, running: hostVersion.running } }),
+      ...(hostCapabilities === undefined ? {} : { hostCapabilities }),
     }
   }
 }

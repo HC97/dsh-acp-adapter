@@ -76,7 +76,7 @@ export {
   type AcpActivitySubscriber,
 } from './activity-journal.ts'
 import { createHash, randomUUID } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, readdirSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { IndependentSessionRequests } from './independent-session.ts'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
@@ -219,6 +219,18 @@ type StampedEntry = {
  * readLatestBinding 的 ok/outdated/undefined 三态；listBindings 只计入 ok。
  * SQLite 要么库损坏要么不损坏；库无法打开时 open 即 fail loud。
  */
+export interface AcpArchiveSessionTarget {
+  readonly provider?: string
+  readonly profileId?: string
+  readonly acpSessionId?: string
+  readonly canonicalCwd?: string
+}
+
+export interface AcpPurgeSessionResult {
+  readonly deletedRows: number
+  readonly reclaimedBytes: number
+}
+
 export interface AcpSidecar {
   syncProfileInstances(profileIds: readonly string[]): ReadonlyMap<string, string>
   readonly independentSessions?: IndependentSessionRequests
@@ -411,6 +423,10 @@ export interface AcpSidecar {
    * 读路径内部同样先落齐。队列空 → no-op。
    */
   flush(): Promise<void>
+  /** Read best-effort external ACP route/session target for archive-linked external session deletion. */
+  readArchiveTarget(sessionId: SessionId): Promise<AcpArchiveSessionTarget | undefined>
+  /** Purge all persisted rows for a DSH session (and owned projected children) and reclaim SQLite disk pages. */
+  purgeSession(sessionId: SessionId): Promise<AcpPurgeSessionResult>
   /** 关闭存储：落齐队列 + WAL checkpoint（TRUNCATE）+ 关闭连接。幂等；之后的方法调用会按需重开库。 */
   dispose(): Promise<void>
 }
@@ -1819,6 +1835,160 @@ class SidecarStore implements AcpSidecar {
       this.drainQueue()
       this.checkpoint('PASSIVE')
       return Promise.resolve()
+    } catch (error: unknown) {
+      return Promise.reject(error instanceof Error ? error : new Error(errorMessage(error)))
+    }
+  }
+
+  readArchiveTarget(sessionId: SessionId): Promise<AcpArchiveSessionTarget | undefined> {
+    assertSafeSessionId(sessionId)
+    try {
+      this.drainQueue()
+      const db = this.openIfExists()
+      if (db === undefined) return Promise.resolve(undefined)
+      const row = this.stmtGetBinding?.get(sessionId) as BindingRow | undefined
+      if (row !== undefined) {
+        const record = this.parseBindingRow(row)
+        if (record !== undefined) {
+          return Promise.resolve({
+            provider: record.provider,
+            profileId: record.profileId,
+            acpSessionId: record.agentSessionId,
+            canonicalCwd: record.canonicalCwd,
+          })
+        }
+        if (row.acp_provider_id || row.acp_session_id) {
+          return Promise.resolve({
+            ...(row.acp_provider_id ? { provider: row.acp_provider_id } : {}),
+            ...(row.acp_session_id ? { acpSessionId: row.acp_session_id } : {}),
+          })
+        }
+      }
+      const auditRow = db
+        .prepare(
+          'SELECT acp_provider_id, acp_session_id FROM audit WHERE dsh_session_id = ? AND acp_session_id IS NOT NULL ORDER BY seq DESC LIMIT 1',
+        )
+        .get(sessionId) as { acp_provider_id?: unknown; acp_session_id?: unknown } | undefined
+      if (auditRow !== undefined && typeof auditRow.acp_session_id === 'string' && auditRow.acp_session_id.length > 0) {
+        return Promise.resolve({
+          ...(typeof auditRow.acp_provider_id === 'string' && auditRow.acp_provider_id.length > 0
+            ? { provider: auditRow.acp_provider_id }
+            : {}),
+          acpSessionId: auditRow.acp_session_id,
+        })
+      }
+      return Promise.resolve(undefined)
+    } catch (error: unknown) {
+      return Promise.reject(error instanceof Error ? error : new Error(errorMessage(error)))
+    }
+  }
+
+  purgeSession(sessionId: SessionId): Promise<AcpPurgeSessionResult> {
+    assertSafeSessionId(sessionId)
+    try {
+      this.queue = this.queue.filter((item) => item.sessionId !== sessionId)
+      this.uncommittedWithdrawals.dropSession(this.dbPath, sessionId)
+      this.activity.dropSessionSubscribers(sessionId)
+      this.drainQueue()
+      const db = this.openIfExists()
+      if (db === undefined) return Promise.resolve({ deletedRows: 0, reclaimedBytes: 0 })
+      const diskBytes = () =>
+        (statSync(this.dbPath, { throwIfNoEntry: false })?.size ?? 0) +
+        (statSync(`${this.dbPath}-wal`, { throwIfNoEntry: false })?.size ?? 0)
+      const beforeBytes = diskBytes()
+      const childRows = db
+        .prepare(
+          'SELECT DISTINCT dsh_session_id FROM activity_journal WHERE owner_dsh_session_id = ? AND dsh_session_id != ?',
+        )
+        .all(sessionId, sessionId) as Array<{ dsh_session_id?: unknown }>
+      const targetIds = [
+        ...new Set([
+          sessionId as string,
+          ...childRows.flatMap((row) =>
+            typeof row.dsh_session_id === 'string' && row.dsh_session_id.length > 0 ? [row.dsh_session_id] : [],
+          ),
+        ]),
+      ]
+      if (targetIds.length > 1) {
+        const targetSet = new Set(targetIds)
+        this.queue = this.queue.filter((item) => !targetSet.has(item.sessionId))
+        for (const id of targetIds) {
+          this.uncommittedWithdrawals.dropSession(this.dbPath, id)
+          this.activity.dropSessionSubscribers(id)
+        }
+      }
+      const hasTable = (name: string): boolean =>
+        db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(name) !== undefined
+      const hasColumn = (table: string, column: string): boolean =>
+        (db.prepare(`PRAGMA table_xinfo(${table})`).all() as Array<{ name?: unknown }>).some(
+          (row) => row.name === column,
+        )
+      const hasLegacyActivity = hasTable('activity_journal_legacy')
+      const hasLegacyMemberSelections =
+        hasTable('member_model_selections') && hasColumn('member_model_selections', 'dsh_session_id')
+      const deletedRows = this.transaction(() => {
+        let count = 0
+        const addChanges = (changes: number | bigint): void => {
+          count += Number(changes)
+        }
+        for (const id of targetIds) {
+          addChanges(
+            db.prepare('DELETE FROM activity_journal WHERE dsh_session_id = ? OR owner_dsh_session_id = ?').run(id, id)
+              .changes,
+          )
+          if (hasLegacyActivity) {
+            addChanges(
+              db
+                .prepare('DELETE FROM activity_journal_legacy WHERE dsh_session_id = ? OR owner_dsh_session_id = ?')
+                .run(id, id).changes,
+            )
+          }
+          if (hasLegacyMemberSelections) {
+            addChanges(db.prepare('DELETE FROM member_model_selections WHERE dsh_session_id = ?').run(id).changes)
+          }
+          addChanges(db.prepare('DELETE FROM audit WHERE dsh_session_id = ?').run(id).changes)
+          addChanges(db.prepare('DELETE FROM pending_permission_withdrawals WHERE dsh_session_id = ?').run(id).changes)
+          addChanges(db.prepare('DELETE FROM managed_model_turns WHERE dsh_session_id = ?').run(id).changes)
+          addChanges(
+            db.prepare('DELETE FROM managed_model_failure_acknowledgements WHERE dsh_session_id = ?').run(id).changes,
+          )
+          addChanges(db.prepare('DELETE FROM managed_model_intents WHERE dsh_session_id = ?').run(id).changes)
+          addChanges(db.prepare('DELETE FROM mode_intents WHERE dsh_session_id = ?').run(id).changes)
+          addChanges(db.prepare('DELETE FROM confirmed_modes WHERE dsh_session_id = ?').run(id).changes)
+          addChanges(db.prepare('DELETE FROM option_snapshots WHERE dsh_session_id = ?').run(id).changes)
+          addChanges(db.prepare('DELETE FROM recovery_states WHERE dsh_session_id = ?').run(id).changes)
+          addChanges(db.prepare('DELETE FROM native_fork_sources WHERE dsh_session_id = ?').run(id).changes)
+          addChanges(db.prepare('DELETE FROM dispatch_ledger WHERE dsh_session_id = ?').run(id).changes)
+          addChanges(
+            db
+              .prepare(
+                "DELETE FROM session_handoffs WHERE destination = ? OR (source = ? AND COALESCE(json_extract(payload, '$.phase'), '') != 'queued')",
+              )
+              .run(id, id).changes,
+          )
+          addChanges(
+            db.prepare('DELETE FROM independent_session_requests WHERE source_id = ? OR destination_id = ?').run(id, id)
+              .changes,
+          )
+          addChanges(db.prepare('DELETE FROM bindings WHERE dsh_session_id = ?').run(id).changes)
+        }
+        return count
+      })
+      if (deletedRows > 0 && !db.isTransaction) {
+        try {
+          db.exec('PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE)')
+          this.chmodWalFiles()
+        } catch (error: unknown) {
+          this.warn(
+            `dsh-acp sidecar: physical space reclamation after session purge did not complete (${errorMessage(error)})`,
+          )
+        }
+      }
+      const afterBytes = diskBytes()
+      return Promise.resolve({
+        deletedRows,
+        reclaimedBytes: Math.max(0, beforeBytes - afterBytes),
+      })
     } catch (error: unknown) {
       return Promise.reject(error instanceof Error ? error : new Error(errorMessage(error)))
     }

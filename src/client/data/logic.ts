@@ -27,16 +27,17 @@ import {
 } from '../../contract/agent-config.ts'
 import type { AcpAgentConfig, AcpConfiguredRuntime } from '../../contract/agent-config.ts'
 import { ACP_AGENT_CONFIG_STATES } from '../../contract/remote.ts'
-import type { AcpAgentConfigState } from '../../contract/remote.ts'
+import type { AcpAgentConfigState, AcpHostLinkedCapabilitiesView } from '../../contract/remote.ts'
 export { ACP_AGENT_ID_PATTERN, ACP_SETTINGS_NS, effectiveRuntimeOf } from '../../contract/agent-config.ts'
 export type { AcpAgentConfig } from '../../contract/agent-config.ts'
-export type { AcpAgentConfigState } from '../../contract/remote.ts'
+export type { AcpAgentConfigState, AcpHostLinkedCapabilitiesView } from '../../contract/remote.ts'
 export type { AcpSupplementKey, AcpSupplementsConfig } from '../../contract/supplements.ts'
 
 /** Resolved `dsh-acp-adapter` settings section. */
 export interface AcpSettings {
   agents: Record<string, AcpAgentConfig>
   createAgentSessionTool?: boolean
+  cleanOnArchive?: boolean
   acpSupplements?: AcpSupplementsConfig
 }
 
@@ -383,6 +384,7 @@ export interface PanelSettingsState {
   writable: boolean
   agents: Record<string, AcpAgentConfig>
   createAgentSessionTool?: boolean
+  cleanOnArchive?: boolean
   acpSupplements?: AcpSupplementsConfig
   revision: number | undefined
 }
@@ -403,6 +405,9 @@ export function panelSettingsOf(snapshot: AcpScopeSnapshot): PanelSettingsState 
     agents: snapshot.value?.agents ?? {},
     ...(snapshot.value?.createAgentSessionTool !== undefined && {
       createAgentSessionTool: snapshot.value.createAgentSessionTool,
+    }),
+    ...(snapshot.value?.cleanOnArchive !== undefined && {
+      cleanOnArchive: snapshot.value.cleanOnArchive,
     }),
     ...(snapshot.value?.acpSupplements !== undefined && { acpSupplements: snapshot.value.acpSupplements }),
     revision: snapshot.revision,
@@ -508,6 +513,25 @@ export function decodeHostVersionMismatch(body: unknown): { required: string; ru
   return typeof required === 'string' && typeof running === 'string' && required !== '' && running !== ''
     ? { required, running }
     : undefined
+}
+
+/** Decode live DSH host capability snapshot from a health payload; anything absent/malformed reads as undefined. */
+export function decodeHostLinkedCapabilities(body: unknown): AcpHostLinkedCapabilitiesView | undefined {
+  if (!isPlainObject(body) || !isPlainObject(body['hostCapabilities'])) return undefined
+  const raw = body['hostCapabilities']
+  const { computerUse, forge, worktree, externalMcpToolCount, mcpResources } = raw
+  if (
+    typeof computerUse !== 'boolean' ||
+    typeof forge !== 'boolean' ||
+    typeof worktree !== 'boolean' ||
+    typeof externalMcpToolCount !== 'number' ||
+    !Number.isInteger(externalMcpToolCount) ||
+    externalMcpToolCount < 0 ||
+    typeof mcpResources !== 'boolean'
+  ) {
+    return undefined
+  }
+  return { computerUse, forge, worktree, externalMcpToolCount, mcpResources }
 }
 
 export function decodeHealthResponse(body: unknown): readonly AcpProviderHealth[] | undefined {

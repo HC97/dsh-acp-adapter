@@ -19,6 +19,7 @@
 import {
   decodeBoundSessions,
   decodeHealthResponse,
+  decodeHostLinkedCapabilities,
   decodeHostVersionMismatch,
   errorMessageOf,
   panelSettingsOf,
@@ -153,6 +154,7 @@ export class AcpPanelController {
       const rows = resultRows.filter((row) => !this.changedDuringRead.has(row.id))
       const fetchedAt = Date.now()
       const hostVersion = decodeHostVersionMismatch(result.value)
+      const hostCapabilities = decodeHostLinkedCapabilities(result.value)
       this.health = {
         status: 'ready',
         rows,
@@ -161,6 +163,7 @@ export class AcpPanelController {
         checkingAgentIds: [],
         agentErrors: following?.agentErrors ?? {},
         ...(hostVersion === undefined ? {} : { hostVersion }),
+        ...(hostCapabilities === undefined ? {} : { hostCapabilities }),
       }
       this.sink?.healthReady(this.health)
     } catch (error: unknown) {
@@ -285,6 +288,10 @@ export class AcpPanelController {
 
   async setSessionTool(name: 'createAgentSessionTool', enabled: boolean): Promise<string | undefined> {
     return this.mutate([{ op: 'set', path: [name], value: enabled }])
+  }
+
+  async setCleanOnArchive(enabled: boolean): Promise<string | undefined> {
+    return this.mutate([{ op: 'set', path: ['cleanOnArchive'], value: enabled }])
   }
 
   async setSupplement(key: AcpSupplementKey, enabled: boolean): Promise<string | undefined> {

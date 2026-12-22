@@ -40,6 +40,7 @@ it('publishes a rehydratable form while keeping host-only Agent validation', asy
   expect(schema.dict).not.toHaveProperty('highRiskAction')
   expect(schema.dict).not.toHaveProperty('devinReviewModel')
   delete schema.dict!.createAgentSessionTool!.meta.volatile
+  delete schema.dict!.cleanOnArchive!.meta.volatile
   delete schema.dict!.acpSupplements!.meta.volatile
   expect(schema.dict).not.toHaveProperty('handoffHistoryTool')
   const value = { agents: { codex: { name: 'Codex', command: 'codex-acp', args: [], env: {} } } }
@@ -47,10 +48,14 @@ it('publishes a rehydratable form while keeping host-only Agent validation', asy
     ...value,
     searchableModelPicker: true,
     createAgentSessionTool: false,
+    cleanOnArchive: false,
   })
   expect(Config(value).createAgentSessionTool?.get()).toBe(false)
   expect(Config({ ...value, createAgentSessionTool: true }).createAgentSessionTool?.get()).toBe(true)
   expect(() => Config({ ...value, createAgentSessionTool: 'false' })).toThrow('must be a boolean')
+  expect(Config(value).cleanOnArchive?.get()).toBe(false)
+  expect(Config({ ...value, cleanOnArchive: true }).cleanOnArchive?.get()).toBe(true)
+  expect(() => Config({ ...value, cleanOnArchive: 'false' })).toThrow('must be a boolean')
   expect(Config(value).acpSupplements?.get()).toBeUndefined()
   expect(
     Config({

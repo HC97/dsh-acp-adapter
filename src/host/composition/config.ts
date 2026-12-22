@@ -15,11 +15,13 @@ import { isOpenCodeProjectTool, supportsOpenCodeProjectTools } from '../../contr
 export interface AcpSettings {
   agents: Record<string, AcpAgentConfig>
   createAgentSessionTool?: boolean
+  cleanOnArchive?: boolean
   acpSupplements?: AcpSupplementsConfig
 }
 export interface Config {
   agents: Volatile<Record<string, AcpAgentConfig>>
   createAgentSessionTool?: Volatile<boolean | undefined>
+  cleanOnArchive?: Volatile<boolean | undefined>
   acpSupplements?: Volatile<AcpSupplementsConfig | undefined>
 }
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -144,6 +146,9 @@ export const acpSettingsSchema: ((value: unknown) => AcpSettings) & { toJSON(): 
     const createAgentSessionTool = value['createAgentSessionTool']
     if (createAgentSessionTool !== undefined && typeof createAgentSessionTool !== 'boolean')
       throw new TypeError('dsh-acp settings: "createAgentSessionTool" must be a boolean')
+    const cleanOnArchive = value['cleanOnArchive']
+    if (cleanOnArchive !== undefined && typeof cleanOnArchive !== 'boolean')
+      throw new TypeError('dsh-acp settings: "cleanOnArchive" must be a boolean')
     const rawSupplements = value['acpSupplements']
     let acpSupplements: AcpSupplementsConfig | undefined
     if (rawSupplements !== undefined) {
@@ -166,6 +171,7 @@ export const acpSettingsSchema: ((value: unknown) => AcpSettings) & { toJSON(): 
     return {
       agents,
       ...(createAgentSessionTool !== undefined && { createAgentSessionTool }),
+      ...(cleanOnArchive !== undefined && { cleanOnArchive }),
       ...(acpSupplements !== undefined && { acpSupplements }),
     }
   },
@@ -198,12 +204,14 @@ const SupplementsSchema = z.union([
 const SettingsSchema = z.object({
   agents: AgentsSchema.default({}),
   createAgentSessionTool: z.boolean().default(false),
+  cleanOnArchive: z.boolean().default(false),
   acpSupplements: SupplementsSchema,
 })
 /** Native volatile fields; Loader validates before publishing an atomic live update. */
 const NativeConfig = z.object({
   agents: AgentsSchema.default({}).volatile(),
   createAgentSessionTool: z.boolean().default(false).volatile(),
+  cleanOnArchive: z.boolean().default(false).volatile(),
   acpSupplements: SupplementsSchema.volatile(),
 })
 // Business validation belongs to Loader, not to a serialized browser callback.

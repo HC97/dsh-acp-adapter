@@ -85,17 +85,15 @@ export function antigravityCliLoginHint(command?: string, args?: readonly string
   return [executable, ANTIGRAVITY_CLI.subcommand, ANTIGRAVITY_CLI.loginFlag].join(' ')
 }
 
-/** Adapter-tested catalog entries in menu order. An installed CLI name can fill a binary distribution's PATH command. */
-const testedAdapters = new Map(
-  [
-    { id: 'devin', binaryCommand: 'devin' },
-    { id: 'codebuddy-code' },
-    { id: 'codex-acp' },
-    { id: 'claude-acp', binaryCommand: 'claude-agent-acp' },
-    { id: 'antigravity-acp' },
-    { id: 'opencode', binaryCommand: 'opencode' },
-  ].map(({ id, binaryCommand }, rank) => [id, { rank, binaryCommand }] as const),
-)
+/** Known CLI executable names for binary distributions absent from executables.json. */
+const knownBinaryCommands: Readonly<Record<string, string>> = {
+  devin: 'devin',
+  'claude-acp': 'claude-agent-acp',
+  opencode: 'opencode',
+}
+
+/** Adapter-tested catalog entries in menu order. Only Codex and Google Antigravity are adapted and verified. */
+const testedAdapters = new Map(['codex-acp', 'antigravity-acp'].map((id, rank) => [id, { rank }] as const))
 
 // ---------- catalog 合成 ----------
 
@@ -169,8 +167,14 @@ function launchDefaultsOf(
  * 纯数据变换，第一次读取时执行一次。
  */
 let catalog: readonly AcpCatalogEntry[] | undefined
+let supportedCatalog: readonly AcpCatalogEntry[] | undefined
 export function catalogEntries(): readonly AcpCatalogEntry[] {
   return (catalog ??= buildCatalogEntries(registryAgents, executableEntries))
+}
+
+/** Presets offered in the Add Agent menu: strictly the verified, adapted runtimes. */
+export function supportedCatalogEntries(): readonly AcpCatalogEntry[] {
+  return (supportedCatalog ??= catalogEntries().filter((entry) => entry.verification === 'adapter-tested'))
 }
 
 export function buildCatalogEntries(
@@ -183,7 +187,7 @@ export function buildCatalogEntries(
     if (agent.id === 'kimi' || agent.id === 'kimi-code') continue
     const runtime = runtimeForCatalogId(agent.id)
     const tested = testedAdapters.get(agent.id)
-    const launch = launchDefaultsOf(agent, executableEntries[agent.id], tested?.binaryCommand)
+    const launch = launchDefaultsOf(agent, executableEntries[agent.id], knownBinaryCommands[agent.id])
     entries.push({
       id: agent.id,
       name: agent.name,

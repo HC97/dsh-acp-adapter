@@ -1,5 +1,5 @@
 import { createElement as h, useEffect, useState, type ReactNode } from 'react'
-import { Switch, IconChevronDownOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { StateDot, Switch, IconChevronDownOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { resolveAcpSupplements, type AcpSupplementKey } from '../../contract/supplements.ts'
 import type { AcpPanelSnapshot } from '../data/stores/panel-store.ts'
 import { StoragePreferenceSection } from './StoragePreferenceSection.ts'
@@ -97,6 +97,43 @@ export function AgentPreferences({
     )
   const supplements = resolveAcpSupplements(settings.acpSupplements)
   const createAgentSessionTool = settings.createAgentSessionTool === true
+  const cleanOnArchive = settings.cleanOnArchive === true
+  const hostCaps = snapshot.health.hostCapabilities
+  const linkedRow = (
+    key: string,
+    titleKey: AcpLocaleKey,
+    descKey: AcpLocaleKey,
+    active: boolean | undefined,
+    statusText: string,
+  ) =>
+    h(
+      'div',
+      { key, className: css.supplementsOverviewRow, 'data-dsh-acp-host-linked-item': key },
+      h(
+        'div',
+        { className: css.supplementsLinkedRowHead },
+        h('span', { className: css.supplementsOverviewLabel }, t(titleKey)),
+        h(
+          'span',
+          { className: css.supplementsLinkedStatus, role: 'status' },
+          h(StateDot, { state: active === true ? 'done' : 'idle', size: 7 }),
+          statusText,
+        ),
+      ),
+      h('p', { className: css.hint }, t(descKey)),
+    )
+  const booleanStatus = (value: boolean | undefined, activeKey: AcpLocaleKey = 'hostLinkedActive'): string =>
+    value === undefined ? t('hostLinkedFollow') : value ? t(activeKey) : t('hostLinkedInactive')
+  const mcpActive =
+    hostCaps === undefined ? undefined : hostCaps.externalMcpToolCount > 0 || hostCaps.mcpResources === true
+  const mcpStatus =
+    hostCaps === undefined
+      ? t('hostLinkedFollow')
+      : hostCaps.externalMcpToolCount > 0
+        ? t('hostLinkedMcpCount', { count: hostCaps.externalMcpToolCount })
+        : hostCaps.mcpResources
+          ? t('hostLinkedMcpResources')
+          : t('hostLinkedMcpEmpty')
   const enabledSupplementsCount = [
     supplements.office,
     supplements.schedule,
@@ -133,11 +170,27 @@ export function AgentPreferences({
             h('span', { className: css.supplementsOverviewLabel }, t('supplementsAutoTitle')),
             h('p', { className: css.hint }, t('supplementsAutoDesc')),
           ),
-          h(
-            'div',
-            { className: css.supplementsOverviewRow },
-            h('span', { className: css.supplementsOverviewLabel }, t('supplementsLinkedTitle')),
-            h('p', { className: css.hint }, t('supplementsLinkedDesc')),
+        ),
+        h('h3', { className: css.preferencesTitle }, t('supplementsLinkedTitle')),
+        h('p', { className: css.hint }, t('supplementsLinkedDesc')),
+        h(
+          'div',
+          { className: css.supplementsOverview, 'data-dsh-acp-host-linked': '' },
+          linkedRow(
+            'computer-use',
+            'linkedComputerUseTitle',
+            'linkedComputerUseDesc',
+            hostCaps?.computerUse,
+            booleanStatus(hostCaps?.computerUse),
+          ),
+          linkedRow('external-mcp', 'linkedExternalMcpTitle', 'linkedExternalMcpDesc', mcpActive, mcpStatus),
+          linkedRow('forge', 'linkedForgeTitle', 'linkedForgeDesc', hostCaps?.forge, booleanStatus(hostCaps?.forge)),
+          linkedRow(
+            'worktree',
+            'linkedWorktreeTitle',
+            'linkedWorktreeDesc',
+            hostCaps?.worktree,
+            booleanStatus(hostCaps?.worktree, 'hostLinkedActiveForkGated'),
           ),
         ),
         h('h3', { className: css.preferencesTitle }, t('supplementsOptionalTitle')),
@@ -171,7 +224,19 @@ export function AgentPreferences({
       group(
         'maintenanceSettings',
         t('storageTitle'),
-        maintenanceOpen ? h(StoragePreferenceSection, { t, panel, maySchedule }) : null,
+        h(
+          'div',
+          { className: css.preferences, 'data-dsh-acp-maintenance': '' },
+          h(
+            'div',
+            { key: 'cleanOnArchive', className: css.supplementItem },
+            toggle('cleanOnArchive', cleanOnArchive, (enabled) =>
+              panel.setCleanOnArchive ? panel.setCleanOnArchive(enabled) : Promise.resolve(undefined),
+            ),
+            h('p', { className: css.hint }, t('cleanOnArchiveHint')),
+          ),
+          maintenanceOpen ? h(StoragePreferenceSection, { t, panel, maySchedule }) : null,
+        ),
         setMaintenanceOpen,
       ),
   )

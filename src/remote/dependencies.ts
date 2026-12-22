@@ -11,6 +11,7 @@ import type {
   AcpStorageView,
   AcpRecoveryView,
   AcpHostVersionMismatchView,
+  AcpHostLinkedCapabilitiesView,
   AcpAuditTimelineEntry,
   AcpActivityFilterView,
   AcpActivityView,
@@ -105,6 +106,8 @@ export interface AcpRemoteServiceDeps {
   hostCompatible?: () => boolean
   /** Exact Host version this adapter is built for versus the running one; absent when they agree or cannot be read. */
   hostVersion?: () => AcpHostVersionMismatchView | undefined
+  /** Live DSH host capability state exposed to the ACP settings panel. */
+  hostCapabilities?: () => AcpHostLinkedCapabilitiesView | undefined
   /** 可执行存在性检查；缺省 `seam.resolveExecutable`（seam 缺席时恒 false）。 */
   checkExecutable?: (command: string, searchEnv: Record<string, string>, signal: AbortSignal) => Promise<boolean>
   /** 版本查询；缺省经 seam 的 `<command> --version` 尽力而为（seam 缺席时恒 null）。 */
@@ -279,6 +282,7 @@ export function resolveRemoteDependencies(deps: AcpRemoteServiceDeps) {
     registry: deps.registry,
     hostCompatible: deps.hostCompatible ?? (() => true),
     hostVersion: deps.hostVersion ?? (() => undefined),
+    hostCapabilities: deps.hostCapabilities ?? (() => undefined),
     checkExecutable,
     queryVersion,
     listLiveSessions: deps.listLiveSessions ?? null,
