@@ -41,6 +41,7 @@ import { installNativeToolRenderer } from './ui/native-tool-renderer.ts'
 import { installAcpAssistantStream } from './ui/AcpAssistantStream.ts'
 import { installAcpAccountSettingsSection } from './ui/AcpAccountSettingsSection.ts'
 import { installAcpModelSpeedOption } from './ui/AcpModelSpeedOption.ts'
+import { installAcpModelLabelIcon } from './ui/acp-model-label-icon.ts'
 import { installAcpContextMeter } from './ui/AcpContextMeter.ts'
 import { installAcpTrajectoryNotice } from './ui/AcpTrajectoryNotice.ts'
 import { AcpActivityJournalHub } from './data/activity-journal.ts'
@@ -629,6 +630,7 @@ async function registerUi(ctx: ClientContext): Promise<void> {
     }
   })
   installNativeTeamOptionGuard(ctx, managedRoutes, composerDefault)
+  installAcpModelLabelIcon(ctx, { routes: managedRoutes.store, settings: settingsScope })
   const openIndependentSession = independentSessionNavigation(
     sessions,
     (source) => {

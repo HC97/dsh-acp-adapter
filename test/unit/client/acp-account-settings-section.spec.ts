@@ -313,13 +313,77 @@ describe('AcpAccountSettingsSection', () => {
     expect(readAccountUsage).not.toHaveBeenCalled()
   })
 
-  it('composes native AccountSection when signed in and falls back cleanly when signed out', async () => {
+  it('normalizes raw settings.json agent configs omitting args and env without crashing', async () => {
+    const scope = makeScope({
+      status: 'ready',
+      revision: 1,
+      writable: true,
+      value: {
+        agents: {
+          agy: {
+            name: 'Google Antigravity',
+            command: '/Users/colin/.local/bin/agy',
+            args: ['acp'],
+            runtime: 'antigravity',
+          } as never,
+          codex: {
+            name: 'Codex',
+            command: 'codex-acp',
+            runtime: 'codex',
+          } as never,
+        },
+      },
+    })
+    const readAccountUsage = vi.fn(async (id: string) => ({
+      provider: id === 'agy' ? ('antigravity' as const) : ('codex' as const),
+      status: 'ready' as const,
+      checkedAt: Date.now(),
+      plan: id === 'codex' ? 'Plus' : null,
+      credits: null,
+      windows: [{ key: 'primary', minutes: 300, remainingPercent: 90, resetsAt: Date.now() + 3_600_000 }],
+    }))
+    const deps: AcpAccountSettingsDeps = {
+      settingsScope: scope,
+      readAccountUsage,
+      formatLocale: () => 'zh-CN',
+    }
+    const t = makeTranslator(zh)
+    const render = () => {
+      runtime.cursor = 0
+      return expand(ExternalAgentsQuotaSection({ deps, t }))
+    }
+
+    expect(() => render()).not.toThrow()
+    flushEffects()
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(readAccountUsage).toHaveBeenCalledTimes(2)
+    const text = allText(render())
+    expect(text).toContain('Google Antigravity')
+    expect(text).toContain('Codex')
+    expect(text).toContain('Plus')
+  })
+
+  it('composes sidebar.settings without duplicate settings.section entries when signed in and falls back when signed out', async () => {
     const slots = new SlotCore()
     const NativeAccountSection = () => ({ type: 'native-account-section', props: { children: 'DeepSeek Account' } })
+    const NativeSettingsShell = (props: Record<string, unknown>) => {
+      const renderFactorySlot = props.renderFactorySlot as (name: string, p: Record<string, unknown>) => unknown
+      return {
+        type: 'native-settings-shell',
+        props: {
+          children: [
+            renderFactorySlot('settings.section.view', { id: 'account' }),
+            renderFactorySlot('settings.section.view', { id: 'general' }),
+          ],
+        },
+      }
+    }
     const root = slots.register(
       {
         name: 'root',
         children: {
+          'sidebar.settings': { kind: 'single', scope: 'root' },
           'settings.section': { kind: 'list', scope: 'root' },
         },
       } as never,
@@ -332,29 +396,52 @@ describe('AcpAccountSettingsSection', () => {
         inject: (_name: string, setup: () => () => void) => cleanups.push(setup()),
       }),
     }
+    const scope = makeScope({ status: 'ready', revision: 1, writable: true, value: { agents: {} } })
     const deps: AcpAccountSettingsDeps = {
-      settingsScope: makeScope({ status: 'ready', revision: 1, writable: true, value: { agents: {} } }),
+      settingsScope: scope,
       readAccountUsage: vi.fn(),
       formatLocale: () => 'zh-CN',
     }
 
     installAcpAccountSettingsSection(ctx as never, deps)
 
-    // Signed out: fallback account section is registered.
-    const fallbackEntries = slots.entriesOfSlot('settings.section')
+    // Signed out with zero configured ACP agents: no fallback section registered.
+    expect(slots.entries('settings.section')).toHaveLength(0)
+
+    // Signed out with an active configured ACP agent: standalone fallback account section mounts.
+    scope.update({
+      status: 'ready',
+      revision: 2,
+      writable: true,
+      value: {
+        agents: {
+          codex: { name: 'Codex', command: 'codex-acp', runtime: 'codex' } as never,
+        },
+      },
+    })
+    const fallbackEntries = slots.entries('settings.section')
     expect(fallbackEntries).toHaveLength(1)
+    expect(fallbackEntries[0]?.registrant).toBe('acp-account-settings-fallback')
     expect(fallbackEntries[0]?.options.id).toBe('account')
     expect(fallbackEntries[0]?.options.order).toBe(-10)
-    expect(fallbackEntries[0]?.locale).toBe('settings.acp')
     const label = fallbackEntries[0]?.options.label
     expect(typeof label === 'function' ? label() : label).toBe(zh.externalAgentsAccountSectionNav)
 
     runtime.cursor = 0
     const fallbackTree = expand((fallbackEntries[0]!.component as (p: Record<string, unknown>) => unknown)({}))
     expect(allText(fallbackTree)).toContain(zh.externalAgentsQuotaTitle)
-    expect(allText(fallbackTree)).toContain(zh.externalAgentsQuotaEmpty)
+    expect(allText(fallbackTree)).toContain('Codex')
 
-    // Signed in: native AccountSection registers cleanly without priority collision; fallback unmounts and composeStockSlot wraps Native.
+    // Signed in: native SettingsRoot + native AccountSection register.
+    // Fallback unmounts so raw slots.entries('settings.section') has ONLY 1 entry (preventing duplicate tabs).
+    const unregisterShell = slots.register(
+      {
+        name: 'sidebar.settings',
+        module: '@deepseek-ai/dsh-client-ui-settings-general',
+        locale: 'settings',
+      } as never,
+      NativeSettingsShell as never,
+    )
     const unregisterNative = slots.register(
       {
         name: 'settings.section',
@@ -367,31 +454,39 @@ describe('AcpAccountSettingsSection', () => {
     )
     await vi.advanceTimersByTimeAsync(0)
 
-    const composedEntries = slots.entriesOfSlot('settings.section')
-    expect(composedEntries).toHaveLength(1)
-    expect(composedEntries[0]?.registrant).toBe('acp-account-settings')
-    expect(
-      slots.entries('settings.section').some((entry) => entry.registrant === 'acp-account-settings-fallback'),
-    ).toBe(false)
+    expect(slots.entries('settings.section')).toHaveLength(1)
+    expect(slots.entries('settings.section')[0]?.module).toBe('@deepseek-ai/dsh-client-ui-settings-account')
+    const shellWinner = slots.entriesOfSlot('sidebar.settings')[0]
+    expect(shellWinner?.registrant).toBe('acp-account-settings-shell')
 
     resetHooks()
     runtime.cursor = 0
-    const composedTree = expand((composedEntries[0]!.component as (p: Record<string, unknown>) => unknown)({}))
-    const composedText = allText(composedTree)
-    expect(composedText).toContain('DeepSeek Account')
-    expect(composedText).toContain(zh.externalAgentsQuotaTitle)
+    const shellTree = expand(
+      (shellWinner!.component as (p: Record<string, unknown>) => unknown)({
+        renderFactorySlot: (_name: string, factoryProps: Record<string, unknown>) =>
+          factoryProps.id === 'account'
+            ? NativeAccountSection()
+            : { type: 'general-section', props: { children: 'General SettingsOnly' } },
+      }),
+    )
+    const shellText = allText(shellTree)
+    expect(shellText).toContain('DeepSeek Account')
+    expect(shellText).toContain(zh.externalAgentsQuotaTitle)
+    expect(shellText).toContain('Codex')
+    expect(shellText).toContain('General SettingsOnly')
 
-    // Sign out again: wrapper releases and fallback restores automatically.
+    // Sign out again: fallback restores automatically.
     unregisterNative()
     await vi.advanceTimersByTimeAsync(0)
-    const restoredEntries = slots.entriesOfSlot('settings.section')
+    const restoredEntries = slots.entries('settings.section')
     expect(restoredEntries).toHaveLength(1)
     expect(restoredEntries[0]?.registrant).toBe('acp-account-settings-fallback')
 
     // Dispose plugin: all registrations removed.
+    unregisterShell()
     for (const stop of cleanups.reverse()) stop()
     await vi.advanceTimersByTimeAsync(0)
-    expect(slots.entriesOfSlot('settings.section')).toHaveLength(0)
+    expect(slots.entries('settings.section')).toHaveLength(0)
     root()
   })
 })

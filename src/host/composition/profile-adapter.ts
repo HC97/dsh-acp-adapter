@@ -114,7 +114,12 @@ import {
   historyControlKey,
 } from './history-continuation.ts'
 import { effectiveRuntimeOf, retiredAgentReason } from '../../contract/agent-config.ts'
-import { sameSwitchableAgent, supportsAgentManagedModels } from '../../agents/compatibility.ts'
+import {
+  hasConfirmedPerTurnPromptUsage,
+  sameSwitchableAgent,
+  supportsAgentManagedModels,
+} from '../../agents/compatibility.ts'
+import { translateAcpPromptUsage } from '../../domain/session/prompt-usage.ts'
 import { captureImDisconnect, imInputKey, isImInput, proveImContinuation } from './im-continuation.ts'
 import { originalSessionSetup } from './original-session-setup.ts'
 import { DispatchLedger } from '../../runtime/session/dispatch-ledger.ts'
@@ -3617,11 +3622,14 @@ export class AcpProfileAdapter extends LlmAdapter {
                 await cancelledRuntimeRetirement
               })
             }
-            // ACP prompt usage has no confirmed cross-Agent accounting contract:
-            // counts may be cumulative and input may include cache traffic.
-            // DSH usage requires per-attempt, disjoint input/cache buckets. Keep
-            // native accounting absent until that translation is provable;
-            // Agent context occupancy remains available through usage_update.
+            // Emit native DSH per-attempt TokenUsage only for ACP backends whose
+            // PromptResponse.usage is empirically confirmed per-turn (non-cumulative)
+            // and validated into disjoint input/cache/output buckets. Unverified
+            // generic ACP peers keep native accounting absent so cumulative totals
+            // are never summed across turns; context occupancy remains via usage_update.
+            const verifiedTurnUsage = hasConfirmedPerTurnPromptUsage(runtime.agentInfo?.name, profileKind)
+              ? translateAcpPromptUsage(response.usage)
+              : undefined
             const cancelledModel =
               response.stopReason === 'cancelled' && runtime.cancelledSessionRefreshPending === true
             if (
@@ -3641,6 +3649,9 @@ export class AcpProfileAdapter extends LlmAdapter {
               } catch {
                 self.log?.('Failed to save the confirmed ACP model for this session')
               }
+            }
+            if (verifiedTurnUsage !== undefined) {
+              pushChunk({ type: 'usage', usage: verifiedTurnUsage })
             }
             pushChunk({
               type: 'finish',

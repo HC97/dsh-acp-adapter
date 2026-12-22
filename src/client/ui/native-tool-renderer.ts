@@ -119,7 +119,6 @@ export function observeNativeSlotAnchors(document: Document, aliases: ReadonlyMa
 export function composeStockSlot(
   ctx: Context,
   slot:
-    | 'settings.section'
     | 'conversation.view'
     | 'conversation.input.permission'
     | 'conversation.input.overlay'

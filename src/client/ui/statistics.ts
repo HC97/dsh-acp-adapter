@@ -18,8 +18,27 @@ function StatsView({
 }) {
   const { useProjection } = props as unknown as PropsRuntime<'conversation.view'>
   const acp = useProjection('acpExecution', (value) => value?.ownModelRequest === 'acp')
+  const readUntypedProjection = useProjection as unknown as <T>(key: string, select: (value: unknown) => T) => T
+  const hasRecordedUsage = readUntypedProjection('tokenUsage', (value) => {
+    const buckets = value as
+      | {
+          readonly uncachedInputTokens?: number
+          readonly cacheReadTokens?: number
+          readonly cacheWriteTokens?: number
+          readonly outputTokens?: number
+        }
+      | undefined
+    return (
+      buckets !== undefined &&
+      (buckets.uncachedInputTokens ?? 0) +
+        (buckets.cacheReadTokens ?? 0) +
+        (buckets.cacheWriteTokens ?? 0) +
+        (buckets.outputTokens ?? 0) >
+        0
+    )
+  })
   const t = props.t
-  if (!acp || typeof t !== 'function') return h(Native, props)
+  if (!acp || hasRecordedUsage || typeof t !== 'function') return h(Native, props)
   return h(Native, {
     ...props,
     t: (key: string, ...args: unknown[]) => {

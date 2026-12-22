@@ -9,7 +9,11 @@ import {
   localizeSpeedChoice,
   localizeSpeedGroupTitle,
 } from '../../../src/client/ui/agent-control-localization.ts'
-import { agentControlMenuGroups, primaryAgentControlGroup } from '../../../src/client/ui/agent-session-controls.ts'
+import {
+  agentControlMenuGroups,
+  bypassChoice,
+  primaryAgentControlGroup,
+} from '../../../src/client/ui/agent-session-controls.ts'
 import { AgentSessionMenu } from '../../../src/client/ui/AgentSessionMenu.ts'
 import { en, zh } from '../../../src/client/ui/locales.ts'
 import type { AcpAgentSessionSnapshotView } from '../../../src/contract/remote.ts'
@@ -28,10 +32,17 @@ const enT = (key: keyof typeof en) => en[key]
 describe('agent-control-localization', () => {
   it.each([
     ['default', 'modeLabelDefault', 'modeDescDefault'],
+    ['read-only', 'modeLabelReadOnly', 'modeDescReadOnly'],
+    ['readonly', 'modeLabelReadOnly', 'modeDescReadOnly'],
+    ['workspace-write', 'modeLabelWorkspaceWrite', 'modeDescWorkspaceWrite'],
+    ['workspacewrite', 'modeLabelWorkspaceWrite', 'modeDescWorkspaceWrite'],
+    ['workspace-access', 'modeLabelWorkspaceWrite', 'modeDescWorkspaceWrite'],
+    ['workspaceaccess', 'modeLabelWorkspaceWrite', 'modeDescWorkspaceWrite'],
     ['accept-edits', 'modeLabelAcceptEdits', 'modeDescAcceptEdits'],
     ['accept_edits', 'modeLabelAcceptEdits', 'modeDescAcceptEdits'],
     ['acceptEdits', 'modeLabelAcceptEdits', 'modeDescAcceptEdits'],
     ['auto', 'modeLabelAuto', 'modeDescAuto'],
+    ['agent', 'modeLabelAutoReview', 'modeDescAutoReview'],
     ['auto-review', 'modeLabelAutoReview', 'modeDescAutoReview'],
     ['auto_review', 'modeLabelAutoReview', 'modeDescAutoReview'],
     ['on-failure', 'modeLabelAutoReview', 'modeDescAutoReview'],
@@ -46,6 +57,8 @@ describe('agent-control-localization', () => {
     ['bypass', 'modeLabelBypass', 'modeDescBypass'],
     ['bypassPermissions', 'modeLabelBypass', 'modeDescBypass'],
     ['danger-full-access', 'modeLabelBypass', 'modeDescBypass'],
+    ['agent-full-access', 'modeLabelBypass', 'modeDescBypass'],
+    ['agentfullaccess', 'modeLabelBypass', 'modeDescBypass'],
   ] as const)('localizes mode value %s in zh and en', (value, labelKey, descKey) => {
     expect(localizeModeChoice(value, 'Raw Name', 'Raw Desc', zhT)).toEqual({
       label: zh[labelKey],
@@ -260,5 +273,43 @@ describe('AgentSessionMenu unified single-trigger and first-level flattening', (
     const submenuRow = items.find((item) => item.id === 'setting:config:profile_theme')
     expect(submenuRow).toBeDefined()
     expect(submenuRow?.submenu?.length).toBeGreaterThan(5)
+  })
+
+  it('localizes all four live Codex 2.16.1 mode IDs while keeping wire writes and bypass detection intact', () => {
+    const liveCodexSnapshot: AcpAgentSessionSnapshotView = {
+      sessionId: 's-codex',
+      profileId: 'codex',
+      freshness: 'live',
+      editable: true,
+      modes: null,
+      currentModeId: null,
+      contextUsage: null,
+      note: null,
+      configOptions: [
+        {
+          type: 'select',
+          id: 'mode',
+          name: 'Approval Preset',
+          category: 'mode',
+          currentValue: 'agent',
+          options: [
+            { value: 'read-only', name: 'Read-only', description: 'Codex can read files.' },
+            { value: 'workspace-write', name: 'Workspace access', description: 'Codex can edit workspace files.' },
+            { value: 'agent', name: 'Auto review', description: 'Codex can edit and run commands.' },
+            { value: 'agent-full-access', name: 'Full access', description: 'No restrictions.' },
+          ],
+        },
+      ],
+    }
+    const groups = agentControlMenuGroups(liveCodexSnapshot, zhT)
+    const primary = primaryAgentControlGroup(groups)!
+    expect(primary.choices.map((choice) => ({ label: choice.label, write: choice.write }))).toEqual([
+      { label: '仅可查看', write: { kind: 'config', id: 'mode', value: 'read-only' } },
+      { label: '工作区内修改', write: { kind: 'config', id: 'mode', value: 'workspace-write' } },
+      { label: '自动审查', write: { kind: 'config', id: 'mode', value: 'agent' } },
+      { label: '完全权限', write: { kind: 'config', id: 'mode', value: 'agent-full-access' } },
+    ])
+    expect(bypassChoice(primary, primary.choices[2])).toBe(false)
+    expect(bypassChoice(primary, primary.choices[3])).toBe(true)
   })
 })

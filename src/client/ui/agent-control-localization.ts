@@ -15,9 +15,16 @@ type CopyPair = {
 
 const MODE_COPY: Readonly<Record<string, CopyPair>> = {
   default: { label: 'modeLabelDefault', description: 'modeDescDefault' },
+  'read-only': { label: 'modeLabelReadOnly', description: 'modeDescReadOnly' },
+  readonly: { label: 'modeLabelReadOnly', description: 'modeDescReadOnly' },
+  'workspace-write': { label: 'modeLabelWorkspaceWrite', description: 'modeDescWorkspaceWrite' },
+  workspacewrite: { label: 'modeLabelWorkspaceWrite', description: 'modeDescWorkspaceWrite' },
+  'workspace-access': { label: 'modeLabelWorkspaceWrite', description: 'modeDescWorkspaceWrite' },
+  workspaceaccess: { label: 'modeLabelWorkspaceWrite', description: 'modeDescWorkspaceWrite' },
   'accept-edits': { label: 'modeLabelAcceptEdits', description: 'modeDescAcceptEdits' },
   acceptedits: { label: 'modeLabelAcceptEdits', description: 'modeDescAcceptEdits' },
   auto: { label: 'modeLabelAuto', description: 'modeDescAuto' },
+  agent: { label: 'modeLabelAutoReview', description: 'modeDescAutoReview' },
   'auto-review': { label: 'modeLabelAutoReview', description: 'modeDescAutoReview' },
   autoreview: { label: 'modeLabelAutoReview', description: 'modeDescAutoReview' },
   'on-failure': { label: 'modeLabelAutoReview', description: 'modeDescAutoReview' },
@@ -34,6 +41,8 @@ const MODE_COPY: Readonly<Record<string, CopyPair>> = {
   bypass: { label: 'modeLabelBypass', description: 'modeDescBypass' },
   bypasspermissions: { label: 'modeLabelBypass', description: 'modeDescBypass' },
   'bypass-permissions': { label: 'modeLabelBypass', description: 'modeDescBypass' },
+  'agent-full-access': { label: 'modeLabelBypass', description: 'modeDescBypass' },
+  agentfullaccess: { label: 'modeLabelBypass', description: 'modeDescBypass' },
   'danger-full-access': { label: 'modeLabelBypass', description: 'modeDescBypass' },
   'full-access': { label: 'modeLabelBypass', description: 'modeDescBypass' },
 }

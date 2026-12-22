@@ -2,7 +2,13 @@ import type { AcpStubAgentConfig } from './agent-config.ts'
 
 /** CodeBuddy 2.161.2 omits agentInfo. Only its documented direct or Registry launch qualifies. */
 export function isAnonymousCodeBuddyLaunch(
-  profile: Pick<AcpStubAgentConfig, 'command' | 'args' | 'runtime'> | undefined,
+  profile:
+    | {
+        readonly command: string
+        readonly args?: readonly string[] | undefined
+        readonly runtime?: AcpStubAgentConfig['runtime']
+      }
+    | undefined,
 ): boolean {
   if (!profile || (profile.runtime !== undefined && profile.runtime !== 'codebuddy')) return false
   const command = profile.command
@@ -10,7 +16,7 @@ export function isAnonymousCodeBuddyLaunch(
     .at(-1)
     ?.toLowerCase()
     .replace(/\.(?:cmd|exe)$/u, '')
-  const args = profile.args
+  const args = Array.isArray(profile.args) ? profile.args : []
   if (command === 'codebuddy' || command === 'codebuddy-code') return args.length === 1 && args[0] === '--acp'
   if (command !== 'npx' || profile.runtime !== 'codebuddy') return false
   const index = args[0] === '-y' || args[0] === '--yes' ? 1 : 0

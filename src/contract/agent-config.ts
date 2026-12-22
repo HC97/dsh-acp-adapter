@@ -69,15 +69,22 @@ export type AcpAgentConfig = AcpStubAgentConfig
 
 /** Identity of a probe result. Labels, login guidance and environment ordering do not change the launch. */
 export function acpProbeConfigKey<
-  C extends Pick<AcpStubAgentConfig, 'command' | 'args' | 'env'> & { readonly runtime?: AcpConfiguredRuntime },
+  C extends {
+    readonly command: string
+    readonly args?: readonly string[] | undefined
+    readonly env?: Readonly<Record<string, string>> | undefined
+    readonly runtime?: AcpConfiguredRuntime | undefined
+  },
 >(config: C): string {
-  const envKeys = Object.keys(config.env).sort()
-  const envHashes = Object.entries(config.env)
+  const args = Array.isArray(config.args) ? config.args : []
+  const env = config.env && typeof config.env === 'object' ? config.env : {}
+  const envKeys = Object.keys(env).sort()
+  const envHashes = Object.entries(env)
     .sort(([left], [right]) => left.localeCompare(right))
-    .map(([key, value]) => [key, shortSecretHash(value)])
+    .map(([key, value]) => [key, shortSecretHash(String(value))])
   return JSON.stringify({
     command: config.command,
-    args: config.args,
+    args,
     envKeys,
     envHashes,
     runtime: config.runtime ?? null,
@@ -119,7 +126,7 @@ const RUNTIME_REGISTRY_IDS: Readonly<Record<AcpAgentId, string>> = {
 /** Explicit binding wins; only the original built-in profile IDs retain legacy fallback. */
 export function effectiveRuntimeOf(
   id: string,
-  config?: { readonly runtime?: AcpConfiguredRuntime },
+  config?: { readonly runtime?: AcpConfiguredRuntime | undefined },
 ): AcpAgentId | undefined {
   if (retiredAgentReason(id, config) !== undefined) return undefined
   return (
@@ -131,7 +138,7 @@ export function effectiveRuntimeOf(
 /** Retained settings are never silently rebound to generic ACP or launched. */
 export function retiredAgentReason(
   id: string,
-  config?: { readonly runtime?: AcpConfiguredRuntime },
+  config?: { readonly runtime?: AcpConfiguredRuntime | undefined },
 ): string | undefined {
   return config?.runtime === 'kimi' || (config?.runtime === undefined && id === 'kimi')
     ? 'Kimi support has been removed. This saved configuration and its history are retained; remove the configuration explicitly when no longer needed.'
@@ -141,7 +148,7 @@ export function retiredAgentReason(
 /** Catalog metadata does not participate in execution identity. */
 export function catalogIdOf(
   id: string,
-  config: { readonly runtime?: AcpConfiguredRuntime; readonly catalogId?: string },
+  config: { readonly runtime?: AcpConfiguredRuntime | undefined; readonly catalogId?: string | undefined },
 ): string {
   const runtime = effectiveRuntimeOf(id, config)
   return config.catalogId ?? (runtime === undefined ? id : RUNTIME_REGISTRY_IDS[runtime])
@@ -153,14 +160,15 @@ export function runtimeForCatalogId(id: string): AcpAgentId | undefined {
 }
 
 export function isLocalOpenCodeProfile(
-  profile: Pick<AcpAgentConfig, 'command' | 'args'>,
+  profile: { readonly command: string; readonly args?: readonly string[] | undefined },
   includeNpmShim = false,
 ): boolean {
+  const args = Array.isArray(profile.args) ? profile.args : []
   const executable = profile.command.split(/[\\/]/).at(-1)?.toLowerCase()
   return (
     (executable === 'opencode' || executable === 'opencode.exe' || (includeNpmShim && executable === 'opencode.cmd')) &&
-    profile.args.length === 1 &&
-    profile.args[0] === 'acp'
+    args.length === 1 &&
+    args[0] === 'acp'
   )
 }
 
@@ -187,11 +195,15 @@ function isDevinModelFlagValue(value: unknown): value is string {
 }
 
 /** Recognize a direct local Devin ACP invocation. */
-export function isLocalDevinProfile(config: Pick<AcpAgentConfig, 'command' | 'args'>): boolean {
+export function isLocalDevinProfile(config: {
+  readonly command: string
+  readonly args?: readonly string[] | undefined
+}): boolean {
   if (!/^devin(?:\.exe)?$/i.test(config.command.split(/[\\/]/).at(-1) ?? '')) return false
+  const args = Array.isArray(config.args) ? config.args : []
   let acp = false
-  for (let i = 0; i < config.args.length; i++) {
-    const arg = config.args[i]!
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!
     if (arg === 'acp' && !acp) {
       acp = true
       continue
@@ -199,7 +211,7 @@ export function isLocalDevinProfile(config: Pick<AcpAgentConfig, 'command' | 'ar
     if (arg === '--sandbox' && !acp) continue
     const separator = arg.indexOf('=')
     const flag = separator < 0 ? arg : arg.slice(0, separator)
-    const value = separator < 0 ? config.args[++i] : arg.slice(separator + 1)
+    const value = separator < 0 ? args[++i] : arg.slice(separator + 1)
     if (flag === '--model' && isDevinModelFlagValue(value)) continue
     if (flag === '--process-model' && (value === 'daemon' || value === 'in-process')) continue
     if (flag === '--permission-mode' && !acp && value && devinStartupModes.has(value)) continue

@@ -32,33 +32,40 @@ function absolutePath(value: string, platform?: string): boolean {
 /** Identify a direct CLI profile. The Host also checks its local execution and terminal capabilities. */
 export function accountUsageProvider(
   id: string,
-  config: Pick<AcpAgentConfig, 'command' | 'args' | 'env' | 'runtime'>,
+  config: {
+    readonly command: string
+    readonly args?: readonly string[] | undefined
+    readonly env?: Readonly<Record<string, string>> | undefined
+    readonly runtime?: AcpAgentConfig['runtime']
+  },
   platform?: string,
   inherited?: Readonly<Record<string, string | undefined>>,
 ): AcpAccountProvider | undefined {
   // A relative path belongs to the Agent's workspace. A settings-page query has no such cwd.
   if (/[\\/]/.test(config.command) && !absolutePath(config.command, platform)) return undefined
   if (retiredAgentReason(id, config)) return undefined
+  const args = Array.isArray(config.args) ? config.args : []
+  const env = config.env && typeof config.env === 'object' ? config.env : {}
   const runtime = effectiveRuntimeOf(id, config)
   const file = config.command.split(/[\\/]/).at(-1)?.toLowerCase()
   if (!runtime && isLocalOpenCodeProfile(config, platform === 'win32' || platform === undefined)) return 'opencode'
   if (
     (!runtime || runtime === 'claude') &&
     /^claude-agent-acp(?:\.(?:cmd|exe))?$/.test(file ?? '') &&
-    config.args.length === 0
+    args.length === 0
   )
     return 'claude'
   if ((runtime === undefined || runtime === 'devin') && isLocalDevinProfile(config)) return 'devin'
   if (
     (runtime === undefined || runtime === 'codex') &&
     /^codex-acp(?:\.(?:cmd|exe))?$/.test(file ?? '') &&
-    config.args.length === 0
+    args.length === 0
   ) {
     // The wrapper's ACP path applies these overrides; its 'cli app-server' path skips them.
     // The local subprocess provider inherits these non-secret-shaped keys; profile overrides win.
     const envValue = (name: string) => {
-      const key = platform === 'win32' ? Object.keys(config.env).findLast((key) => key.toUpperCase() === name) : name
-      return (key ? config.env[key] : undefined) ?? inherited?.[name]
+      const key = platform === 'win32' ? Object.keys(env).findLast((key) => key.toUpperCase() === name) : name
+      return (key ? env[key] : undefined) ?? inherited?.[name]
     }
     if (['DEFAULT_AUTH_REQUEST', 'MODEL_PROVIDER', 'CODEX_CONFIG'].some(envValue)) return undefined
     const home = envValue('CODEX_HOME')
@@ -70,8 +77,8 @@ export function accountUsageProvider(
   if (
     (runtime === undefined || runtime === 'antigravity') &&
     (file === 'agy' || (file === 'agy.exe' && (platform === undefined || platform === 'win32'))) &&
-    config.args[0] === 'acp' &&
-    (config.args.length === 1 || (config.args.length === 2 && config.args[1] === '--stdio'))
+    args[0] === 'acp' &&
+    (args.length === 1 || (args.length === 2 && args[1] === '--stdio'))
   )
     return 'antigravity'
   return undefined
@@ -99,31 +106,37 @@ function codeBuddyUsageLinks(edition?: string, endpoint?: string): readonly AcpA
 }
 
 function launchArgs(
-  config: Pick<AcpAgentConfig, 'command' | 'args'>,
+  config: { readonly command: string; readonly args?: readonly string[] | undefined },
   binary: string,
   registryPackage: RegExp,
 ): readonly string[] | undefined {
+  const args = Array.isArray(config.args) ? config.args : []
   const file = config.command
     .split(/[\\/]/)
     .at(-1)
     ?.toLowerCase()
     .replace(/\.(cmd|exe)$/, '')
-  if (file === binary) return config.args
+  if (file === binary) return args
   if (file !== 'npx') return undefined
-  const index = config.args[0] === '-y' || config.args[0] === '--yes' ? 1 : 0
-  return registryPackage.test(config.args[index] ?? '') ? config.args.slice(index + 1) : undefined
+  const index = args[0] === '-y' || args[0] === '--yes' ? 1 : 0
+  return registryPackage.test(args[index] ?? '') ? args.slice(index + 1) : undefined
 }
 
 /** These guides can be opened without sharing CLI credentials or initiating an account query. */
 export function accountUsageLinks(
   id: string,
-  config: Pick<AcpAgentConfig, 'command' | 'args' | 'env' | 'runtime'>,
+  config: {
+    readonly command: string
+    readonly args?: readonly string[] | undefined
+    readonly env?: Readonly<Record<string, string>> | undefined
+    readonly runtime?: AcpAgentConfig['runtime']
+  },
   model?: string,
 ): readonly AcpAccountUsageLink[] {
   if (retiredAgentReason(id, config)) return []
   const runtime = effectiveRuntimeOf(id, config)
   if ((runtime === 'codebuddy' || !runtime) && isAnonymousCodeBuddyLaunch(config)) {
-    const env = config.env
+    const env = config.env && typeof config.env === 'object' ? config.env : {}
     const edition = 'CODEBUDDY_INTERNET_ENVIRONMENT'
     const endpoint = 'CODEBUDDY_BASE_URL'
     const exact = codeBuddyUsageLinks(env[edition], env[endpoint])

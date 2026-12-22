@@ -18,11 +18,11 @@ import type { AccountResult } from './account-query.ts'
 import { AccountUsageContent } from './AccountUsageRow.ts'
 import { profileIcon } from './AgentIcon.ts'
 import type { AcpSectionWire, AcpTranslate } from './agent-settings-types.ts'
-import { composeStockSlot, type EntryProps } from './native-tool-renderer.ts'
+import { composeNativeSlot, type EntryProps } from './native-tool-renderer.ts'
 import styles from './AcpAccountSettingsSection.module.css'
 
-const NATIVE_ACCOUNT_MODULE = '@deepseek-ai/dsh-client-ui-settings-account'
-const WRAPPER_REGISTRANT = 'acp-account-settings'
+const NATIVE_SETTINGS_SHELL_MODULE = '@deepseek-ai/dsh-client-ui-settings-general'
+const SHELL_WRAPPER_REGISTRANT = 'acp-account-settings-shell'
 const FALLBACK_REGISTRANT = 'acp-account-settings-fallback'
 
 export interface AcpAccountSettingsDeps {
@@ -214,6 +214,36 @@ export interface ExternalAgentsQuotaSectionProps {
   mayReadAccount?: boolean
 }
 
+function normalizeRawAgentConfig(raw: Partial<AcpAgentConfig> | undefined): AcpAgentConfig | undefined {
+  if (!raw || typeof raw !== 'object' || typeof raw.command !== 'string') return undefined
+  const args = Array.isArray(raw.args) ? raw.args.filter((item): item is string => typeof item === 'string') : []
+  const env: Record<string, string> = {}
+  if (raw.env && typeof raw.env === 'object' && !Array.isArray(raw.env)) {
+    for (const [key, value] of Object.entries(raw.env)) {
+      if (typeof value === 'string') env[key] = value
+    }
+  }
+  return {
+    name: typeof raw.name === 'string' && raw.name.trim() ? raw.name : raw.command,
+    command: raw.command,
+    args,
+    env,
+    ...(typeof raw.loginHint === 'string' ? { loginHint: raw.loginHint } : {}),
+    ...(raw.runtime !== undefined ? { runtime: raw.runtime } : {}),
+    ...(typeof raw.catalogId === 'string' ? { catalogId: raw.catalogId } : {}),
+    ...(Array.isArray(raw.openCodeProjectTools) ? { openCodeProjectTools: raw.openCodeProjectTools } : {}),
+  }
+}
+
+function hasActiveConfiguredAgents(snapshot: AcpScopeSnapshot): boolean {
+  if (snapshot.status !== 'ready') return false
+  const agents = snapshot.value?.agents ?? {}
+  return sortedAgentIds(agents).some((id) => {
+    const config = normalizeRawAgentConfig(agents[id])
+    return config !== undefined && retiredAgentReason(id, config) === undefined
+  })
+}
+
 export function ExternalAgentsQuotaSection({
   deps,
   t,
@@ -226,7 +256,7 @@ export function ExternalAgentsQuotaSection({
   const items: AgentItem[] = useMemo(() => {
     if (scope.status !== 'ready') return []
     return sortedAgentIds(agents).flatMap((id) => {
-      const config = agents[id]
+      const config = normalizeRawAgentConfig(agents[id])
       if (!config || retiredAgentReason(id, config)) return []
       const rawProvider = accountUsageProvider(id, config)
       return [
@@ -394,41 +424,76 @@ export function ExternalAgentsQuotaSection({
   )
 }
 
-function ComposedAccountSection({
+type RenderFactorySlot = (name: string, factoryProps: Record<string, unknown>) => ReactNode
+
+function ComposedSettingsShell({
   Native,
   props,
   t,
   deps,
+  isFallbackActive,
 }: {
   Native: ComponentType<EntryProps>
   props: EntryProps
   t: AcpTranslate
   deps: AcpAccountSettingsDeps
+  isFallbackActive: () => boolean
 }): ReactNode {
   const useRemoteAccess = (props as unknown as Partial<PropsRuntime<'settings.section'>>).useRemoteAccess
   const mayReadAccount = useRemoteAccess ? useRemoteAccess('dshAcp/accountUsage') === true : true
-  return h(
-    'div',
-    { className: styles.composed },
-    h(Native, props),
-    h(ExternalAgentsQuotaSection, { deps, t, mayReadAccount }),
-  )
+  const sourceRenderFactory = props.renderFactorySlot as RenderFactorySlot | undefined
+  const renderFactorySlot = useMemo(() => {
+    if (typeof sourceRenderFactory !== 'function') return undefined
+    return (name: string, factoryProps: Record<string, unknown>): ReactNode => {
+      const nativeView = sourceRenderFactory(name, factoryProps)
+      if (name !== 'settings.section.view' || factoryProps?.id !== 'account' || isFallbackActive()) return nativeView
+      return h(
+        'div',
+        { className: styles.composed },
+        nativeView,
+        h(ExternalAgentsQuotaSection, { deps, t, mayReadAccount }),
+      )
+    }
+  }, [sourceRenderFactory, isFallbackActive, deps, t, mayReadAccount])
+
+  return h(Native, {
+    ...props,
+    ...(renderFactorySlot === undefined ? {} : { renderFactorySlot }),
+  })
 }
 
 /**
- * Append the external Agent plans & quotas block to native Settings -> Account & Balance,
- * and register a fallback `account` settings section while no native AccountSection is mounted.
+ * Append the external Agent plans & quotas block inside native Settings -> Account & Balance
+ * without registering a duplicate `settings.section` entry (`ui-settings-general` and
+ * `ui-plugin-manager` iterate raw `ctx.slots.entries('settings.section')` without deduplicating by id).
+ * Only registers a standalone `account` fallback section when signed out of DeepSeek and ACP agents exist.
  */
 export function installAcpAccountSettingsSection(ctx: Context, deps: AcpAccountSettingsDeps): void {
   const t = ctx.locale.bind('settings.acp')
 
-  composeStockSlot(
+  const isFallbackActive = () =>
+    ctx.slots.entriesOfSlot('settings.section').find((entry) => entry.options.id === 'account')?.registrant ===
+    FALLBACK_REGISTRANT
+
+  composeNativeSlot(
     ctx,
-    'settings.section',
-    NATIVE_ACCOUNT_MODULE,
-    { id: 'account' },
-    WRAPPER_REGISTRANT,
-    (Native, props) => h(ComposedAccountSection, { Native, props, t, deps }),
+    'sidebar.settings',
+    (entry) => {
+      const winner = ctx.slots.entriesOfSlot('sidebar.settings' as never)[0]
+      return (
+        entry.module === NATIVE_SETTINGS_SHELL_MODULE &&
+        (entry.options.priority ?? 0) === 0 &&
+        (winner === entry || winner?.registrant === SHELL_WRAPPER_REGISTRANT) &&
+        ctx.slots
+          .entries('sidebar.settings' as never)
+          .every(
+            (row) => row === entry || row.registrant === SHELL_WRAPPER_REGISTRANT || (row.options.priority ?? 0) > 0,
+          )
+      )
+    },
+    (Native, props) => h(ComposedSettingsShell, { Native, props, t, deps, isFallbackActive }),
+    () => ({ priority: -Number.MIN_VALUE }),
+    SHELL_WRAPPER_REGISTRANT,
   )
 
   const FallbackAccountSection = (
@@ -451,12 +516,7 @@ export function installAcpAccountSettingsSection(ctx: Context, deps: AcpAccountS
     const hasExternalAccountSection = () =>
       ctx.slots
         .entries('settings.section')
-        .some(
-          (entry) =>
-            entry.options.id === 'account' &&
-            entry.registrant !== WRAPPER_REGISTRANT &&
-            entry.registrant !== FALLBACK_REGISTRANT,
-        )
+        .some((entry) => entry.options.id === 'account' && entry.registrant !== FALLBACK_REGISTRANT)
 
     const sync = () => {
       if (disposed) return
@@ -468,7 +528,9 @@ export function installAcpAccountSettingsSection(ctx: Context, deps: AcpAccountS
       try {
         do {
           dirty = false
-          if (hasExternalAccountSection()) {
+          const shouldMountFallback =
+            !hasExternalAccountSection() && hasActiveConfiguredAgents(deps.settingsScope.getSnapshot())
+          if (!shouldMountFallback) {
             const stop = unregister
             unregister = undefined
             stop?.()
@@ -492,11 +554,13 @@ export function installAcpAccountSettingsSection(ctx: Context, deps: AcpAccountS
       }
     }
 
-    const unsubscribe = ctx.slots.subscribe('settings.section', sync)
+    const unsubscribeSlots = ctx.slots.subscribe('settings.section', sync)
+    const unsubscribeSettings = deps.settingsScope.subscribe(sync)
     sync()
     return () => {
       disposed = true
-      unsubscribe()
+      unsubscribeSlots()
+      unsubscribeSettings()
       const stop = unregister
       unregister = undefined
       stop?.()

@@ -163,14 +163,9 @@ describe('client contribution', () => {
         expect.objectContaining({ name: 'conversation.input.model.pane', key: 'acp-model-speed' }),
         expect.objectContaining({ name: 'conversation.composer.dock', id: 'acp-context-usage' }),
         expect.objectContaining({ name: 'conversation.input.dock', id: 'dsh-acp-unrouted-history' }),
-        expect.objectContaining({
-          name: 'settings.section',
-          id: 'account',
-          registrant: 'acp-account-settings-fallback',
-        }),
       ]),
     )
-    expect(injections).not.toContainEqual(expect.objectContaining({ name: 'settings.section', id: 'acp' }))
+    expect(injections).not.toContainEqual(expect.objectContaining({ name: 'settings.section' }))
     expect(injections).not.toContainEqual(expect.objectContaining({ id: 'dsh-acp-account-plan' }))
     expect(injections).not.toContainEqual(expect.objectContaining({ id: 'acp-team-approvals' }))
     expect(injections).not.toContainEqual(expect.objectContaining({ id: 'acp-team-management' }))

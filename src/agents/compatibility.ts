@@ -73,6 +73,16 @@ export function sameSwitchableAgent(
   return previous !== undefined && previous === switchablePeer(live, profile)
 }
 
+/** Peers empirically verified to report per-turn (non-cumulative) ACP PromptResponse.usage buckets. */
+export function hasConfirmedPerTurnPromptUsage(agentName: string | undefined, runtime: string | undefined): boolean {
+  return (
+    runtime === 'antigravity' ||
+    runtime === 'codex' ||
+    agentName === 'Antigravity ACP Server' ||
+    agentName === '@agentclientprotocol/codex-acp'
+  )
+}
+
 export function sessionCompatibilityOptions(
   runtime: AcpAgentId | undefined,
   profile?: Pick<AcpStubAgentConfig, 'command' | 'args' | 'runtime'>,

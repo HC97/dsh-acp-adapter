@@ -79,6 +79,8 @@ export function bypassChoice(group: AgentControlGroup | undefined, choice: Agent
     normalized === 'bypass' ||
     normalized === 'bypasspermissions' ||
     normalized === 'danger-full-access' ||
+    normalized === 'agent-full-access' ||
+    normalized === 'agentfullaccess' ||
     normalized === 'never'
   )
 }
