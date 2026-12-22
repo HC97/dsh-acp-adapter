@@ -425,8 +425,12 @@ export interface AcpSidecar {
   flush(): Promise<void>
   /** Read best-effort external ACP route/session target for archive-linked external session deletion. */
   readArchiveTarget(sessionId: SessionId): Promise<AcpArchiveSessionTarget | undefined>
-  /** Purge all persisted rows for a DSH session (and owned projected children) and reclaim SQLite disk pages. */
-  purgeSession(sessionId: SessionId): Promise<AcpPurgeSessionResult>
+  /** List all top-level DSH session IDs that currently occupy any per-session table in sidecar.sqlite. */
+  listStoredSessionIds(): Promise<readonly SessionId[]>
+  /** Purge all persisted rows for a DSH session (and owned projected children) and optionally reclaim SQLite disk pages. */
+  purgeSession(sessionId: SessionId, options?: { readonly vacuum?: boolean }): Promise<AcpPurgeSessionResult>
+  /** Checkpoint WAL and VACUUM sidecar.sqlite online to reclaim free pages after a batch purge. */
+  vacuum(): Promise<number>
   /** 关闭存储：落齐队列 + WAL checkpoint（TRUNCATE）+ 关闭连接。幂等；之后的方法调用会按需重开库。 */
   dispose(): Promise<void>
 }
@@ -1883,7 +1887,45 @@ class SidecarStore implements AcpSidecar {
     }
   }
 
-  purgeSession(sessionId: SessionId): Promise<AcpPurgeSessionResult> {
+  listStoredSessionIds(): Promise<readonly SessionId[]> {
+    try {
+      this.drainQueue()
+      const db = this.openIfExists()
+      if (db === undefined) return Promise.resolve([])
+      const rows = db
+        .prepare(
+          `SELECT dsh_session_id AS id FROM bindings
+           UNION SELECT owner_dsh_session_id AS id FROM activity_journal
+           UNION SELECT dsh_session_id AS id FROM activity_journal
+           UNION SELECT dsh_session_id AS id FROM audit
+           UNION SELECT dsh_session_id AS id FROM recovery_states
+           UNION SELECT dsh_session_id AS id FROM option_snapshots
+           UNION SELECT dsh_session_id AS id FROM confirmed_modes
+           UNION SELECT dsh_session_id AS id FROM mode_intents
+           UNION SELECT dsh_session_id AS id FROM dispatch_ledger
+           UNION SELECT dsh_session_id AS id FROM managed_model_turns
+           UNION SELECT dsh_session_id AS id FROM managed_model_intents
+           UNION SELECT dsh_session_id AS id FROM native_fork_sources
+           UNION SELECT source_id AS id FROM independent_session_requests`,
+        )
+        .all() as Array<{ id?: unknown }>
+      const ids: SessionId[] = []
+      for (const row of rows) {
+        if (typeof row.id !== 'string' || row.id.length === 0) continue
+        try {
+          assertSafeSessionId(row.id)
+          ids.push(row.id as SessionId)
+        } catch {
+          /* skip malformed historical key */
+        }
+      }
+      return Promise.resolve(ids)
+    } catch (error: unknown) {
+      return Promise.reject(error instanceof Error ? error : new Error(errorMessage(error)))
+    }
+  }
+
+  purgeSession(sessionId: SessionId, options?: { readonly vacuum?: boolean }): Promise<AcpPurgeSessionResult> {
     assertSafeSessionId(sessionId)
     try {
       this.queue = this.queue.filter((item) => item.sessionId !== sessionId)
@@ -1974,7 +2016,7 @@ class SidecarStore implements AcpSidecar {
         }
         return count
       })
-      if (deletedRows > 0 && !db.isTransaction) {
+      if (deletedRows > 0 && options?.vacuum !== false && !db.isTransaction) {
         try {
           db.exec('PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE)')
           this.chmodWalFiles()
@@ -1989,6 +2031,28 @@ class SidecarStore implements AcpSidecar {
         deletedRows,
         reclaimedBytes: Math.max(0, beforeBytes - afterBytes),
       })
+    } catch (error: unknown) {
+      return Promise.reject(error instanceof Error ? error : new Error(errorMessage(error)))
+    }
+  }
+
+  vacuum(): Promise<number> {
+    try {
+      this.drainQueue()
+      const db = this.openIfExists()
+      if (db === undefined || db.isTransaction) return Promise.resolve(0)
+      const diskBytes = () =>
+        (statSync(this.dbPath, { throwIfNoEntry: false })?.size ?? 0) +
+        (statSync(`${this.dbPath}-wal`, { throwIfNoEntry: false })?.size ?? 0)
+      const beforeBytes = diskBytes()
+      try {
+        db.exec('PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE)')
+        this.chmodWalFiles()
+      } catch (error: unknown) {
+        this.warn(`dsh-acp sidecar: physical space reclamation did not complete (${errorMessage(error)})`)
+      }
+      const afterBytes = diskBytes()
+      return Promise.resolve(Math.max(0, beforeBytes - afterBytes))
     } catch (error: unknown) {
       return Promise.reject(error instanceof Error ? error : new Error(errorMessage(error)))
     }

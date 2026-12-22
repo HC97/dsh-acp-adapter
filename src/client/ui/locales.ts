@@ -227,7 +227,7 @@ const zh = {
   hostLinkedFollow: '跟随 DSH 开关',
   cleanOnArchive: '归档会话时清理外部会话与插件记录',
   cleanOnArchiveHint:
-    '开启后，在 DSH 中归档 ACP 会话时将联动删除对应外部 Agent 会话（Codex 走 session/delete，Antigravity 走官方 CLI 清理），清空该会话在插件数据库中的活动与排障记录并立即释放 SQLite 空间。',
+    '开启后，在 DSH 中归档 ACP 会话（以及此前已归档的历史 ACP 会话）将联动删除对应外部 Agent 会话（Codex 走 session/delete，Antigravity 走官方 CLI 清理），清空插件数据库记录并立即释放 SQLite 空间。',
   catalogConfigured: '已添加',
   supplementsOptionalTitle: '可选宿主增强（默认关闭）',
   supplementOffice: 'Office 文档处理与宿主技能',
@@ -1164,7 +1164,7 @@ const en: Record<AcpLocaleKey, string> = {
   hostLinkedFollow: 'Follows DSH setting',
   cleanOnArchive: 'Clean external session and plugin records on archive',
   cleanOnArchiveHint:
-    'When enabled, archiving an ACP session in DSH also deletes its external Agent session (via ACP session/delete on Codex or the official CLI on Antigravity), purges its plugin database records, and immediately compacts SQLite space.',
+    'When enabled, newly and previously archived ACP sessions in DSH have their external Agent sessions deleted (via ACP session/delete on Codex or the official CLI on Antigravity), their plugin database records purged, and SQLite space compacted immediately.',
   catalogConfigured: 'Added',
   supplementsOptionalTitle: 'Optional host enhancements (off by default)',
   supplementOffice: 'Office document processing & host skill',

@@ -548,19 +548,35 @@ export async function installInstalledProfileRegistry(
   const disposeSessionRuntimeCleanup = installAcpSessionRuntimeCleanup(ctx, async (session) => {
     await Promise.all([...profileAdapters.values()].map((adapter) => adapter.disposeSession(session)))
   })
-  const stopArchiveCleanup =
+  const readArchivedSessionIds = (): readonly SessionId[] | undefined => {
+    try {
+      const registry = holder.get('workspaceRegistry', false) as
+        { readonly archivedSessionIds?: readonly SessionId[] } | undefined
+      return registry?.archivedSessionIds
+    } catch {
+      return undefined
+    }
+  }
+  const archiveCleanup =
     sidecar === undefined
       ? undefined
       : installArchiveSessionCleanup(ctx, {
           sidecar,
           isEnabled: () => config.cleanOnArchive?.get() === true,
           getProfile: (id) => activeAgents[id],
+          listProfiles: () => activeAgents,
           getAdapter: (id) => profileAdapters.get(id),
           getSession: (sessionId) => sessionStore?.get(sessionId),
+          readArchivedSessionIds,
           ownsProvider,
           subprocess,
           log,
         })
+  const archiveSweepInjector =
+    archiveCleanup &&
+    ctx.inject(['workspaceRegistry'], () => {
+      if (!disposed && config.cleanOnArchive?.get() === true) archiveCleanup.requestSweep()
+    })
   const ownedSidecar = sidecar
   const ownedSessionReadGate = async (sessionId: string): Promise<boolean> => {
     // The sidecar is the authority for both audit and Activity ownership;
@@ -1095,13 +1111,14 @@ export async function installInstalledProfileRegistry(
     yield own(executionFacts.dispose)
     yield own(ctx.effect(() => () => sidecar?.dispose()))
     if (historyRepair) yield own(historyRepair.dispose)
+    if (archiveSweepInjector) yield own(archiveSweepInjector.dispose)
     if (persistenceFiber !== undefined) yield own(persistenceFiber.dispose)
     if (nativeForkRegistrar !== undefined) yield own(nativeForkRegistrar.releaseQuery)
     yield own(disposeSessionRuntimeCleanup)
     yield own(
       ctx.effect(() => async () => {
         disposed = true
-        await stopArchiveCleanup?.()
+        await archiveCleanup?.stop()
         await handoffs?.close()
         await stopCreates?.()
         await nativeForkRegistrar?.drain()
@@ -1152,6 +1169,7 @@ export async function installInstalledProfileRegistry(
 
   let registeredProfileIds: string | undefined
   let profileInstances: ReadonlyMap<string, string> = new Map()
+  let cleanOnArchiveEnabled = false
   const refreshConfig = (): void => {
     if (disposed) return
     const snapshot = structuredClone(config.agents.get())
@@ -1166,6 +1184,11 @@ export async function installInstalledProfileRegistry(
     }
     agents = snapshot
     onSettingsChange()
+    const nextCleanOnArchive = config.cleanOnArchive?.get() === true
+    if (nextCleanOnArchive && !cleanOnArchiveEnabled) {
+      archiveCleanup?.requestSweep()
+    }
+    cleanOnArchiveEnabled = nextCleanOnArchive
   }
   refreshConfig()
   ready.resolve()

@@ -134,6 +134,9 @@ describe('sidecar session purge and online SQLite space reclamation', () => {
         acpSessionId: 'ext-codex-session-1',
         canonicalCwd: '/tmp/workspace',
       })
+      const storedBefore = await sidecar.listStoredSessionIds()
+      expect(storedBefore).toContain(targetSession)
+      expect(storedBefore).toContain(keepSession)
 
       const sizeBefore = diskSize(root)
       expect(sizeBefore).toBeGreaterThan(80_000)
@@ -144,9 +147,11 @@ describe('sidecar session purge and online SQLite space reclamation', () => {
         reclaimedBytes: 0,
       })
 
-      const purged = await sidecar.purgeSession(targetSession)
+      // Deferred-vacuum batch purge deletes all rows first, then vacuum() reclaims physical pages once
+      const purged = await sidecar.purgeSession(targetSession, { vacuum: false })
       expect(purged.deletedRows).toBeGreaterThan(40)
-      expect(purged.reclaimedBytes).toBeGreaterThan(0)
+      const reclaimed = await sidecar.vacuum()
+      expect(reclaimed).toBeGreaterThan(0)
       expect(diskSize(root)).toBeLessThan(sizeBefore)
 
       // Target session & projected child session records are completely removed
