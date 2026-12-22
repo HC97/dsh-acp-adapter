@@ -23,15 +23,27 @@ describe('options-snapshot slash command persistence', () => {
       1_700_000_000_000,
       {
         commands: [
-          { name: 'swarm', description: 'Run a swarm of agents.' },
-          { name: 'review-branch', description: 'Review changes against base branch.', inputHint: 'branch name' },
+          { name: 'swarm', description: 'Run a swarm of agents.', kind: 'command' },
+          {
+            name: 'review-branch',
+            description: 'Review changes against base branch.',
+            inputHint: 'branch name',
+            kind: 'command',
+          },
+          { name: 'adapter-review', description: 'Review ACP adapter boundaries.', kind: 'skill', origin: 'workspace' },
         ],
       },
     )
 
     expect(snapshot.commands).toEqual([
-      { name: 'swarm', description: 'Run a swarm of agents.' },
-      { name: 'review-branch', description: 'Review changes against base branch.', inputHint: 'branch name' },
+      { name: 'swarm', description: 'Run a swarm of agents.', kind: 'command' },
+      {
+        name: 'review-branch',
+        description: 'Review changes against base branch.',
+        inputHint: 'branch name',
+        kind: 'command',
+      },
+      { name: 'adapter-review', description: 'Review ACP adapter boundaries.', kind: 'skill', origin: 'workspace' },
     ])
     expect(toOptionsSnapshotRecord(JSON.parse(JSON.stringify(snapshot)))).toEqual(snapshot)
   })

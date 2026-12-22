@@ -50,6 +50,7 @@ import {
   type SessionSkillsCacheEntry,
 } from './profile-prompt-filters.ts'
 import { buildProfileRuntimeOptions } from './profile-runtime-options.ts'
+import { normalizeAcpNativeCommandDirectory } from '../tools/native-command-catalog.ts'
 
 import { activityRawDetail } from './notification-activities.ts'
 import { sameTransferLocation } from '../../contract/handoff.ts'
@@ -767,20 +768,35 @@ export class AcpProfileAdapter extends LlmAdapter {
     if (!runtime || this.runtimeOwners.get(runtime) !== owner || this.retiringRecoveryOwners.has(owner)) return {}
     const binding = this.runtimeBindings.get(runtime)
     if (!binding || runtime.acpSessionId !== binding.agentSessionId) return {}
-    const nativeCommands = runtime.nativeCommands
-    return nativeCommands === undefined ? {} : { nativeCommands }
+    const normalized = normalizeAcpNativeCommandDirectory({
+      profileId: this.profileId,
+      profile,
+      directory: runtime.nativeCommands,
+      cwd: session.workingDirectory ?? session.header?.cwd,
+      enrichFromFilesystem: false,
+    })
+    return normalized === undefined ? {} : { nativeCommands: normalized }
   }
 
-  private probeCommandView(provider: string): Pick<AgentSessionSnapshotView, 'nativeCommands'> {
-    if (this.closing || !this.readConfig()) return {}
+  private probeCommandView(
+    provider: string,
+    sessionCwd?: string | undefined,
+  ): Pick<AgentSessionSnapshotView, 'nativeCommands'> {
+    const profile = this.readConfig()
+    if (this.closing || !profile) return {}
     const discovered = this.models.availableCommands(provider)
     if (discovered === undefined) return {}
-    return {
-      nativeCommands: {
+    const normalized = normalizeAcpNativeCommandDirectory({
+      profileId: this.profileId,
+      profile,
+      directory: {
         connectionId: `probe:${provider}`,
         commands: discovered,
       },
-    }
+      cwd: sessionCwd,
+      enrichFromFilesystem: true,
+    })
+    return normalized === undefined ? {} : { nativeCommands: normalized }
   }
 
   /** Never start a process when a composer subscribes. Only the selected Agent in an eligible blank conversation may borrow discovery choices. */
@@ -803,11 +819,12 @@ export class AcpProfileAdapter extends LlmAdapter {
     const probe = this.probeSnapshot(provider)?.result
     const source = runtime ?? (probe?.kind === 'ok' ? discoveredSessionOptions(probe, model) : undefined)
     const liveCommands = this.nativeCommandView(sessionId)
+    const sessionCwd = session.workingDirectory ?? session.header?.cwd
     return withPreselection(
       withDefaultPreselectionMode(
         {
           ...this.sessionControls.liveAgentSessionSnapshot(sessionId, source ?? {}),
-          ...(liveCommands.nativeCommands !== undefined ? liveCommands : this.probeCommandView(provider)),
+          ...(liveCommands.nativeCommands !== undefined ? liveCommands : this.probeCommandView(provider, sessionCwd)),
           preselection: true,
           preselectionRevision: Math.max(
             session.facts.preselectionRevision ?? 0,
@@ -887,13 +904,24 @@ export class AcpProfileAdapter extends LlmAdapter {
       )
     }
     const liveCommands = this.nativeCommandView(sessionId)
+    const sessionCwd = session?.workingDirectory ?? session?.header?.cwd
+    const coldSnapshotCommands =
+      liveCommands.nativeCommands !== undefined || view.nativeCommands === undefined
+        ? undefined
+        : normalizeAcpNativeCommandDirectory({
+            profileId: this.profileId,
+            profile: this.readConfig(),
+            directory: view.nativeCommands,
+            cwd: sessionCwd,
+            enrichFromFilesystem: false,
+          })
     return {
       ...view,
       ...(liveCommands.nativeCommands !== undefined
         ? liveCommands
-        : view.nativeCommands !== undefined
-          ? {}
-          : this.probeCommandView(provider)),
+        : coldSnapshotCommands !== undefined
+          ? { nativeCommands: coldSnapshotCommands }
+          : this.probeCommandView(provider, sessionCwd)),
     }
   }
 
@@ -1406,9 +1434,14 @@ export class AcpProfileAdapter extends LlmAdapter {
         if (strict) throw new Error('ACP profile is unavailable for terminal snapshot persistence')
         return
       }
+      const session = this.sessionOf(sessionId)
       await this.sidecar.writeOptionSnapshot(
         sessionId as never,
-        runtimeControlsSnapshot(runtime, this.launchIdentity(profile)),
+        runtimeControlsSnapshot(runtime, this.launchIdentity(profile), {
+          profileId: this.profileId,
+          profile,
+          cwd: session?.workingDirectory ?? session?.header?.cwd,
+        }),
       )
     } catch (error) {
       if (strict) throw error
@@ -2804,7 +2837,12 @@ export class AcpProfileAdapter extends LlmAdapter {
           session,
           bindingSettlementTarget,
           runtime,
-          captureSnapshot: () => runtimeControlsSnapshot(runtime, self.launchIdentity(profile)),
+          captureSnapshot: () =>
+            runtimeControlsSnapshot(runtime, self.launchIdentity(profile), {
+              profileId: self.profileId,
+              profile,
+              cwd: session?.workingDirectory ?? session?.header?.cwd,
+            }),
           log: self.log,
           consumeFirstTurn: () => {
             if (firstTurnDraft) {

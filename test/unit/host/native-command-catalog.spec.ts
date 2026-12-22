@@ -1,0 +1,181 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  clearNativeCommandCatalogCache,
+  normalizeAcpNativeCommandDirectory,
+} from '../../../src/host/tools/native-command-catalog.ts'
+
+function writeSkill(rootDir: string, folderName: string, content: string): void {
+  const dir = path.join(rootDir, folderName)
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'SKILL.md'), content, 'utf8')
+}
+
+describe('normalizeAcpNativeCommandDirectory', () => {
+  const tempDirs: string[] = []
+
+  const makeTempDir = (prefix: string): string => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+    tempDirs.push(dir)
+    return dir
+  }
+
+  afterEach(() => {
+    clearNativeCommandCatalogCache()
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop()!
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('splits Antigravity built-in slash commands from unprefixed skills and enriches blank /tmp probes with workspace .agents/skills', () => {
+    const home = makeTempDir('dsh-acp-home-')
+    const workspace = makeTempDir('dsh-acp-ws-')
+    fs.mkdirSync(path.join(workspace, '.git'))
+
+    writeSkill(
+      path.join(workspace, '.agents', 'skills'),
+      'adapter-review',
+      [
+        '---',
+        'name: adapter-review',
+        'description: >-',
+        '  Review a change crossing the DSH and ACP boundary.',
+        '---',
+        '# Adapter Review',
+      ].join('\n'),
+    )
+    writeSkill(
+      path.join(workspace, '.agents', 'skills'),
+      'hidden-internal',
+      ['---', 'name: hidden-internal', 'user-invocable: false', 'description: Hidden', '---'].join('\n'),
+    )
+    writeSkill(
+      path.join(home, '.gemini', 'config', 'plugins', 'agy-powertools', 'skills'),
+      'branch-session',
+      ['---', 'name: branch-session', 'description: Create a branched conversation.', '---'].join('\n'),
+    )
+
+    const agyProfile = {
+      name: 'Google Antigravity',
+      command: 'agy',
+      args: ['acp'],
+      env: {},
+      runtime: 'antigravity' as const,
+    }
+
+    const result = normalizeAcpNativeCommandDirectory({
+      profileId: 'antigravity',
+      profile: agyProfile,
+      cwd: workspace,
+      homedir: home,
+      enrichFromFilesystem: true,
+      bypassFilesystemCache: true,
+      directory: {
+        connectionId: 'probe:acp-antigravity',
+        commands: [
+          { name: 'goal', description: 'Run until finished.' },
+          { name: 'compact', description: 'Compact conversation.' },
+          { name: 'boost', description: 'Invoke Boost orchestrator.' },
+          { name: 'agy-customizations', description: 'Guide for Antigravity customizations.' },
+          { name: 'antigravity-guide', description: 'Guide for Antigravity.' },
+          { name: 'branch-session', description: 'Create a branched conversation.' },
+          { name: 'run-workflow', description: 'Write and run a workflow script.' },
+          { name: 'swarm', description: 'Run a swarm.' },
+          { name: 'usage', description: 'Show session token usage.' },
+        ],
+      },
+    })
+
+    expect(result?.commands.filter((c) => c.kind === 'command').map((c) => c.name)).toEqual([
+      'goal',
+      'compact',
+      'boost',
+      'swarm',
+      'usage',
+    ])
+
+    // Workspace .agents/skills come first, then user plugin skills, then built-in AGY skills; user-invocable:false is skipped
+    expect(result?.commands.filter((c) => c.kind === 'skill').map((c) => ({ name: c.name, origin: c.origin }))).toEqual(
+      [
+        { name: 'adapter-review', origin: 'workspace' },
+        { name: 'branch-session', origin: 'user' },
+        { name: 'agy-customizations', origin: 'agent' },
+        { name: 'antigravity-guide', origin: 'agent' },
+        { name: 'run-workflow', origin: 'agent' },
+      ],
+    )
+  })
+
+  it('filters Codex ChatGPT cloud curated-remote plugin clutter while keeping workspace, user, and core runtime skills', () => {
+    const home = makeTempDir('dsh-acp-codex-home-')
+    const codexHome = path.join(home, '.codex')
+    const workspace = makeTempDir('dsh-acp-codex-ws-')
+    fs.mkdirSync(path.join(workspace, '.git'))
+
+    writeSkill(
+      path.join(workspace, '.agents', 'skills'),
+      'adapter-validation',
+      ['---', 'name: adapter-validation', 'description: Validate ACP adapter checks.', '---'].join('\n'),
+    )
+    writeSkill(
+      path.join(codexHome, 'skills'),
+      'hatch-pet',
+      ['---', 'name: hatch-pet', 'description: Local custom pet skill.', '---'].join('\n'),
+    )
+    fs.mkdirSync(path.join(codexHome, 'plugins', 'cache', 'openai-curated-remote', 'custom-remote-cloud'), {
+      recursive: true,
+    })
+
+    const codexProfile = {
+      name: 'Codex',
+      command: 'codex-acp',
+      args: [],
+      env: {},
+      runtime: 'codex' as const,
+    }
+
+    const result = normalizeAcpNativeCommandDirectory({
+      profileId: 'codex',
+      profile: codexProfile,
+      cwd: workspace,
+      homedir: home,
+      env: { CODEX_HOME: codexHome },
+      enrichFromFilesystem: true,
+      bypassFilesystemCache: true,
+      directory: {
+        connectionId: 'probe:acp-codex',
+        commands: [
+          { name: 'review', description: 'Review uncommitted changes.', inputHint: 'instructions' },
+          { name: 'compact', description: 'Summarize conversation.' },
+          { name: '$documents:documents', description: 'Word docx documents.' },
+          { name: '$hatch-pet', description: 'Local custom pet skill.' },
+          {
+            name: '$openai-templates:artifact-template-analytics-dashboard',
+            description: 'Spreadsheet template.',
+          },
+          { name: '$pages:write-page', description: 'ChatGPT Space page.' },
+          { name: '$work-pets:pets', description: 'ChatGPT Work pets.' },
+          { name: '$sites:sites', description: 'ChatGPT Sites.' },
+          { name: '$spreadsheets:Spreadsheets', description: 'Local spreadsheet files.' },
+          { name: '$spreadsheets:excel-live-control', description: 'ChatGPT Excel add-in.' },
+          { name: '$custom-remote-cloud:cloud-only', description: 'Dynamic remote cloud plugin.' },
+          { name: '$review-agent', description: 'Defect-first code review.' },
+        ],
+      },
+    })
+
+    expect(result?.commands.filter((c) => c.kind === 'command').map((c) => c.name)).toEqual(['review', 'compact'])
+    expect(result?.commands.filter((c) => c.kind === 'skill').map((c) => ({ name: c.name, origin: c.origin }))).toEqual(
+      [
+        { name: '$adapter-validation', origin: 'workspace' },
+        { name: '$hatch-pet', origin: 'user' },
+        { name: '$documents:documents', origin: 'agent' },
+        { name: '$spreadsheets:Spreadsheets', origin: 'agent' },
+        { name: '$review-agent', origin: 'agent' },
+      ],
+    )
+  })
+})

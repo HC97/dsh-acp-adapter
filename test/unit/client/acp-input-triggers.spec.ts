@@ -6,27 +6,45 @@ import { AcpSessionCommandStore } from '../../../src/client/data/session-command
 import { ManagedAcpRouteCatalog } from '../../../src/client/data/managed-routes.ts'
 import {
   ACP_EXTERNAL_COMMAND_VALUE_PREFIX,
+  ACP_EXTERNAL_SKILL_VALUE_PREFIX,
+  formatExternalSkillLabel,
   installAcpInputTriggers,
   type InputTriggerSourceLike,
   type TriggerCandidateLike,
 } from '../../../src/client/ui/acp-input-triggers.ts'
 import { zh } from '../../../src/client/ui/locales.ts'
 import type { AcpSettings } from '../../../src/client/data/logic.ts'
+import type { AcpNativeCommandEntry } from '../../../src/contract/remote.ts'
+
+interface FakeController {
+  sourceRemoved: ReturnType<typeof vi.fn>
+  sourceAdded: ReturnType<typeof vi.fn>
+  refreshOpenMenu: ReturnType<typeof vi.fn>
+  launcherSource: string | null
+  menuOpen: boolean
+  menuGroups: { readonly source: string }[]
+  readonly launcher: { getSnapshot(): string | null }
+  readonly menu: { getSnapshot(): { readonly open: boolean; readonly groups: readonly { readonly source: string }[] } }
+}
 
 class FakeInputTriggerService extends Service {
+  private readonly controllerByBinding = new Map<unknown, FakeController>()
+
   readonly live = {
     sources: [] as InputTriggerSourceLike[],
     controllers: {
-      values: [] as {
-        sourceRemoved: ReturnType<typeof vi.fn>
-        sourceAdded: ReturnType<typeof vi.fn>
-        refreshOpenMenu: ReturnType<typeof vi.fn>
-      }[],
+      get: (binding: unknown) => this.controllerByBinding.get(binding),
+      values: [] as FakeController[],
     },
   }
 
   constructor(ctx: Context) {
     super(ctx, 'inputTriggers')
+  }
+
+  bindController(binding: unknown, controller: FakeController): void {
+    this.controllerByBinding.set(binding, controller)
+    this.live.controllers.values.push(controller)
   }
 
   registerSource(src: InputTriggerSourceLike): () => void {
@@ -57,13 +75,11 @@ const STOCK_DSH_COMMAND_ROWS: readonly TriggerCandidateLike[] = [
   { name: 'export', label: '下载日志', description: '将当前会话内容导出为 ZIP', section: '指令' },
 ]
 
-const STOCK_DSH_SKILL_ROWS: readonly TriggerCandidateLike[] = [
+const BUILTIN_DSH_SKILL_ROWS: readonly TriggerCandidateLike[] = [
   { name: 'computer-use', description: 'CUA skill' },
   { name: 'dsh-doc', description: 'DSH doc skill' },
   { name: 'dsh-upgrade-plugin', description: 'Upgrade plugin skill' },
   { name: 'office', description: 'Office document skill' },
-  { name: 'branch-session', description: 'Workspace .agents/skills duplicate' },
-  { name: 'skill-creator', description: 'Codex $skill-creator duplicate' },
 ]
 
 async function createTriggerHarness(options?: {
@@ -71,6 +87,7 @@ async function createTriggerHarness(options?: {
   defaultProvider?: string
   computerUse?: boolean
   settings?: Partial<AcpSettings>
+  dshSkills?: readonly TriggerCandidateLike[]
 }) {
   const ctx = new Context()
   const remoteListeners = new Map<string, Set<() => void>>()
@@ -101,45 +118,60 @@ async function createTriggerHarness(options?: {
     lexicon: () => STOCK_DSH_COMMAND_ROWS.map((r) => r.name),
   }
 
+  const dshSkillRows = options?.dshSkills ?? BUILTIN_DSH_SKILL_ROWS
   const origSkillSource: InputTriggerSourceLike = {
     trigger: '/',
     name: 'skill',
     order: 2,
-    candidates: vi.fn(async () => STOCK_DSH_SKILL_ROWS),
+    candidates: vi.fn(async () => dshSkillRows),
     onPick: ({ candidate }) => ({ text: `/${candidate.name} ` }),
-    lexicon: () => STOCK_DSH_SKILL_ROWS.map((r) => r.name),
+    lexicon: () => dshSkillRows.map((r) => r.name),
   }
 
-  const fakeController = {
+  const fakeController: FakeController = {
     sourceRemoved: vi.fn(),
     sourceAdded: vi.fn(),
     refreshOpenMenu: vi.fn(),
+    launcherSource: null,
+    menuOpen: false,
+    menuGroups: [],
+    launcher: {
+      getSnapshot: () => fakeController.launcherSource,
+    },
+    menu: {
+      getSnapshot: () => ({
+        open: fakeController.menuOpen,
+        groups: fakeController.menuGroups,
+      }),
+    },
   }
-  service.live.controllers.values.push(fakeController)
   service.registerSource(origCommandSource)
   service.registerSource(origSkillSource)
 
   let currentProvider = options?.provider
   const modelListeners = new Set<() => void>()
-  const sessions = {
-    binding: (_id: SessionId) => ({
-      session: {
-        projections: {
-          faceOf: (key: string) => ({
-            getSnapshot: () =>
-              key === 'modelSelection'
-                ? currentProvider === undefined
-                  ? {}
-                  : { next: { provider: currentProvider, model: 'm1' } }
-                : undefined,
-            subscribe: (cb: () => void) => {
-              if (key === 'modelSelection') modelListeners.add(cb)
-              return () => modelListeners.delete(cb)
-            },
-          }),
-        },
+  const sessionBinding = {
+    session: {
+      projections: {
+        faceOf: (key: string) => ({
+          getSnapshot: () =>
+            key === 'modelSelection'
+              ? currentProvider === undefined
+                ? {}
+                : { next: { provider: currentProvider, model: 'm1' } }
+              : undefined,
+          subscribe: (cb: () => void) => {
+            if (key === 'modelSelection') modelListeners.add(cb)
+            return () => modelListeners.delete(cb)
+          },
+        }),
       },
-    }),
+    },
+  }
+  service.bindController(sessionBinding, fakeController)
+
+  const sessions = {
+    binding: (_id: SessionId) => sessionBinding,
   } as unknown as ISessions
 
   const routes = new ManagedAcpRouteCatalog(async () => ({
@@ -183,10 +215,7 @@ async function createTriggerHarness(options?: {
   }
 
   const commandStore = new AcpSessionCommandStore()
-  const followFrames = new Map<
-    string,
-    { connectionId: string; commands: { name: string; description: string; inputHint?: string }[] }
-  >()
+  const followFrames = new Map<string, { connectionId: string; commands: readonly AcpNativeCommandEntry[] }>()
   const remote = {
     health: vi.fn(async () => ({
       ok: true as const,
@@ -253,6 +282,11 @@ async function createTriggerHarness(options?: {
     origCommandClaim,
     getCommandSource,
     getSkillSource,
+    setLauncherMode(enabled: boolean) {
+      fakeController.launcherSource = enabled ? 'command' : null
+      fakeController.menuOpen = true
+      fakeController.menuGroups = enabled ? [{ source: 'command' }] : [{ source: 'command' }, { source: 'skill' }]
+    },
     setProvider(next: string | undefined) {
       currentProvider = next
       for (const cb of modelListeners) cb()
@@ -279,116 +313,165 @@ describe('installAcpInputTriggers', () => {
     signal: new AbortController().signal,
   })
 
-  it('shows external Agent commands, hides conflicting DSH commands, and yields /goal /plan /compact on ACP routes', async () => {
+  it('separates + launcher vs / menu on Antigravity and surfaces unprefixed AGY skills under Google Antigravity 技能', async () => {
     const h = await createTriggerHarness({ provider: 'acp-antigravity' })
     h.commandStore.publish('s-1', 'acp-antigravity', {
       connectionId: 'probe:acp-antigravity',
       commands: [
-        { name: 'goal', description: 'Run until goal is finished.' },
-        { name: 'compact', description: 'Compact conversation history.' },
-        { name: 'plan', description: 'Plan carefully before executing.' },
-        { name: 'swarm', description: 'Run a swarm of agents.' },
-        { name: 'branch-session', description: 'Branch current session.' },
+        { name: 'goal', description: 'Run until goal is finished.', kind: 'command' },
+        { name: 'compact', description: 'Compact conversation history.', kind: 'command' },
+        { name: 'plan', description: 'Plan carefully before executing.', kind: 'command' },
+        { name: 'swarm', description: 'Run a swarm of agents.', kind: 'command' },
+        { name: 'adapter-review', description: 'Workspace skill.', kind: 'skill', origin: 'workspace' },
+        { name: 'branch-session', description: 'Branch current session.', kind: 'skill', origin: 'user' },
+        { name: 'agy-customizations', description: 'AGY customizations guide.', kind: 'skill', origin: 'agent' },
       ],
     })
 
     const cmdSource = h.getCommandSource()
-    const rows = await cmdSource.candidates(session, baseReq())
+    const skillSource = h.getSkillSource()
 
-    // External commands appear first under "Google Antigravity 指令"
-    expect(rows.slice(0, 5).map((r) => ({ name: r.name, section: r.section }))).toEqual([
+    // 1. `+` launcher mode: Session Tools (`文件`, `反馈`, `模型`, `下载日志`) come FIRST, followed by AGY commands, with ZERO skills
+    h.setLauncherMode(true)
+    const plusRows = await cmdSource.candidates(session, baseReq())
+    expect(plusRows.map((r) => ({ name: r.name, section: r.section }))).toEqual([
+      { name: 'file', section: '会话工具' },
+      { name: 'feedback', section: '会话工具' },
+      { name: 'model', section: '会话工具' },
+      { name: 'export', section: '会话工具' },
       { name: 'goal', section: 'Google Antigravity 指令' },
       { name: 'compact', section: 'Google Antigravity 指令' },
       { name: 'plan', section: 'Google Antigravity 指令' },
       { name: 'swarm', section: 'Google Antigravity 指令' },
-      { name: 'branch-session', section: 'Google Antigravity 指令' },
     ])
 
-    // Valid DSH session tools remain under "会话工具"; conflicting DSH commands are hidden
-    expect(rows.slice(5).map((r) => ({ name: r.name, section: r.section }))).toEqual([
+    // 2. `/` typed mode: AGY commands -> Session Tools in `command`, followed by AGY skills -> DSH Host Skills in `skill`
+    h.setLauncherMode(false)
+    const slashCmdRows = await cmdSource.candidates(session, baseReq())
+    expect(slashCmdRows.map((r) => ({ name: r.name, section: r.section }))).toEqual([
+      { name: 'goal', section: 'Google Antigravity 指令' },
+      { name: 'compact', section: 'Google Antigravity 指令' },
+      { name: 'plan', section: 'Google Antigravity 指令' },
+      { name: 'swarm', section: 'Google Antigravity 指令' },
       { name: 'file', section: '会话工具' },
       { name: 'feedback', section: '会话工具' },
       { name: 'model', section: '会话工具' },
       { name: 'export', section: '会话工具' },
     ])
 
-    // Picking an external command (including same-name `plan` or `swarm`) inserts `/<name> `
-    const pickedPlan = cmdSource.onPick({
-      candidate: rows[2]!,
-      session,
-      position: 'leading',
-      via: 'menu',
-      action: 'pick',
-      span: { start: 0, end: 1, draftRev: 1 },
-    })
-    expect(pickedPlan).toEqual({ text: '/plan ' })
-    expect(rows[2]!.value).toBe(`${ACP_EXTERNAL_COMMAND_VALUE_PREFIX}plan`)
-    expect(h.origCommandPick).not.toHaveBeenCalled()
+    const slashSkillRows = await skillSource.candidates(session, baseReq())
+    expect(slashSkillRows.map((r) => ({ name: r.name, section: r.section }))).toEqual([
+      { name: 'adapter-review', section: 'Google Antigravity 技能' },
+      { name: 'branch-session', section: 'Google Antigravity 技能' },
+      { name: 'agy-customizations', section: 'Google Antigravity 技能' },
+      { name: 'computer-use', section: 'DSH 宿主技能' },
+    ])
+    expect(slashSkillRows[0]?.value).toBe(`${ACP_EXTERNAL_SKILL_VALUE_PREFIX}adapter-review`)
 
-    // Picking a kept DSH utility (`model`) delegates to the original DSH command handler
-    const modelRow = rows.find((r) => r.name === 'model')!
+    // Picking an AGY skill inserts `/adapter-review `
     expect(
-      cmdSource.onPick({
-        candidate: modelRow,
+      skillSource.onPick({
+        candidate: slashSkillRows[0]!,
         session,
         position: 'leading',
         via: 'menu',
         action: 'pick',
         span: { start: 0, end: 1, draftRev: 1 },
       }),
-    ).toBe('handled')
-    expect(h.origCommandPick).toHaveBeenCalledOnce()
+    ).toEqual({ text: '/adapter-review ' })
 
-    // Space / Claim / Enter yield conflicting & external commands to session/prompt
+    // Picking an external command inserts `/plan `
+    expect(
+      cmdSource.onPick({
+        candidate: slashCmdRows[2]!,
+        session,
+        position: 'leading',
+        via: 'menu',
+        action: 'pick',
+        span: { start: 0, end: 1, draftRev: 1 },
+      }),
+    ).toEqual({ text: '/plan ' })
+    expect(slashCmdRows[2]!.value).toBe(`${ACP_EXTERNAL_COMMAND_VALUE_PREFIX}plan`)
+    expect(h.origCommandPick).not.toHaveBeenCalled()
+
+    // Space / Claim / Enter yield conflicting & external commands/skills to session/prompt
     const ac = new AbortController()
-    for (const token of ['/goal', '/plan', '/compact', '/permission', '/计划', '/压缩', '/swarm']) {
+    for (const token of ['/goal', '/plan', '/compact', '/permission', '/计划', '/压缩', '/swarm', '/adapter-review']) {
       expect(cmdSource.matchSpace?.(session, token)).toBeUndefined()
       expect(await cmdSource.matchClaim?.(session, token, ac.signal)).toBeUndefined()
       expect(await cmdSource.matchEnter?.(session, `${token} do work`, ac.signal, { attachments: 0 })).toBeUndefined()
     }
-    expect(h.origCommandSpace).not.toHaveBeenCalled()
-    expect(h.origCommandEnter).not.toHaveBeenCalled()
-
-    // Kept DSH commands (/model, /export) still resolve through DSH on Enter
-    expect(await cmdSource.matchEnter?.(session, '/model', ac.signal, { attachments: 0 })).toEqual({
-      claim: { line: '/model' },
-    })
   })
 
-  it('splits Codex commands vs $-prefixed Codex skills and supports searching with or without $', async () => {
-    const h = await createTriggerHarness({ provider: 'acp-codex' })
+  it('formats Codex $plugin:skill labels cleanly, omits skills from +, and inserts $skill without a leading /', async () => {
+    expect(formatExternalSkillLabel('$documents:documents')).toBe('documents')
+    expect(formatExternalSkillLabel('$presentations:Presentations')).toBe('presentations')
+    expect(formatExternalSkillLabel('$hatch-pet')).toBe('hatch-pet')
+    expect(formatExternalSkillLabel('$team-tools:deploy')).toBe('deploy')
+    expect(formatExternalSkillLabel('agy-customizations')).toBeUndefined()
+
+    const h = await createTriggerHarness({ provider: 'acp-codex', computerUse: false })
     h.followFrames.set('acp-codex', {
       connectionId: 'probe:acp-codex',
       commands: [
-        { name: 'review', description: 'Review uncommitted changes', inputHint: 'optional instructions' },
-        { name: '$imagegen', description: 'Generate or edit images' },
-        { name: '$skill-creator', description: 'Create or update a skill' },
+        {
+          name: 'review',
+          description: 'Review uncommitted changes',
+          inputHint: 'optional instructions',
+          kind: 'command',
+        },
+        { name: '$documents:documents', description: 'Word docx workflows', kind: 'skill', origin: 'agent' },
+        { name: '$hatch-pet', description: 'Custom pet workflow', kind: 'skill', origin: 'user' },
+        { name: '$skill-creator', description: 'Create or update a skill', kind: 'skill', origin: 'agent' },
       ],
     })
 
     const cmdSource = h.getCommandSource()
-    // Cold commandStore falls back to agentSessionFollow automatically
-    const rows = await cmdSource.candidates(session, baseReq())
-    expect(rows[0]).toMatchObject({
-      name: 'review',
-      description: 'Review uncommitted changes (optional instructions)',
-      section: 'Codex 指令',
-    })
-    expect(rows[1]).toMatchObject({
-      name: '$imagegen',
-      section: 'Codex 技能',
-    })
+    const skillSource = h.getSkillSource()
 
-    // Querying "imagegen" (without leading $) matches "$imagegen"
-    const searched = await cmdSource.candidates(session, { ...baseReq(), query: 'imagegen' })
-    expect(searched.map((r) => r.name)).toEqual(['$imagegen'])
-    expect(searched[0]?.section).toBeUndefined()
+    // `+` menu has only Session Tools + Codex commands (no `$` skills flooding `+`)
+    h.setLauncherMode(true)
+    const plusRows = await cmdSource.candidates(session, baseReq())
+    expect(plusRows.map((r) => r.name)).toEqual(['file', 'feedback', 'model', 'export', 'review'])
+
+    // `/` skill source renders Codex skills even when zero DSH host skills are enabled (`computerUse: false`)
+    h.setLauncherMode(false)
+    const skillRows = await skillSource.candidates(session, baseReq())
+    expect(skillRows.map((r) => ({ name: r.name, label: r.label, section: r.section }))).toEqual([
+      { name: '$documents:documents', label: 'documents', section: 'Codex 技能' },
+      { name: '$hatch-pet', label: 'hatch-pet', section: 'Codex 技能' },
+      { name: '$skill-creator', label: 'skill-creator', section: 'Codex 技能' },
+    ])
+
+    // Searching `/doc` or `/$doc` matches `$documents:documents`
+    const searchPlain = await skillSource.candidates(session, { ...baseReq(), query: 'doc' })
+    expect(searchPlain.map((r) => r.name)).toEqual(['$documents:documents'])
+    const searchDollar = await skillSource.candidates(session, { ...baseReq(), query: '$doc' })
+    expect(searchDollar.map((r) => r.name)).toEqual(['$documents:documents'])
+
+    // Picking a Codex `$` skill inserts `$documents:documents ` WITHOUT a leading slash `/$`
+    expect(
+      skillSource.onPick({
+        candidate: skillRows[0]!,
+        session,
+        position: 'leading',
+        via: 'menu',
+        action: 'pick',
+        span: { start: 0, end: 4, draftRev: 2 },
+      }),
+    ).toEqual({ text: '$documents:documents ' })
   })
 
   it('filters masked DSH skills and native .agents/skills duplicates in / skill menu while reacting to supplement toggles', async () => {
+    const dshSkillsWithDuplicates: readonly TriggerCandidateLike[] = [
+      ...BUILTIN_DSH_SKILL_ROWS,
+      { name: 'branch-session', description: 'Workspace .agents/skills duplicate' },
+      { name: 'skill-creator', description: 'Codex $skill-creator duplicate' },
+    ]
     const h = await createTriggerHarness({
       provider: 'acp-codex',
       computerUse: true,
+      dshSkills: dshSkillsWithDuplicates,
       settings: {
         acpSupplements: {
           office: false,
@@ -401,26 +484,34 @@ describe('installAcpInputTriggers', () => {
     h.commandStore.publish('s-1', 'acp-codex', {
       connectionId: 'probe:acp-codex',
       commands: [
-        { name: 'branch-session', description: 'Native duplicate' },
-        { name: '$skill-creator', description: 'Native $ duplicate' },
+        { name: '$branch-session', description: 'Native workspace skill', kind: 'skill', origin: 'workspace' },
+        { name: '$skill-creator', description: 'Native $ skill', kind: 'skill', origin: 'agent' },
       ],
     })
 
     const skillSource = h.getSkillSource()
     const initialSkills = await skillSource.candidates(session, baseReq())
-    // Only computer-use remains (office & dsh-doc are off; dsh-upgrade-plugin is always masked; branch-session & skill-creator are native duplicates)
-    expect(initialSkills.map((r) => r.name)).toEqual(['computer-use'])
+    // External Codex skills appear under "Codex 技能", followed by only computer-use under "DSH 宿主技能"
+    expect(initialSkills.map((r) => ({ name: r.name, section: r.section }))).toEqual([
+      { name: '$branch-session', section: 'Codex 技能' },
+      { name: '$skill-creator', section: 'Codex 技能' },
+      { name: 'computer-use', section: 'DSH 宿主技能' },
+    ])
 
-    // Enabling office + cordisInspect immediately exposes office and dsh-doc
+    // Enabling office + cordisInspect immediately exposes office and dsh-doc under "DSH 宿主技能"
     h.setSupplements({ office: true, cordisInspect: true })
     const updatedSkills = await skillSource.candidates(session, baseReq())
-    expect(updatedSkills.map((r) => r.name)).toEqual(['computer-use', 'dsh-doc', 'office'])
+    expect(updatedSkills.filter((r) => r.section === 'DSH 宿主技能').map((r) => r.name)).toEqual([
+      'computer-use',
+      'dsh-doc',
+      'office',
+    ])
 
     // Switching back to native DSH route restores the full unfiltered DSH command and skill lists
     h.setProvider('deepseek-account')
     const nativeCommands = await h.getCommandSource().candidates(session, baseReq())
     expect(nativeCommands).toEqual(STOCK_DSH_COMMAND_ROWS)
     const nativeSkills = await skillSource.candidates(session, baseReq())
-    expect(nativeSkills).toEqual(STOCK_DSH_SKILL_ROWS)
+    expect(nativeSkills).toEqual(dshSkillsWithDuplicates)
   })
 })

@@ -133,16 +133,19 @@ describe('session control owner lifecycle', () => {
   it('withholds live runtime commands from a foreign owner while restoring persisted commands once cold', async () => {
     const f = await fixture()
     try {
-      expect((await f.adapter.agentSessionSnapshot('controls')).nativeCommands).toEqual(f.runtime.nativeCommands)
+      expect((await f.adapter.agentSessionSnapshot('controls')).nativeCommands).toEqual({
+        connectionId: 'this-connection',
+        commands: [{ name: 'plan', description: 'Native plan', kind: 'command' }],
+      })
       expect(await f.sidecar.readOptionSnapshot('controls' as never)).toMatchObject({
-        commands: [{ name: 'plan', description: 'Native plan' }],
+        commands: [{ name: 'plan', description: 'Native plan', kind: 'command' }],
       })
       const previous = f.replaceSession()
       expect((await f.adapter.agentSessionSnapshot('controls')).nativeCommands).toBeUndefined()
       await f.adapter.disposeSession(previous)
       expect((await f.adapter.agentSessionSnapshot('controls')).nativeCommands).toEqual({
         connectionId: expect.stringMatching(/^snapshot:/),
-        commands: [{ name: 'plan', description: 'Native plan' }],
+        commands: [{ name: 'plan', description: 'Native plan', kind: 'command' }],
       })
     } finally {
       await f.cleanup()

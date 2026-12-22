@@ -607,10 +607,22 @@ export interface AcpAgentModeView {
   readonly description?: string | null
 }
 
+export type AcpNativeCommandKind = 'command' | 'skill'
+
+export type AcpNativeCommandOrigin = 'workspace' | 'user' | 'agent'
+
+export interface AcpNativeCommandEntry {
+  readonly name: string
+  readonly description: string
+  readonly inputHint?: string
+  readonly kind?: AcpNativeCommandKind
+  readonly origin?: AcpNativeCommandOrigin
+}
+
 /** A whole-list announcement from this connected conversation's Agent. Never restored from disk or discovery. */
 export interface AcpNativeCommandDirectory {
   readonly connectionId: string
-  readonly commands: readonly { readonly name: string; readonly description: string; readonly inputHint?: string }[]
+  readonly commands: readonly AcpNativeCommandEntry[]
 }
 
 /** A composer requesting pre-binding discovery must name its selected route. */

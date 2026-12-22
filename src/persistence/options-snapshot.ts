@@ -83,6 +83,8 @@ export interface AcpOptionsSnapshotRecord {
     readonly name: string
     readonly description: string
     readonly inputHint?: string
+    readonly kind?: 'command' | 'skill'
+    readonly origin?: 'workspace' | 'user' | 'agent'
   }[]
 }
 
@@ -163,10 +165,15 @@ function snapshotCommandsOf(commands: SnapshotCommands | undefined): SnapshotCom
       typeof entry.inputHint === 'string' && entry.inputHint.trim().length > 0
         ? snapshotField(entry.inputHint.trim())
         : undefined
+    const kind = entry.kind === 'command' || entry.kind === 'skill' ? entry.kind : undefined
+    const origin =
+      entry.origin === 'workspace' || entry.origin === 'user' || entry.origin === 'agent' ? entry.origin : undefined
     normalized.push({
       name,
       description,
       ...(hint === undefined ? {} : { inputHint: hint }),
+      ...(kind === undefined ? {} : { kind }),
+      ...(origin === undefined ? {} : { origin }),
     })
   }
   return normalized
@@ -290,10 +297,15 @@ export function acpOptionsSnapshotOf(
   while (JSON.stringify(record).length > ACP_SNAPSHOT_TOTAL_CODE_UNITS) {
     // Trim auxiliary slash-command metadata before dropping any session control, mode, or usage fact.
     if (record.commands !== undefined) {
-      if (record.commands.some((cmd) => cmd.description.length > 64 || cmd.inputHint !== undefined)) {
+      if (
+        record.commands.some(
+          (cmd) => cmd.description.length > 64 || cmd.inputHint !== undefined || cmd.origin !== undefined,
+        )
+      ) {
         const compactCommands = record.commands.map((cmd) => ({
           name: cmd.name,
           description: cmd.description.length > 64 ? cmd.description.slice(0, 64) : cmd.description,
+          ...(cmd.kind === 'skill' ? { kind: 'skill' as const } : {}),
         }))
         record = build(record.options, record.modes, record.contextUsage, compactCommands)
         continue
@@ -517,10 +529,21 @@ export function toOptionsSnapshotRecord(raw: unknown): AcpOptionsSnapshotRecord 
           rawCommand.inputHint.length > ACP_SNAPSHOT_FIELD_MAX)
       )
         return undefined
+      if (rawCommand.kind !== undefined && rawCommand.kind !== 'command' && rawCommand.kind !== 'skill')
+        return undefined
+      if (
+        rawCommand.origin !== undefined &&
+        rawCommand.origin !== 'workspace' &&
+        rawCommand.origin !== 'user' &&
+        rawCommand.origin !== 'agent'
+      )
+        return undefined
       parsedCommands.push({
         name: rawCommand.name,
         description: rawCommand.description,
         ...(rawCommand.inputHint === undefined ? {} : { inputHint: rawCommand.inputHint }),
+        ...(rawCommand.kind === undefined ? {} : { kind: rawCommand.kind }),
+        ...(rawCommand.origin === undefined ? {} : { origin: rawCommand.origin }),
       })
     }
     commands = parsedCommands
