@@ -51,7 +51,7 @@ export {
 export { acpCanonicalHash16 } from './sidecar-values.ts'
 import { AuditReader, type ACP_SIDECAR_SCHEMA_VERSION } from './audit-reader.ts'
 export { ACP_SIDECAR_SCHEMA_VERSION } from './audit-reader.ts'
-import { migrateSidecarSchema } from './sidecar-schema.ts'
+import { migrateSidecarSchema, purgeActivitySql } from './sidecar-schema.ts'
 import {
   acpCanonicalHash16,
   assertSafeSessionId,
@@ -1960,10 +1960,7 @@ class SidecarStore implements AcpSidecar {
       this.drainQueue()
       const db = this.openIfExists()
       if (db === undefined) return Promise.resolve({ deletedRows: 0, reclaimedBytes: 0 })
-      const diskBytes = () =>
-        (statSync(this.dbPath, { throwIfNoEntry: false })?.size ?? 0) +
-        (statSync(`${this.dbPath}-wal`, { throwIfNoEntry: false })?.size ?? 0)
-      const beforeBytes = diskBytes()
+      const beforeBytes = this.databaseBytes()
       const hasTable = (name: string): boolean =>
         db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(name) !== undefined
       const hasColumn = (table: string, column: string): boolean =>
@@ -1983,10 +1980,7 @@ class SidecarStore implements AcpSidecar {
         const addChanges = (changes: number | bigint): void => {
           count += Number(changes)
         }
-        addChanges(
-          db.prepare('DELETE FROM activity_journal WHERE dsh_session_id = ? OR owner_dsh_session_id = ?').run(id, id)
-            .changes,
-        )
+        addChanges(db.prepare(purgeActivitySql).run(id, id).changes)
         if (hasLegacyActivity) {
           addChanges(
             db
@@ -2029,17 +2023,8 @@ class SidecarStore implements AcpSidecar {
       if (deletedRows > 0) {
         this.activity.dropSessionSubscribers(sessionId)
       }
-      if (deletedRows > 0 && options?.vacuum !== false && !db.isTransaction) {
-        try {
-          db.exec('PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE)')
-          this.chmodWalFiles()
-        } catch (error: unknown) {
-          this.warn(
-            `dsh-acp sidecar: physical space reclamation after session purge did not complete (${errorMessage(error)})`,
-          )
-        }
-      }
-      const afterBytes = diskBytes()
+      if (deletedRows > 0 && options?.vacuum !== false && !db.isTransaction) this.reclaimSpace(db)
+      const afterBytes = this.databaseBytes()
       return Promise.resolve({
         deletedRows,
         reclaimedBytes: Math.max(0, beforeBytes - afterBytes),
@@ -2049,22 +2034,32 @@ class SidecarStore implements AcpSidecar {
     }
   }
 
+  private databaseBytes(): number {
+    return (
+      (statSync(this.dbPath, { throwIfNoEntry: false })?.size ?? 0) +
+      (statSync(`${this.dbPath}-wal`, { throwIfNoEntry: false })?.size ?? 0)
+    )
+  }
+
+  // Always outside the logical purge transaction. A failed checkpoint must
+  // never invite a repeat of a confirmed remote deletion.
+  private reclaimSpace(db: DatabaseSync): void {
+    try {
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE)')
+      this.chmodWalFiles()
+    } catch (error: unknown) {
+      this.warn(`dsh-acp sidecar: physical space reclamation did not complete (${errorMessage(error)})`)
+    }
+  }
+
   vacuum(): Promise<number> {
     try {
       this.drainQueue()
       const db = this.openIfExists()
       if (db === undefined || db.isTransaction) return Promise.resolve(0)
-      const diskBytes = () =>
-        (statSync(this.dbPath, { throwIfNoEntry: false })?.size ?? 0) +
-        (statSync(`${this.dbPath}-wal`, { throwIfNoEntry: false })?.size ?? 0)
-      const beforeBytes = diskBytes()
-      try {
-        db.exec('PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE)')
-        this.chmodWalFiles()
-      } catch (error: unknown) {
-        this.warn(`dsh-acp sidecar: physical space reclamation did not complete (${errorMessage(error)})`)
-      }
-      const afterBytes = diskBytes()
+      const beforeBytes = this.databaseBytes()
+      this.reclaimSpace(db)
+      const afterBytes = this.databaseBytes()
       return Promise.resolve(Math.max(0, beforeBytes - afterBytes))
     } catch (error: unknown) {
       return Promise.reject(error instanceof Error ? error : new Error(errorMessage(error)))

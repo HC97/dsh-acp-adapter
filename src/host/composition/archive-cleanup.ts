@@ -1,5 +1,5 @@
 /**
- * Host-linked capability inspection and archive-linked external session + sidecar cleanup
+ * Archive-linked external session and sidecar cleanup
  * (including retroactive sweep of previously archived sessions when `cleanOnArchive` is enabled).
  */
 /// <reference types="node" />
@@ -9,8 +9,7 @@ import type { Readable } from 'node:stream'
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
-import { accountUsageProvider } from '../../contract/account-usage.ts'
-import type { AcpHostLinkedCapabilitiesView } from '../../contract/remote.ts'
+import { isDirectAntigravityLaunch } from '../../contract/agent-config.ts'
 import type { AcpLogFields } from '../../domain/observability/logging.ts'
 import { buildAcpSpawnPlan } from '../../domain/policy/sandbox.ts'
 import { acpRouteId, type AcpAgentConfig } from '../../domain/session/agent-config.ts'
@@ -25,7 +24,6 @@ import { stopSubprocess } from '../../runtime/process/cleanup.ts'
 import type { SubprocessSeam, SubprocessSeamResolution } from '../../runtime/process/subprocess.ts'
 import { windowsAgentCommand } from '../../runtime/process/windows-npm-launch.ts'
 import { handoffWorkspaces } from '../handoff/destination.ts'
-import { HOST_MCP_RESOURCE_TOOLS } from '../tools/supplement-policy.ts'
 
 interface ArchiveEventPayload {
   readonly sessionId: SessionId
@@ -51,48 +49,6 @@ function alreadyAbsent(message: string, id: string): boolean {
 /** Reject empty strings, path separators, whitespace, and leading `-` flags before passing a session id to a CLI. */
 export function isSafeExternalSessionId(value: string): boolean {
   return SAFE_EXTERNAL_SESSION_ID_RE.test(value)
-}
-
-/**
- * Inspect the current DSH host service & tool state for capabilities that automatically
- * ride on the DSH host's own toggles when running ACP conversations.
- */
-export function readHostLinkedCapabilities(ctx: Context): AcpHostLinkedCapabilitiesView {
-  const holder = ctx as Context & { get?(name: string, strict?: boolean): unknown }
-  const getOptional = (name: string): unknown => {
-    try {
-      return typeof holder.get === 'function' ? holder.get(name, false) : undefined
-    } catch {
-      return undefined
-    }
-  }
-  const names = new Set<string>()
-  try {
-    const tools = getOptional('tools') as { getAll?: () => readonly { readonly name: string }[] } | undefined
-    for (const tool of tools?.getAll?.() ?? []) {
-      if (typeof tool?.name === 'string') names.add(tool.name)
-    }
-  } catch {
-    /* tool root may be unavailable or reloading */
-  }
-  let externalMcpToolCount = 0
-  let hasForgeTool = false
-  for (const name of names) {
-    if (name.startsWith('mcp__')) externalMcpToolCount += 1
-    if (name.startsWith('forge_')) hasForgeTool = true
-  }
-  const hasMcpResourceTool = [...HOST_MCP_RESOURCE_TOOLS].some((name) => names.has(name))
-  return {
-    // cua_run_code is scoped to an Agent. The provider itself is mounted
-    // only while the host preference is enabled.
-    computerUse:
-      names.has('cua_run_code') ||
-      (getOptional('computerUse') as { providerName?: string } | undefined)?.providerName === 'dsh-cua',
-    forge: hasForgeTool || Boolean(getOptional('forge') ?? getOptional('forgePanel')),
-    worktree: names.has('enter_worktree') || names.has('exit_worktree') || Boolean(getOptional('worktrees')),
-    externalMcpToolCount,
-    mcpResources: hasMcpResourceTool,
-  }
 }
 
 function collectBoundedText(stream: Readable | undefined, maxBytes = 8192): Promise<string> {
@@ -188,21 +144,25 @@ async function openColdAcpConnection(
   }
 }
 
-/** Reuse a negotiated connection only inside the same profile installation, launch and directory. */
+// A sweep awaits each deletion before starting the next. Retain only its most
+// recent idle connection, and close it before entering a different directory.
 class ColdAcpDeletePool {
-  private readonly entries = new Map<string, AcpClientConnection>()
+  private idle?: { key: string; connection: AcpClientConnection }
   async connect(seam: SubprocessSeam, profile: AcpAgentConfig, target: AcpBindingRecord, signal: AbortSignal) {
     const key = JSON.stringify([target.profileId, target.launchFingerprint, target.canonicalCwd])
-    const previous = this.entries.get(key)
-    if (previous && !previous.isClosed && previous.isTransportAvailable) return previous
-    if (previous) await previous.close().catch(() => undefined)
+    const previous = this.idle
+    if (previous?.key === key && !previous.connection.isClosed && previous.connection.isTransportAvailable)
+      return previous.connection
+    if (previous) await this.close()
+    signal.throwIfAborted()
     const connection = await openColdAcpConnection(seam, profile, target.canonicalCwd, signal)
-    this.entries.set(key, connection)
+    this.idle = { key, connection }
     return connection
   }
-  async closeAll() {
-    await Promise.allSettled([...this.entries.values()].map((c) => c.close()))
-    this.entries.clear()
+  async close() {
+    const previous = this.idle
+    delete this.idle
+    if (previous) await previous.connection.close().catch(() => undefined)
   }
 }
 
@@ -389,7 +349,7 @@ export function installArchiveSessionCleanup(
       !dispatched &&
       !confirmed &&
       current() &&
-      accountUsageProvider(profileId, profile) === 'antigravity'
+      isDirectAntigravityLaunch(profileId, profile)
     ) {
       if (await runAntigravityConversationClean(seam, profile, external, signal, cwd, claimCold)) outcome = 'deleted'
     }
@@ -418,7 +378,7 @@ export function installArchiveSessionCleanup(
         return undefined
       })
       .finally(async () => {
-        if (!shared) await pool.closeAll()
+        if (!shared) await pool.close()
         attempts.delete(id)
       })
     attempts.set(id, { controller, done: result.then(() => {}) })
@@ -442,7 +402,7 @@ export function installArchiveSessionCleanup(
               if (archived.has(id)) rows += (await start(id, pool))?.deletedRows ?? 0
             }
           } finally {
-            await pool.closeAll()
+            await pool.close()
           }
           if (rows && !closed && deps.isEnabled()) await deps.sidecar.vacuum()
         }

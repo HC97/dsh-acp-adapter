@@ -1,4 +1,6 @@
 import { UncommittedWithdrawals } from '../../../src/persistence/uncommitted-withdrawals.ts'
+import { DatabaseSync } from 'node:sqlite'
+import { migrateSidecarSchema, purgeActivitySql } from '../../../src/persistence/sidecar-schema.ts'
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -41,6 +43,35 @@ function sampleBinding(profileId: string, agentSessionId: string): AcpBindingDat
 }
 
 describe('sidecar session purge and online SQLite space reclamation', () => {
+  it('indexes both direct and projected activities on upgrade without dropping unrelated rows', () => {
+    const db = new DatabaseSync(':memory:')
+    try {
+      const migrate = () =>
+        migrateSidecarSchema(db, (message) => {
+          throw new Error(message)
+        })
+      migrate()
+      db.exec('DROP INDEX activity_by_owner')
+      const insert = db.prepare(
+        'INSERT INTO activity_journal(dsh_session_id,owner_dsh_session_id,revision_seq,activity_id,prompt_anchor_message_id,activity_seq,time,kind,status,presentation) VALUES(?,?,1,?,?,?,?,?,?,?)',
+      )
+      for (const [id, owner] of [
+        ['parent', 'parent'],
+        ['projected', 'parent'],
+        ['other', 'other'],
+      ] as const)
+        insert.run(id, owner, 'a', 'p', 1, 1, 'tool', 'done', '{}')
+      migrate()
+      migrate()
+      const sql = purgeActivitySql
+      const plan = db.prepare('EXPLAIN QUERY PLAN ' + sql).all('parent', 'parent')
+      expect(plan.some((r) => String(r.detail).includes('activity_by_owner'))).toBe(true)
+      expect(db.prepare(sql).run('parent', 'parent').changes).toBe(2)
+      expect(db.prepare('SELECT dsh_session_id FROM activity_journal').all()).toEqual([{ dsh_session_id: 'other' }])
+    } finally {
+      db.close()
+    }
+  })
   it.each(['claim', 'purge'])('requires outstanding permission withdrawals to settle before %s', async (phase) => {
     const root = mkdtempSync(join(tmpdir(), 'dsh-archive-audit-'))
     const memory = new UncommittedWithdrawals()

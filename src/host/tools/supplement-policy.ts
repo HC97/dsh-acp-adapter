@@ -25,8 +25,6 @@ export {
   type VerifiedHostToolAutoApprovalScope,
 }
 
-export { HOST_MCP_RESOURCE_TOOLS } from '../../contract/supplements.ts'
-
 /** Runtime and user-configured inputs governing the ACP route-level three-layer tool whitelist. */
 export interface AcpSupplementPolicyState {
   readonly runtime: AcpAgentId | undefined

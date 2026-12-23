@@ -170,6 +170,38 @@ export function runtimeForCatalogId(id: string): AcpAgentId | undefined {
   return ACP_AGENT_IDS.find((runtime) => RUNTIME_REGISTRY_IDS[runtime] === id)
 }
 
+export function absoluteLaunchPath(value: string, platform?: string): boolean {
+  const windows = /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/.test(value)
+  return platform === 'win32' ? windows : value.startsWith('/') || (platform === undefined && windows)
+}
+
+/** Match the direct CLI form shared by billing and conversation cleanup.
+ * Never infer this from catalog metadata, wrappers or relative paths. */
+export function isDirectAntigravityLaunch(
+  id: string,
+  config: {
+    readonly command: string
+    readonly args?: readonly string[] | undefined
+    readonly runtime?: AcpConfiguredRuntime | undefined
+  },
+  platform?: string,
+): boolean {
+  if (
+    retiredAgentReason(id, config) !== undefined ||
+    (/[\\/]/.test(config.command) && !absoluteLaunchPath(config.command, platform))
+  )
+    return false
+  const runtime = effectiveRuntimeOf(id, config)
+  const file = config.command.split(/[\\/]/).at(-1)?.toLowerCase()
+  const args = Array.isArray(config.args) ? config.args : []
+  return (
+    (runtime === undefined || runtime === 'antigravity') &&
+    (file === 'agy' || (file === 'agy.exe' && (platform === undefined || platform === 'win32'))) &&
+    args[0] === 'acp' &&
+    (args.length === 1 || (args.length === 2 && args[1] === '--stdio'))
+  )
+}
+
 export function isLocalOpenCodeProfile(
   profile: { readonly command: string; readonly args?: readonly string[] | undefined },
   includeNpmShim = false,

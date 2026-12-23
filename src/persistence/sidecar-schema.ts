@@ -217,8 +217,20 @@ function ensureActivityJournalOptionalColumns(db: DatabaseSync): void {
   })
 }
 
+// Foreign-owner rows are projections. Ordinary rows are already covered by
+// the session key. Use this predicate in both the partial index and purge.
+const projectedOwner = 'owner_dsh_session_id IS NOT dsh_session_id'
+export const purgeActivitySql = `DELETE FROM activity_journal
+ WHERE dsh_session_id = ? OR (owner_dsh_session_id = ? AND ${projectedOwner})`
+
 function ensureActivityJournalIndexes(db: DatabaseSync): void {
   const indexes = [
+    // Purging a parent also removes its projected child activities. The existing
+    // dsh_session_id-leading indexes cannot serve the owner arm of that OR.
+    {
+      name: 'activity_by_owner',
+      create: `CREATE INDEX IF NOT EXISTS activity_by_owner ON activity_journal(owner_dsh_session_id) WHERE ${projectedOwner}`,
+    },
     {
       name: 'activity_session_id_revision_desc',
       create:

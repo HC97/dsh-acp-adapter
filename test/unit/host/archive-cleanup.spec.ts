@@ -8,11 +8,8 @@ import { PassThrough } from 'node:stream'
 import { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { describe, expect, it, vi } from 'vitest'
-import {
-  installArchiveSessionCleanup,
-  isSafeExternalSessionId,
-  readHostLinkedCapabilities,
-} from '../../../src/host/composition/archive-cleanup.ts'
+import { installArchiveSessionCleanup, isSafeExternalSessionId } from '../../../src/host/composition/archive-cleanup.ts'
+import { readHostLinkedCapabilities } from '../../../src/host/composition/host-capabilities.ts'
 import { type AcpAgentConfig } from '../../../src/domain/session/agent-config.ts'
 import type { SubprocessSeam } from '../../../src/runtime/process/subprocess.ts'
 
@@ -325,7 +322,31 @@ describe('host-linked capability reader and archive-linked session cleanup', () 
     expect(f.purged).toHaveBeenCalledTimes(deleted ? 1 : 0)
   })
 
-  it('retroactively sweeps previously archived sessions in one shared ACP connection + one final VACUUM while leaving active sessions untouched', async () => {
+  it.each([
+    ['agy-wrapper', ['acp']],
+    ['./agy', ['acp']],
+    ['agy', ['acp', '--profile', 'other']],
+    ['agy', ['--login']],
+  ] as const)('does not send conversation cleanup to %s %j', async (command, args) => {
+    const profile = { ...agy, command, args: [...args] }
+    const spawned: string[][] = []
+    const f = rig({
+      live: async () => 'not-advertised',
+      target: binding('antigravity', profile, 'first'),
+      profile,
+      seam: fakeCliSubprocessSeam(spawned),
+    })
+    await f.emit('first')
+    await f.settle()
+    expect(f.live).toHaveBeenCalledOnce()
+    expect(spawned).toEqual([])
+    expect(f.claimed).not.toHaveBeenCalled()
+    expect(f.purged).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])('sweeps serially and vacuums once, changing directory %s', async (changeDirectory) => {
+    let liveProcesses = 0,
+      peak = 0
     const ctx = new Context()
     const spawnedAcpServers: string[][] = []
     const spawnedCliCleanups: string[][] = []
@@ -355,6 +376,7 @@ describe('host-linked capability reader and archive-linked session cleanup', () 
         }
         // Fake NDJSON ACP server advertising sessionCapabilities.delete + close
         spawnedAcpServers.push([...spec.argv])
+        peak = Math.max(peak, ++liveProcesses)
         const stdin = new PassThrough()
         const stdout = new PassThrough()
         const stderr = new PassThrough()
@@ -391,7 +413,11 @@ describe('host-linked capability reader and archive-linked session cleanup', () 
             }
           }
         })
+        let closed = false
         const finish = () => {
+          if (closed) return
+          closed = true
+          liveProcesses--
           stdout.end()
           stderr.end()
           resolveDone({ exitCode: 0, signal: null })
@@ -480,7 +506,15 @@ describe('host-linked capability reader and archive-linked session cleanup', () 
         readLatestBinding: async (id) => {
           const t = targets.get(id)
           return t
-            ? { status: 'ok', binding: binding(t.profileId, profiles[t.profileId] ?? codexProfile, t.acpSessionId) }
+            ? {
+                status: 'ok',
+                binding: {
+                  ...binding(t.profileId, profiles[t.profileId] ?? codexProfile, t.acpSessionId),
+                  ...(changeDirectory && id === 'session-old-codex-3'
+                    ? { canonicalCwd: realpathSync.native('src') }
+                    : {}),
+                },
+              }
             : undefined
         },
         archiveDeletionStatus: () => undefined,
@@ -511,8 +545,9 @@ describe('host-linked capability reader and archive-linked session cleanup', () 
       handle.requestSweep()
       await vi.waitFor(() => expect(vacuum).toHaveBeenCalledTimes(1))
 
-      // Both historical Codex sessions were deleted over a SINGLE spawned codex-acp server process!
-      expect(spawnedAcpServers).toEqual([['codex-acp']])
+      expect(spawnedAcpServers).toEqual(changeDirectory ? [['codex-acp'], ['codex-acp']] : [['codex-acp']])
+      expect(peak).toBe(1)
+      expect(liveProcesses).toBe(0)
       expect(deletedOverAcp).toEqual(['codex-old-2', 'codex-old-3'])
       // Historical Antigravity session was deleted via official CLI
       expect(spawnedCliCleanups).toEqual([['agy', 'conversations', 'clean', '--yes', 'agy-old-1']])

@@ -1,5 +1,7 @@
 import {
   effectiveRuntimeOf,
+  isDirectAntigravityLaunch,
+  absoluteLaunchPath,
   isLocalDevinProfile,
   isLocalOpenCodeProfile,
   retiredAgentReason,
@@ -24,11 +26,6 @@ export function accountPreviewExpiresAt(view: AcpAccountUsageView): number {
   )
 }
 
-function absolutePath(value: string, platform?: string): boolean {
-  const windows = /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/.test(value)
-  return platform === 'win32' ? windows : value.startsWith('/') || (platform === undefined && windows)
-}
-
 /** Identify a direct CLI profile. The Host also checks its local execution and terminal capabilities. */
 export function accountUsageProvider(
   id: string,
@@ -42,7 +39,7 @@ export function accountUsageProvider(
   inherited?: Readonly<Record<string, string | undefined>>,
 ): AcpAccountProvider | undefined {
   // A relative path belongs to the Agent's workspace. A settings-page query has no such cwd.
-  if (/[\\/]/.test(config.command) && !absolutePath(config.command, platform)) return undefined
+  if (/[\\/]/.test(config.command) && !absoluteLaunchPath(config.command, platform)) return undefined
   if (retiredAgentReason(id, config)) return undefined
   const args = Array.isArray(config.args) ? config.args : []
   const env = config.env && typeof config.env === 'object' ? config.env : {}
@@ -70,17 +67,11 @@ export function accountUsageProvider(
     if (['DEFAULT_AUTH_REQUEST', 'MODEL_PROVIDER', 'CODEX_CONFIG'].some(envValue)) return undefined
     const home = envValue('CODEX_HOME')
     const binary = envValue('CODEX_PATH')
-    if (home && !absolutePath(home, platform)) return undefined
-    if (binary && /[\\/]/.test(binary) && !absolutePath(binary, platform)) return undefined
+    if (home && !absoluteLaunchPath(home, platform)) return undefined
+    if (binary && /[\\/]/.test(binary) && !absoluteLaunchPath(binary, platform)) return undefined
     return 'codex'
   }
-  if (
-    (runtime === undefined || runtime === 'antigravity') &&
-    (file === 'agy' || (file === 'agy.exe' && (platform === undefined || platform === 'win32'))) &&
-    args[0] === 'acp' &&
-    (args.length === 1 || (args.length === 2 && args[1] === '--stdio'))
-  )
-    return 'antigravity'
+  if (isDirectAntigravityLaunch(id, config, platform)) return 'antigravity'
   return undefined
 }
 
