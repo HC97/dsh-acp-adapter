@@ -16,11 +16,13 @@ For ACP models, use the Agent mode menu. The adapter can answer verified built-i
 - **`auto` / `agent` and higher autonomous modes**: Stateful built-in host supplements (`cua_run_code`, `schedule_create`, `schedule_edit`, `create_agent_session`, `enter_worktree`, `exit_worktree`, `forge_*`) are approved per call so DSH’s own safeguards (such as CUA per-application and system-input consent, host switches and execution guards) govern without redundant ACP popups; switching down to `default`, `accept-edits`, `workspace-write`, `plan` or `read-only` immediately restores ACP permission prompts on the next call.
 - **External `mcp__*` connectors**: Third-party MCP connector tools forwarded by the host are never auto-approved by the adapter.
 
-| Action                                      | Scope                                                                                                                                                                                               |
-| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Choose an advertised mode in the Agent menu | The Agent decides which of its own tools can run and when to request ACP permission.                                                                                                                |
-| Change the DSH permission preset            | Changes the sandbox and approval policy for DSH tools. Use the Host permission settings. The ACP composer yields `/permission` to the external Agent, so typing it does not change the Host preset. |
-| Allow one ACP request                       | Replies to that request. A subsequent DSH tool call through the bridge still passes the DSH tool directory, sandbox and execution checks.                                                           |
+| Action                                          | Scope                                                                                                                                     |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Choose an advertised mode in the Agent menu     | The Agent decides which of its own tools can run and when to request ACP permission.                                                      |
+| Settings → General → Default session permission | Applies only to new sessions. Existing sessions keep their DSH sandbox and approval preset.                                               |
+| Allow one ACP request                           | Replies to that request. A subsequent DSH tool call through the bridge still passes the DSH tool directory, sandbox and execution checks. |
+
+The ACP composer hides the native DSH permission picker for the current session. Typing `/permission` here does not change the current DSH permission preset and may send the text to the external Agent. To use a new default, set it first and start a new session.
 
 DSH defaults to `ask`. The `never` policy immediately rejects requests requiring native approval. The `danger-full-access` preset combines a permissive sandbox with `never`. Operations requiring no approval may still run. Choosing ACP preserves the DSH permission preset.
 

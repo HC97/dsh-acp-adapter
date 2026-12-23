@@ -4,6 +4,20 @@
 
 This log also covers release candidates. Check [GitHub Releases](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter/releases) for published installation commands, dates and package checksums.
 
+## 0.3.0-rc.4.15
+
+### 中文
+
+- 修复原生输入菜单卸载和重载后残留、旧查询覆盖新命令的问题。跳过无法完整解析头部的本地技能。额度快照在重置时间或缓存到期时失效，页面不会为此自动刷新请求。
+- 统一工具桥的步骤准入和补充工具策略。Office 继续对外部 Agent 隐藏。清理旧版额度轮询、无用的文案和样式，保留历史记录兼容路径。
+- 拆分会话提示、插话、终态和本地结算职责。归档按索引清理跨会话活动，扫描不同工作目录时及时关闭闲置连接。保留回执核对和共享草稿保护。
+
+### English
+
+- Fixed native menu registration across reloads and prevented late queries from replacing newer commands. Local discovery skips skills with incomplete or invalid headers. Quota snapshots expire at reset or cache expiry without polling.
+- Unified step admission and supplement policy in the tool bridge. Office remains hidden from external Agents. Removed obsolete quota polling, unused strings and styles while preserving historical records.
+- Separated prompt preparation, steering, turn outcomes and local settlement. Archive cleanup indexes cross-session activities and closes idle connections when switching workspaces. Receipt checks and shared draft protection remain in place.
+
 ## 0.3.0-rc.4.14
 
 ### 中文
