@@ -69,6 +69,7 @@ Context usage, speed and token totals are separate from subscription limits. Tot
 <details>
 <summary>Account isolation and data sources</summary>
 
+- When a manual refresh finds no account data, the Host may query the sole idle bound connection for supported sign-in or quota information. Only sanitized quota periods and percentages are shown. Balances from different sources stay separate. Account and quota notifications invalidate Host previews. Refresh an open page to see changes.
 - Devin, Codex and Antigravity can reuse a Host memory preview for the same profile. Devin and Codex verify the sign-in file revision on preview. Antigravity uses memory caching. The page expires a snapshot at the first window reset or after ten minutes without polling. Refresh after switching accounts.
 - Devin checks `auth status` and the standard `devin/credentials.toml`. Usage requests go only to `https://server.codeium.com` using Host proxy settings with redirects blocked. The user, team and plan must match. Only a temporary transport failure with all three still verified can retain a stale value with a warning. On-demand balances are signed USD amounts. For custom logins or failed queries, check [Devin usage](https://app.devin.ai/settings/usage).
 - Codex takes the plan from the ChatGPT quota response and can fall back to the current account response on failure. Claude Agent’s `get_usage` and OpenCode’s `experimental.usage.limits` send no chat prompt.

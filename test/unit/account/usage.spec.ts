@@ -788,3 +788,49 @@ it('keeps automatic queries out of Claude, OpenCode, Antigravity and CodeBuddy, 
     await reader.close()
   }
 })
+
+it('uses only a manual, still-authorized connection for missing CLI data and discards a changed account', async () => {
+  let epoch = 0
+  let ownerActive = true
+  const waiting = Promise.withResolvers<void>()
+  const began = Promise.withResolvers<void>()
+  const readPeerAccount = vi.fn(async () => {
+    began.resolve()
+    await waiting.promise
+    return {
+      isCurrent: () => ownerActive,
+      authentication: 'authenticated' as const,
+      windows: [{ minutes: 300, remainingPercent: 83, resetsAt: null }],
+    }
+  })
+  const reader = new AccountUsageService(
+    {
+      ok: true,
+      seam: { localExecution: true, spawn: () => cliOutput('invalid'), resolveExecutable: async (cmd) => cmd },
+    },
+    () => new Map([['agy', agy]]),
+    'darwin',
+    undefined,
+    () => ({ accountRevision: epoch, readPeerAccount }),
+  )
+  onTestFinished(() => reader.close())
+  await reader.read('agy', false, true)
+  await reader.read('agy', false, false, true)
+  expect(readPeerAccount).not.toHaveBeenCalled()
+  await reader.read('agy', true)
+  expect(readPeerAccount).not.toHaveBeenCalled()
+  const first = reader.read('agy', true, false, false, () => {}, true)
+  await began.promise
+  expect((await reader.read('agy', true)).windows).toEqual([])
+  epoch++
+  waiting.resolve()
+  expect(await first).toMatchObject({ windows: [] })
+  expect(await reader.read('agy', true, false, false, () => {}, true)).toMatchObject({
+    status: 'partial',
+    source: 'acp',
+    windows: [{ remainingPercent: 83 }],
+  })
+  ownerActive = false
+  expect((await reader.read('agy', true, false, false, () => {}, true)).windows).toEqual([])
+  expect((await reader.read('agy', false, true)).windows).toEqual([])
+})

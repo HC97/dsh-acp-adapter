@@ -69,6 +69,7 @@ DSH 管理输入、会话和宿主工具。外部 Agent 负责模型、上下文
 <details>
 <summary>账户隔离与数据来源</summary>
 
+- 只有点击刷新且原查询缺少数据时，宿主才会尝试从唯一空闲的已绑定连接读取其支持的认证状态或额度。只显示脱敏的额度时段和百分比，不拼接其他来源的余额。连接上报账户或额度变化后，宿主预览缓存失效。已打开的页面请手动刷新。
 - Devin、Codex 和 Antigravity 可复用同一配置的宿主内存预览。Devin 和 Codex 在预读时核对登录文件版本，Antigravity 使用内存缓存。页面在额度窗口重置或查询满 10 分钟时让快照过期，不后台轮询。切换登录后请手动刷新。
 - Devin 通过 `auth status` 和标准目录的 `devin/credentials.toml` 核实本机登录。额度查询通过宿主代理策略访问固定的 `https://server.codeium.com`，禁止重定向。仅用户、团队和套餐匹配时显示数据。只有三者仍匹配的临时通信失败才保留旧值并标记更新失败。按需余额以美元显示，保留正负号。自定义登录或查询失败时请到 [Devin 用量页](https://app.devin.ai/settings/usage) 核对。
 - Codex 从 ChatGPT 额度响应读取套餐，失败时可保留本次账户查询确认的套餐。Claude Agent 的 `get_usage` 和 OpenCode 的 `experimental.usage.limits` 不发送聊天提示。

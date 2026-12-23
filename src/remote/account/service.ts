@@ -24,7 +24,7 @@ interface AccountEntry {
   snapshot?: { revision: string; loginDigest: string | undefined; value: AcpAccountUsageView }
   // Failed automatic checks share only their cooldown, never account data.
   failure?: { revision: string; at: number }
-  pending?: { promise: Promise<AcpAccountUsageView>; request: AccountRead }
+  pending?: { allowPeer: boolean; promise: Promise<AcpAccountUsageView>; request: AccountRead }
   stop: AbortController
 }
 
@@ -55,6 +55,9 @@ export class AccountUsageService {
     private readonly profiles: () => ReadonlyMap<string, AcpAgentConfig>,
     private readonly platform: string = process.platform,
     private readonly generations?: () => Readonly<Record<string, string>>,
+    private readonly peerFor?: (
+      id: string,
+    ) => Pick<import('../dependencies.ts').AcpProbeCacheLike, 'accountRevision' | 'readPeerAccount'> | undefined,
   ) {}
 
   async read(
@@ -63,11 +66,17 @@ export class AccountUsageService {
     peek = false,
     automatic = false,
     authorize?: () => void,
+    allowPeer = false,
   ): Promise<AcpAccountUsageView> {
+    allowPeer = allowPeer && refresh && !peek && !automatic && authorize !== undefined
     const profiles = this.profiles()
     const generations = this.generations?.()
     const key = (agent: string, profile: AcpAgentConfig, versions = generations) =>
-      JSON.stringify([versions?.[acpRouteId(agent)], profileLaunchIdentityHash(agent, profile)])
+      JSON.stringify([
+        versions?.[acpRouteId(agent)],
+        profileLaunchIdentityHash(agent, profile),
+        this.peerFor?.(agent)?.accountRevision,
+      ])
     for (const [other, entry] of this.entries) {
       const config = profiles.get(other)
       if (
@@ -107,6 +116,9 @@ export class AccountUsageService {
       return empty
     if (entry.pending) {
       const pending = entry.pending
+      // Mount and manual refresh both request CLI data. Only a click opts in to
+      // live ACP diagnostics. Never let a passive reader join a more privileged read.
+      if (pending.allowPeer && !allowPeer) return empty
       // A manual read can show an uncacheable plan; a background caller may
       // only see the verified snapshot that survives it, never its raw result.
       if (automatic && !pending.request.automatic) {
@@ -121,8 +133,13 @@ export class AccountUsageService {
       authorize?.()
       if (!current()) return UNSUPPORTED
       // A click bypasses cache hits, cooldowns and automatic eligibility checks.
-      if (refresh && (pending.request.passive || (pending.request.automatic && value.status === 'available')))
-        return this.read(id, true, false, false, authorize)
+      if (
+        refresh &&
+        ((allowPeer && !pending.allowPeer && value.windows.length === 0) ||
+          pending.request.passive ||
+          (pending.request.automatic && value.status === 'available'))
+      )
+        return this.read(id, true, false, false, authorize, allowPeer)
       return value
     }
     if (!refresh && provider !== 'devin' && provider !== 'codex') {
@@ -164,6 +181,43 @@ export class AccountUsageService {
       authorize?.()
       request.checkFileStore = !memoryCached && revision !== undefined
       const value = await this.query(profile, provider, entry.stop.signal, request)
+      // A live peer can fill a gap on an explicit read. Keep account sources separate,
+      // never merge CLI plan/balance data with another connection's meters.
+      if (
+        allowPeer &&
+        refresh &&
+        !automatic &&
+        current() &&
+        !value.windows.length &&
+        !value.plan &&
+        value.credits === null &&
+        value.status !== 'signin-required'
+      ) {
+        const verify = () => {
+          authorize?.()
+          if (!current()) throw Error('Account changed')
+        }
+        verify()
+        const native = await this.peerFor?.(id)
+          ?.readPeerAccount?.(entry.stop.signal, verify)
+          .catch(() => undefined)
+        authorize?.()
+        if (!current()) return UNSUPPORTED
+        if (native && (native.authentication === 'unauthenticated' || native.windows.length)) {
+          const check = memoryCached ? MEMORY_SNAPSHOT_REVISION : await loginRevision(provider, profile)
+          authorize?.()
+          if (!current() || revision !== check || !native.isCurrent()) return UNSUPPORTED
+          delete entry.snapshot
+          return {
+            ...EMPTY,
+            provider,
+            source: 'acp',
+            status: native.authentication === 'unauthenticated' ? 'signin-required' : 'partial',
+            checkedAt: Date.now(),
+            windows: native.windows.map((w, i) => ({ ...w, key: 'ACP ' + (i + 1) })),
+          }
+        }
+      }
       const latest = memoryCached ? MEMORY_SNAPSHOT_REVISION : await loginRevision(provider, profile)
       if (!current()) return UNSUPPORTED
       if (revision !== latest) {
@@ -213,7 +267,7 @@ export class AccountUsageService {
       delete entry.pending
     })
     this.inFlight.add(operation)
-    entry.pending = { promise: operation, request }
+    entry.pending = { promise: operation, request, allowPeer }
     return await operation
   }
 

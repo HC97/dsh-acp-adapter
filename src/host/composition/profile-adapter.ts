@@ -1,6 +1,7 @@
 /** ACP profile as an ordinary DSH LLM provider route. */
 /// <reference types="node" />
 
+import { restoreListingDetail } from '../../protocol/v1/peer-status.ts'
 import { stagePlanReplay } from './identified-plans.ts'
 import { turnActivities } from './turn-activities.ts'
 import {
@@ -262,6 +263,50 @@ export interface AcpProfileDependencies {
 
 /** One independent adapter and runtime per configured ACP profile. */
 export class AcpProfileAdapter extends LlmAdapter {
+  private accountEpoch = 0
+  get accountRevision() {
+    return this.accountEpoch
+  }
+  /** No account selection can be inferred across concurrent Agent processes. */
+  private accountOwner() {
+    if (this.closing) return
+    const live = [...this.runtimes].filter(([, runtime]) => runtime.acpSessionId && !runtime.idleNativeProcessExited)
+    const profile = this.readConfig()
+    if (!profile || live.length !== 1) return
+    const [key, runtime] = live[0]!
+    const suffix = ':' + this.launchIdentity(profile)
+    if (!key.endsWith(suffix)) return
+    const sessionId = key.slice(0, -suffix.length)
+    const session = this.sessionOf(sessionId)
+    if (
+      !session ||
+      session.facts.turnOpen ||
+      this.retiringRecoveryOwners.has(session.identity ?? session) ||
+      this.handoffs.has(sessionId) ||
+      this.continuity.settlements.status(sessionId) !== undefined
+    )
+      return
+    const binding = this.runtimeBindings.get(runtime)
+    if (
+      this.runtimeOwners.get(runtime) !== (session.identity ?? session) ||
+      binding?.agentSessionId !== runtime.acpSessionId
+    )
+      return
+    return runtime
+  }
+  async readPeerAccount(signal: AbortSignal, authorize: () => void) {
+    const runtime = this.accountOwner()
+    if (!runtime?.readPeerAccount) return
+    const epoch = this.accountEpoch
+    const binding = this.runtimeBindings.get(runtime)
+    const current = () =>
+      this.accountEpoch === epoch && this.accountOwner() === runtime && this.runtimeBindings.get(runtime) === binding
+    const result = await runtime.readPeerAccount(signal, () => {
+      authorize()
+      if (!current()) throw Error('Account connection changed')
+    })
+    return current() && result ? { ...result, isCurrent: current } : undefined
+  }
   private readonly models: ProfileModelCatalog
   private readonly runtimes = new Map<string, AcpProfileRuntime>()
   private readonly terminalOutcomes = new WeakMap<AcpProfileRuntime, HostTerminalOutcomes>()
@@ -1761,7 +1806,7 @@ export class AcpProfileAdapter extends LlmAdapter {
                 {
                   kind: 'reconnect-required',
                   cause: 'load-failed',
-                  detail: redactSecretText(String(error)).slice(0, 1024),
+                  detail: redactSecretText(String(error)).slice(0, 1024) + restoreListingDetail(error),
                   ...(retryableRestoreReason(error) && {
                     disconnectedDispatchKey: interrupted.key,
                     ...(interrupted.imDisconnect && { imDisconnect: interrupted.imDisconnect }),
@@ -2194,7 +2239,7 @@ export class AcpProfileAdapter extends LlmAdapter {
               }
               if (reconnectLifetime?.signal.aborted || self.runtimes.get(runtimeKey) !== runtime) throw error
               await self.releaseRuntime(runtimeKey, runtime)
-              const detail = `ACP session restore failed: ${error instanceof Error ? error.message : String(error)}`
+              const detail = `ACP session restore failed: ${error instanceof Error ? error.message : String(error)}${restoreListingDetail(error)}`
               if (interruptedDispatchKey !== undefined && options.signal?.aborted) throw abortReason(options.signal)
               const recovery = classifyRestoreFailure(error, binding.agentSessionId)
               const retryHint =
@@ -4535,7 +4580,7 @@ export class AcpProfileAdapter extends LlmAdapter {
       // A retired recovery has no authority to overwrite its replacement's
       // durable state, even when the old restore finishes with an error.
       assertCurrent()
-      const detail = `ACP retry failed: ${error instanceof Error ? error.message : String(error)}`
+      const detail = `ACP retry failed: ${error instanceof Error ? error.message : String(error)}${restoreListingDetail(error)}`
       if (verifiedOriginal) throw LlmError.fromFailure({ message: detail, code: 'ACP_RECOVERY_REQUIRED' })
       const recovery = classifyRestoreFailure(error, binding.agentSessionId)
       const previous = retryableRestoreReason(error)
@@ -4859,6 +4904,9 @@ export class AcpProfileAdapter extends LlmAdapter {
           settlementCloseSignal: this.settlementCloseController.signal,
           log: this.log,
           controlsChanged: this.controlsChanged,
+          accountChanged: () => {
+            this.accountEpoch++
+          },
           terminalJobs: this.terminalJobs,
           resolveQuestions: this.resolveQuestions,
           createMcpLease: this.createMcpLease,

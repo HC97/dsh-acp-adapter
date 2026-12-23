@@ -58,6 +58,7 @@ import { processWarningReporter } from '../../runtime/process/warnings.ts'
 import { ACP_SUBPROCESS_UNAVAILABLE_MESSAGE } from '../../runtime/process/subprocess.ts'
 import type { AcpConnectionSpec, AcpProcessExit } from '../../runtime/process/types.ts'
 
+import { peerAccountStatus, noteRestoreListing, type PeerAccountStatus } from './peer-status.ts'
 import { acpConfigOptionsSnapshot, advertisesIndependentModelControls, isModelConfigOption } from './config-options.ts'
 import { publicAcpErrorMessage, AcpClientError, AcpDisconnectedError } from './errors.ts'
 import type {
@@ -426,6 +427,7 @@ export class AcpClientConnection {
   private readonly enableClaudeDraftSubagents: boolean
   private readonly onCapabilityDegraded: AcpConnectionOptions['onCapabilityDegraded']
   private readonly onProcessWarn: NonNullable<AcpConnectionOptions['onProcessWarn']>
+  private readonly onAccountChanged: (() => void) | undefined
   private readonly activeSessionIds = new Set<string>()
   /** Known session ids currently being restored. Some Agents consult host FS
    * while loading their own history; that is a setup operation, not a prompt. */
@@ -498,6 +500,7 @@ export class AcpClientConnection {
     this.fileSystemHandlers = options.fileSystemHandlers
     this.terminalHandlers = options.terminalHandlers
     this.hostOperationsAllowed = options.hostOperationsAllowed ?? (() => true)
+    this.onAccountChanged = options.onAccountChanged
     this.enablePlanUpdates = options.enablePlanUpdates === true
     this.enableSessionCursors = options.enableSessionCursors === true
     this.enableClaudeDraftSubagents = options.enableClaudeDraftSubagents === true
@@ -823,6 +826,64 @@ export class AcpClientConnection {
     this.activeSessionIds.add(response.sessionId)
     this.terminalPromptSessionIds.delete(response.sessionId)
     return response
+  }
+
+  /** Bounded, cancellable read-only diagnostics must never poison a live prompt. */
+  async accountStatus(signal: AbortSignal, authorize: () => void): Promise<PeerAccountStatus | undefined> {
+    const caps = this.agentCapabilities
+    if (!this.isTransportAvailable || (caps?.auth?.status == null && caps?.quota == null)) return
+    const options = {
+      cancellationSignal: AbortSignal.any([signal, AbortSignal.timeout(2400)]),
+      stopWaitingOnCancel: true,
+    }
+    authorize()
+    options.cancellationSignal.throwIfAborted()
+    const state =
+      caps.auth?.status != null ? (await this.conn.agent.request('auth/status', {}, options)).state : undefined
+    authorize()
+    options.cancellationSignal.throwIfAborted()
+    const quota =
+      state !== 'unauthenticated' && caps.quota != null
+        ? await this.conn.agent.request('quota/status', {}, options)
+        : undefined
+    authorize()
+    options.cancellationSignal.throwIfAborted()
+    return peerAccountStatus(state, quota, Date.now())
+  }
+
+  /** Only enrich an already failed restore. No titles, paths or pagination tokens escape. */
+  async diagnoseRestore(error: unknown, sessionId: string, cwd: string, signal?: AbortSignal): Promise<void> {
+    if (
+      !(error instanceof AcpClientError) ||
+      error.kind !== 'protocol-error' ||
+      this.agentCapabilities?.sessionCapabilities?.list == null ||
+      !this.isTransportAvailable
+    )
+      return
+    const timeout = AbortSignal.timeout(900)
+    const cancellationSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
+    const seen = new Set<string>()
+    let cursor: string | null = null
+    try {
+      for (let page = 0; page < 3; page++) {
+        cancellationSignal.throwIfAborted()
+        const result: acp.ListSessionsResponse = await this.conn.agent.request(
+          'session/list',
+          { cwd, cursor },
+          { cancellationSignal, stopWaitingOnCancel: true },
+        )
+        if (result.sessions.some((s) => s.sessionId === sessionId)) {
+          noteRestoreListing(error, true)
+          return
+        }
+        cursor = result.nextCursor ?? null
+        if (cursor === null || seen.has(cursor)) break
+        seen.add(cursor)
+      }
+      noteRestoreListing(error, false)
+    } catch {
+      /* The original restore failure retains its classification. */
+    }
   }
 
   /** 列 ACP 会话（agent 须广告 sessionCapabilities.list）。 */
@@ -1274,6 +1335,12 @@ export class AcpClientConnection {
         'Claude draft subagent notifications are unavailable with this ACP SDK; continuing with standard ACP capabilities',
       )
     }
+    app.onNotification('auth/status_update', () => {
+      if (this.agentCapabilities?.auth?.status != null) this.onAccountChanged?.()
+    })
+    app.onNotification('quota/status_update', () => {
+      if (this.agentCapabilities?.quota != null) this.onAccountChanged?.()
+    })
     app.onNotification('session/update', ({ params }) => this.deliverSessionNotification(params))
     return (
       app

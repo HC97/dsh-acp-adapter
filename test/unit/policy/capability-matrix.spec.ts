@@ -79,11 +79,11 @@ describe('acpCapabilityMatrix（端到端能力矩阵）', () => {
     }
     expect(rowOf(unsupported, 'loadSession').adapterPath).toBe('resume-staging')
     expect(rowOf(supported, 'sessionList')).toMatchObject({
-      status: 'degraded',
+      status: 'supported',
       advertised: true,
-      adapterPath: 'protocol-only',
+      adapterPath: 'restore-diagnostic',
     })
-    expect(rowOf(unsupported, 'sessionList').adapterPath).toBe('protocol-only')
+    expect(rowOf(unsupported, 'sessionList').adapterPath).toBe('restore-diagnostic')
   })
   it('distinguishes resume, replay and fork without treating discovery as authorization', () => {
     const rows = acpCapabilityMatrix(NONE_ADVERTISED, undefined, { resume: true, fork: false })

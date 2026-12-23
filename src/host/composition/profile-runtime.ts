@@ -72,6 +72,7 @@ export interface AcpProfileRuntime {
   readonly cancelledSessionRefreshPending?: boolean | undefined
   readonly idleNativeProcessExited?: boolean
   readonly cancelledSessionRefreshBindingId?: string | undefined
+  readPeerAccount?: AcpSessionRuntime['readPeerAccount']
   readonly isBusy?: boolean
   readonly diagnosticWaitStage?: AcpSessionRuntime['diagnosticWaitStage']
   hasPendingHostCalls?(): boolean

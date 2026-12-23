@@ -76,7 +76,10 @@ export function accountUsageSummary(view: AcpAccountUsageView, t: AcpTranslate, 
         : creditBalance(view.credits, t, locale),
     windows: view.windows.map((window) => ({
       key: window.key,
-      label: quotaLabel(window, view.provider, t),
+      label:
+        view.source === 'acp'
+          ? window.key + ' · ' + periodLabel(window, true, t)
+          : quotaLabel(window, view.provider, t),
       value: window.remainingPercent,
       remaining: t('accountRemaining', { amount: quotaAmount(window, locale) }),
       reset: window.resetsAt === null ? null : t('accountResets', { time: localTime(window.resetsAt, locale) }),
@@ -89,6 +92,7 @@ export function accountTitle(provider: AcpAccountProvider | undefined, t: AcpTra
 }
 
 export function accountNotice(view: AcpAccountUsageView, t: AcpTranslate): string | null {
+  if (view.source === 'acp') return view.status === 'signin-required' ? t('accountPeerSignIn') : null
   if (view.stale) return t('accountStale')
   switch (view.reason) {
     case 'local-only':
@@ -143,7 +147,7 @@ function website(url: string, label: string) {
 }
 
 function accountWebsite(view: AcpAccountUsageView | null, t: AcpTranslate) {
-  if (!view || view.status === 'unsupported') return null
+  if (!view || view.source === 'acp' || view.status === 'unsupported') return null
   if (view.provider === 'devin') return website('https://app.devin.ai/settings/usage', t('accountDevinUsage'))
   if (view.reason === 'api-key') return website('https://aistudio.google.com/usage', t('accountApiKeyUsage'))
   return null
@@ -236,11 +240,13 @@ function AccountDetails({
           'span',
           { className: css.hint },
           t(
-            hasDevinQuota(view)
-              ? 'accountDevinSource'
-              : view?.provider === 'opencode'
-                ? 'accountGoSource'
-                : 'accountLocalSource',
+            view?.source === 'acp'
+              ? 'accountPeerSource'
+              : hasDevinQuota(view)
+                ? 'accountDevinSource'
+                : view?.provider === 'opencode'
+                  ? 'accountGoSource'
+                  : 'accountLocalSource',
           ),
           ' · ',
           h(
@@ -262,7 +268,7 @@ export function AccountUsageContent(props: AccountUsageProps & { query: AccountR
     {
       role: 'group',
       tabIndex: -1,
-      'aria-label': accountTitle(provider, t),
+      'aria-label': query.view?.source === 'acp' ? t('accountTitle') : accountTitle(provider, t),
       className: css.accountRow,
       'data-dsh-acp-account-details': id,
     },

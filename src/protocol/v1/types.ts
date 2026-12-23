@@ -165,6 +165,8 @@ export interface AcpConnectionOptions extends AcpProcessOptions {
   initializeTimeoutMs?: number
   /** 连接级 `session/update` 监听器（构造时注册，随连接整个生命周期）。 */
   onSessionUpdate?: SessionUpdateListener
+  /** Changes revoke cached evidence. No account labels cross this boundary. */
+  onAccountChanged?: () => void
   /** 权限请求处理器；缺省回 `cancelled`（fail closed）。 */
   onPermissionRequest?: PermissionRequestHandler
   /** Form/url elicitation handler. If absent, the connection declines fail-closed. */

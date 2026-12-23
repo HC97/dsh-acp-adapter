@@ -30,6 +30,7 @@ import { profilePermissionHandlers, type AcpNativeQuestionBinding } from './prof
 import type { HostTerminalOutcomes } from './terminal-outcomes.ts'
 
 export interface ProfileRuntimeOptionsHost {
+  readonly accountChanged?: () => void
   readonly profileId: string
   readonly subprocess: SubprocessSeamResolution
   readonly sidecar: AcpSidecar | undefined
@@ -132,6 +133,10 @@ export function buildProfileRuntimeOptions(
       'DeepSeek Harness is the client. Treat quoted conversation history as background. Only use tools currently offered by the client or your own runtime.',
     ...(enablePlanUpdates && { enablePlanUpdates: true }),
     ...(diagnosticTrace === undefined ? {} : { diagnosticTrace }),
+    onAccountChanged: () => {
+      const live = getRuntime?.()
+      if (live && host.runtimeForSession(sessionId) === live) host.accountChanged?.()
+    },
     onHostSettlementChanged: () => host.controlsChanged?.(sessionId),
     onPeerDisconnected: () => {
       host.controlsChanged?.(sessionId)

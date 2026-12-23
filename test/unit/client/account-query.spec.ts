@@ -59,3 +59,18 @@ it('does not turn a denied preview into a live query or a background retry', asy
   expect(read).toHaveBeenCalledWith('p', false, true)
   controller.dispose()
 })
+
+it('opts in to a live Agent only on the explicit refresh button', async () => {
+  const read = vi.fn().mockResolvedValueOnce({ status: 'available', provider: 'codex' }).mockResolvedValue(view('cli'))
+  const controller = createAccountQuotaController(read)
+  controller.syncTargets([target])
+  await vi.advanceTimersByTimeAsync(0)
+  expect(read.mock.calls).toEqual([
+    ['p', false, true],
+    ['p', true],
+  ])
+  controller.refresh(target)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(read.mock.calls[2]).toEqual(['p', true, undefined, undefined, true])
+  controller.dispose()
+})

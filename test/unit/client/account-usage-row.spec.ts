@@ -17,6 +17,7 @@ it.each([
     credits: null,
     windows: [],
   }
+  expect(accountNotice({ ...empty, source: 'acp', status: 'signin-required' }, t)).toBe(copy.accountPeerSignIn)
   expect(accountUsageSummary(empty, t, language)).toEqual({ plan: null, credits: null, windows: [] })
   expect(accountUsageSummary({ ...empty, credits: { kind: 'unlimited' } }, t, language).credits).toBe(
     t('accountCreditsUnlimited'),

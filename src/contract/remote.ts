@@ -33,6 +33,7 @@ export type AcpAccountWindow = {
 )
 
 export interface AcpAccountUsageView {
+  readonly source?: 'acp'
   /** The previous verified snapshot survived a temporary transport failure. checkedAt is still the original time. */
   readonly stale?: true
   /** Unless stale is set, partial reads retain only fields reported by this query. */
@@ -96,7 +97,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
 export interface AcpCapabilityFacts {
   /** `session/load`（重启后恢复 ACP 上下文的前提）。 */
   readonly loadSession: boolean
-  /** `session/list`（恢复前查重/列会话）。 */
+  /** `session/list`（恢复失败后的有界诊断）。 */
   readonly sessionList: boolean
   /** `session/close`（probe/会话清理的「释放资源」步）。 */
   readonly sessionClose: boolean

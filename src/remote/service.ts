@@ -76,6 +76,7 @@ export class AcpRemoteService extends TypertRemoteService {
       () => deps.registry.agents(),
       process.platform,
       deps.registry.registeredProviderGenerations,
+      deps.registry.probeCacheFor,
     )
     ctx.effect(() => () => this.accounts.close())
     this.healthReader = new AgentHealth(this.resolved)
@@ -179,6 +180,7 @@ export class AcpRemoteService extends TypertRemoteService {
     refresh?: boolean,
     peek?: boolean,
     automatic?: boolean,
+    allowPeer?: boolean,
   ): Promise<AcpAccountUsageView> {
     const principal = principalOf(this.ctx.invocation)
     const requireSettingsAccess = () => {
@@ -204,6 +206,7 @@ export class AcpRemoteService extends TypertRemoteService {
           false,
           automatic === true,
           requireSettingsAccess,
+          allowPeer === true,
         )
     requireSettingsAccess()
     return result

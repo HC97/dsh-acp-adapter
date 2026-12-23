@@ -150,7 +150,9 @@ export function createAccountQuotaController(readAccountUsage: AcpSectionWire['a
 
     let current: AcpAccountUsageView | null
     try {
-      current = await readAccountUsage(target.id, true)
+      current = force
+        ? await readAccountUsage(target.id, true, undefined, undefined, true)
+        : await readAccountUsage(target.id, true)
     } catch {
       if (!active || generations.get(target.id) !== generation) return
       entries.set(target.id, { configKey: target.configKey, phase: 'failed' })

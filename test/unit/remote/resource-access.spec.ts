@@ -159,11 +159,13 @@ describe('ACP resources through the published Gateway and Peer', () => {
       expect(read).not.toHaveBeenCalled()
       h.hold([], true, [], ['settings/mutate', 'dshAcp/accountUsage'])
       await h.call(h.restricted, 'accountUsage', args)
-      expect(read).toHaveBeenCalledExactlyOnceWith('codex', false, false, true, expect.any(Function))
+      expect(read).toHaveBeenCalledExactlyOnceWith('codex', false, false, true, expect.any(Function), false)
       await h.call(h.restricted, 'accountUsage', { ...args, peek: true })
       expect(read).toHaveBeenLastCalledWith('codex', false, true)
       await h.call(h.restricted, 'accountUsage', { agentId: 'codex', refresh: true })
-      expect(read).toHaveBeenLastCalledWith('codex', true, false, false, expect.any(Function))
+      expect(read).toHaveBeenLastCalledWith('codex', true, false, false, expect.any(Function), false)
+      await h.call(h.restricted, 'accountUsage', { agentId: 'codex', refresh: true, allowPeer: true })
+      expect(read).toHaveBeenLastCalledWith('codex', true, false, false, expect.any(Function), true)
     } finally {
       read.mockRestore()
     }

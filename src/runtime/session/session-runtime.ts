@@ -167,6 +167,7 @@ export interface AcpSessionRuntimeOptions {
   /** Host-owned structured process warning sink; teardown contains reporting failures. */
   readonly onProcessWarn?: (message: string) => void
   /** Best-effort notification when a terminal ACP response is waiting on Host settlement. */
+  readonly onAccountChanged?: () => void
   readonly onHostSettlementChanged?: () => void
   /** Invalidate the session's live capabilities if its negotiated peer disconnects while idle. */
   readonly onPeerDisconnected?: () => void
@@ -511,6 +512,25 @@ export class AcpSessionRuntime {
       !this.cancelledSessionRefreshPending
     )
   }
+  async readPeerAccount(signal: AbortSignal, authorize: () => void) {
+    const connection = this.connection
+    const id = this.sessionId
+    const idle = () =>
+      connection === this.connection &&
+      id === this.sessionId &&
+      !this.isBusy &&
+      !this.starting &&
+      !this.closing &&
+      !this.hostSettlementPending &&
+      !this.launchRestore &&
+      !this.refreshBeforeRestore
+    if (!connection || !id || !idle()) return
+    const result = await connection.accountStatus(signal, () => {
+      authorize()
+      if (!idle()) throw Error('Session is no longer idle')
+    })
+    return idle() ? result : undefined
+  }
   get isBusy(): boolean {
     return this.promptClaimed || this.forkReplayRead !== undefined
   }
@@ -850,6 +870,12 @@ export class AcpSessionRuntime {
         signal,
       )
       return resume ? 'resumed' : 'loaded'
+    } catch (error) {
+      this.replayHandler = undefined
+      this.restoringSessionId = undefined
+      if (connection === this.connection && !this.closing)
+        await connection.diagnoseRestore(error, binding.agentSessionId, this.options.cwd, signal)
+      throw error
     } finally {
       this.replayHandler = undefined
       this.restoringSessionId = undefined
@@ -1594,6 +1620,13 @@ export class AcpSessionRuntime {
     const terminalHandlers = this.options.createTerminalHandlers?.({ cwd: this.options.cwd, env: launch.env })
     const connection = new AcpClientConnection(spec, {
       enableSessionCursors: true,
+      onAccountChanged: () => {
+        if (
+          !connectionAbort.signal.aborted &&
+          (connection === this.connection || (this.starting === starting && starting.connection === connection))
+        )
+          this.options.onAccountChanged?.()
+      },
       hostOperationsAllowed: () =>
         this.launchRestore === undefined && !this.forkReplayRead && !connectionAbort.signal.aborted,
       ...(this.options.onProcessWarn === undefined ? {} : { onProcessWarn: this.options.onProcessWarn }),

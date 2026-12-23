@@ -20,6 +20,13 @@ import type {
 } from '../contract/remote.ts'
 
 export interface AcpProbeCacheLike {
+  readonly accountRevision?: number
+  readPeerAccount?(
+    signal: AbortSignal,
+    authorize: () => void,
+  ): Promise<
+    (import('../protocol/v1/peer-status.ts').PeerAccountStatus & { readonly isCurrent: () => boolean }) | undefined
+  >
   probeSnapshot(routeId: string): AcpProbeSnapshotLike | undefined
   probeInFlight?(routeId: string, key: string): boolean
   invalidateProbe(routeId: string): void

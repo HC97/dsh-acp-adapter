@@ -149,11 +149,11 @@ export function acpCapabilityMatrix(
     // Restoration uses the verified binding. Listing is not a prerequisite.
     gatedRow('loadSession', advertised('loadSession'), 'resume-staging'),
     {
-      ...gatedRow('sessionList', advertised('sessionList'), 'protocol-only'),
+      ...gatedRow('sessionList', advertised('sessionList'), 'restore-diagnostic'),
       ...(caps?.sessionList
         ? {
-            status: 'degraded' as const,
-            note: 'Session listing is available on the peer. Restore uses the bound session ID.',
+            status: 'supported' as const,
+            note: 'On a failed restore, a bounded listing can help diagnose the bound ID. Absence does not prove deletion.',
           }
         : {}),
     },
