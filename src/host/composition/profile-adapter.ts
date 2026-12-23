@@ -4,6 +4,7 @@
 import { restoreListingDetail } from '../../protocol/v1/peer-status.ts'
 import { liveNotice } from './session-events.ts'
 import { stagePlanReplay } from './identified-plans.ts'
+import { admitTurnInput } from './turn-admission.ts'
 import { turnActivities } from './turn-activities.ts'
 import {
   ProfileStreamDispatch,
@@ -55,9 +56,8 @@ import {
 import { buildProfileRuntimeOptions } from './profile-runtime-options.ts'
 import { normalizeAcpNativeCommandDirectory } from '../tools/native-command-catalog.ts'
 
-import { activityRawDetail } from './notification-activities.ts'
+import { externalProjection, type ExternalProjector } from './external-projection.ts'
 import { sameTransferLocation } from '../../contract/handoff.ts'
-import { hasLocalToolHost } from '../handoff/execution-host.ts'
 import { SessionControls, acpSelectValues } from './session-controls.ts'
 import type {
   AcpAgentSessionSnapshotView as AgentSessionSnapshotView,
@@ -70,8 +70,7 @@ import type * as acp from '@agentclientprotocol/sdk/unstable'
 import { RequestError } from '@agentclientprotocol/sdk/unstable'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from './live-diagnostics.ts'
-import { admitEncodedImages } from '@deepseek-ai/dsh-attachment'
-import type { AttachmentStore, ImageMediaType } from '@deepseek-ai/dsh-attachment'
+
 import { LlmAdapter, LlmError, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type {
   GenerateOptions,
@@ -126,7 +125,6 @@ import { translateAcpPromptUsage } from '../../domain/session/prompt-usage.ts'
 import { captureImDisconnect, imInputKey, isImInput, proveImContinuation } from './im-continuation.ts'
 import { originalSessionSetup } from './original-session-setup.ts'
 import { DispatchLedger } from '../../runtime/session/dispatch-ledger.ts'
-import { managedModelResendSource } from './managed-model-resend.ts'
 import {
   managedModelUnavailable,
   managedModelSnapshot,
@@ -158,12 +156,9 @@ import { memberModeError } from './session-controls.ts'
 import { StreamHandoff } from './stream-handoff.ts'
 import type { ConfirmedNamedModelSwitch, NamedModelSteps } from './named-model-compaction.ts'
 import type { DispatchLedgerStore } from '../../runtime/session/dispatch-ledger.ts'
-import { isAutoResumeMessage } from '../../contract/message-source.ts'
 import { admitCurrentStep } from '../../domain/session/current-step-admission.ts'
 import { admitAcpInput } from './session-reference-guard.ts'
-import { AcpAdmissionError } from '../../domain/session/current-step-admission.ts'
 import type { CurrentStepProof, SessionLike } from '../../domain/session/current-step-admission.ts'
-import { type ExternalDelegationObservation } from '../../domain/subagent/external-delegation.ts'
 import {
   acpCanonicalHash16,
   hasReconnectableDispatch,
@@ -195,14 +190,12 @@ import { AcpHostContinuity, ensureHostContinuity } from './host-continuity.ts'
 import { AcpHostSettlementError } from '../../runtime/session/mcp-lease.ts'
 import { AcpSteeringRequestError, supportsFork } from '../../protocol/v1/connection.ts'
 import type { AcpHistoryForkPoint } from '../../contract/fork-point.ts'
-import { ReplySegments } from './reply-segments.ts'
+import { turnContent, type AcpAttachmentStore } from './turn-content.ts'
+import { PromptInstructions, turnEvidence } from './turn-delivery.ts'
 import { AcpLocalSettlementError } from './local-settlement.ts'
 import type { AcpLocalSettlementStatus } from './local-settlement.ts'
 
 export type AcpLocalSettlementViewStatus = AcpLocalSettlementStatus | 'finishing-tools'
-
-type AcpAttachmentStore = Pick<AttachmentStore, 'readImage' | 'imageLimits'> &
-  Partial<Pick<AttachmentStore, 'saveImages'>>
 
 import type { AcpProfileRuntime } from './profile-runtime.ts'
 export type { AcpProfileRuntime } from './profile-runtime.ts'
@@ -220,23 +213,7 @@ export interface AcpProfileDependencies {
   readonly sidecar?: AcpSidecar | undefined
   readonly attachments?: AcpAttachmentStore | undefined
   readonly resolveQuestions?: ((dshSessionId: string) => AcpNativeQuestionBinding | undefined) | undefined
-  readonly projectExternalDelegation?:
-    | ((
-        operation: (
-          project: (
-            observation: ExternalDelegationObservation,
-            context: {
-              readonly profileId: string
-              readonly bindingGeneration: number
-              readonly rootAcpSessionId: string
-              readonly parentDshSessionId: string
-              readonly parentCwd: string
-              readonly parentDelegationDepth?: number
-            },
-          ) => Promise<string | undefined>,
-        ) => Promise<void>,
-      ) => Promise<void>)
-    | undefined
+  readonly projectExternalDelegation?: ExternalProjector | undefined
   readonly log?: ((message: string, fields?: AcpLogFields) => void) | undefined
   readonly terminalJobs?: ((sessionId: string) => AcpTerminalJobStarter | undefined) | undefined
   readonly createMcpLease?:
@@ -1513,6 +1490,24 @@ export class AcpProfileAdapter extends LlmAdapter {
           code: 'ACP_BINDING_UNAVAILABLE',
         })
       const durableSidecar = self.sidecar
+      // DSH may replace a session under the same id while admission or a ledger write is awaiting I/O.
+      // Only the explicit identity is stable across freshly derived session views.
+      const owner = opening?.sessionIdentity
+      const assertAdmissionCurrent = (beforeWire = false) => {
+        if (
+          !self.closing &&
+          !options.signal?.aborted &&
+          opening?.stream === handoff &&
+          self.handoffs.get(sessionKey) === opening &&
+          (owner === undefined ||
+            (!self.retiringRecoveryOwners.has(owner) && self.sessionOf(sessionKey)?.identity === owner))
+        )
+          return
+        const error = new AcpPromptNotDispatchedError(options.signal?.aborted === true)
+        if (beforeWire) throw error
+        throw LlmError.fromFailure({ code: error.code, message: error.message }, { cause: error })
+      }
+      assertAdmissionCurrent()
       const session = self.sessionOf(sessionKey)
       const managedRoute = isAcpAgentManagedModel(options.model)
       const selection = acpModelSelection(options.model)
@@ -1521,103 +1516,33 @@ export class AcpProfileAdapter extends LlmAdapter {
         session?.committedNamedModel?.(options.provider) === true &&
         self.supportsNamedModelSwitch(options.provider)
       if (managedRoute && !session?.managedModelRoute?.(options.provider)) throw managedModelUnavailable()
-      let admissionProof: CurrentStepProof | undefined
-      let messages: readonly import('@deepseek-ai/dsh-llm').UserMessage[]
-      try {
-        messages = admitCurrentStep(options, session, (proof) => {
-          admissionProof = proof
-        })
-      } catch (error: unknown) {
-        if (error instanceof AcpAdmissionError) throw LlmError.fromFailure({ message: error.message, code: error.code })
-        throw error
-      }
-      let references = admitAcpInput(self.hostRoot, sessionKey, messages)
-      // After a crash the dispatch guard can be the only durable evidence.
-      // A Host restart instruction cannot authorize reconnect or a new session.
-      // The ledger still checks for races atomically at the send boundary.
-      if (messages.some(isAutoResumeMessage) && (await durableSidecar.blockUnconfirmedAutoResume(sessionKey as never)))
-        throw LlmError.fromFailure({
-          code: 'ACP_RECOVERY_REQUIRED',
-          message: hostLocale(self.hostRoot)?.startsWith('zh')
-            ? '上次请求的结果尚未确认。自动继续已暂停，请先核对上次操作。'
-            : 'Automatic continuation paused. Check the outcome of the previous ACP request.',
-        })
-      // The route ID can survive replacement of the CLI between pre-step and prepareCall.
-      // Verify the immutable generation before acquiring a transport or sending any context.
-      if (
-        messages.some(
-          ({ source }) =>
-            (source.kind === 'acp-handoff' && source.launchIdentity !== generation?.id) ||
-            (source.kind === 'dsh-acp-adapter/agent-task' && source.profileIdentity !== generation?.id),
-        )
-      )
-        throw LlmError.fromFailure({
-          message: 'The Agent selected for this request changed.',
-          code: 'ACP_PROMPT_NOT_DISPATCHED',
-        })
-      const launchScopes = messages.flatMap(({ source }) =>
-        (source.kind === 'acp-handoff' || source.kind === 'dsh-acp-adapter/agent-task') && source.launchScope
-          ? [source.launchScope]
-          : [],
-      )
-      const transferring = messages.some(
-        ({ source }) =>
-          source.kind === 'dsh-acp-adapter/agent-task' || (source.kind === 'acp-handoff' && source.part === 'delivery'),
-      )
-      const verifyTransferLocation = (beforeWire = false) => {
-        if (
-          (transferring && self.hostRoot && !hasLocalToolHost(self.hostRoot, sessionKey)) ||
-          launchScopes.some((expected) => !sameTransferLocation(session?.transferLocation, expected))
-        ) {
-          const error = new AcpPromptNotDispatchedError(false, 'working-location')
-          if (beforeWire) throw error
-          throw LlmError.fromFailure({ message: error.message, code: error.code }, { cause: error })
-        }
-      }
-      verifyTransferLocation()
-      const sessionFacts = session?.facts
-      const firstTurnDraft =
-        sessionFacts?.firstTurnOptions?.provider === options.provider
-          ? firstTurnOptionsForModel(sessionFacts.firstTurnOptions, options.model)
-          : undefined
-      const pendingFirstOptions = firstTurnDraft?.choices.length ? firstTurnDraft : undefined
-      const selectionRevision = sessionFacts?.preselectionRevision
-      const retries = messages.filter((message) => message.source.kind === managedModelResendSource)
-      let originalInputSeq = session?.facts.openSteps.at(-1)?.directInput?.seq
-      let confirmedRetry: ((key: string, ordinal: number) => boolean) | undefined
-      if (retries.length) {
-        const retry = retries[0]!
-        if (
-          !(managedRoute || verifiedNamed || session?.firstTurnAcpRoute?.(options.provider)) ||
-          retries.length !== 1 ||
-          retry.source.kind !== managedModelResendSource ||
-          messages.some((message) => message.source.kind === 'user')
-        )
-          throw managedModelUnavailable()
-        const recovered = await session?.readCommittedModelRetry?.(retry.source.failureSeq, options.signal, retry.id)
-        const binding = await durableSidecar.readLatestBinding(sessionKey as never)
-        if (
-          !recovered?.ticket.committed ||
-          binding?.status !== 'ok' ||
-          recovered.ticket.bindingKey !== acpCanonicalHash16(modeIntentBindingKey(binding.binding)) ||
-          (await durableSidecar.readDispatch(sessionKey as never, recovered.ticket.committed.dispatchKey))
-        )
-          throw managedModelUnavailable()
-        const target = recovered.ticket.modelConfirmation
-        if (target?.provider === options.provider && target.model === options.model) {
-          // A persisted inbox notice cannot restore the user's one-use authority after a restart.
-          confirmedRetry = recovered.confirmedModel ?? (() => false)
-        } else if (recovered.confirmedModel) throw managedModelUnavailable()
-        originalInputSeq = recovered.ticket.committed.inputSeq
-        messages = messages.map((input) => (input.id === retry.id ? recovered.input : input))
-        // The retry notice itself does not carry the sender of the original input.
-        references = admitAcpInput(self.hostRoot, sessionKey, messages)
-      }
+      const {
+        admissionProof,
+        messages,
+        references,
+        verifyTransferLocation,
+        firstTurnDraft,
+        pendingFirstOptions,
+        selectionRevision,
+        retrying,
+        originalInputSeq,
+        confirmedRetry,
+      } = await admitTurnInput({
+        options,
+        session,
+        hostRoot: self.hostRoot,
+        sessionKey,
+        durableSidecar,
+        generationId: generation?.id,
+        managedRoute,
+        verifiedNamed,
+      })
+      assertAdmissionCurrent()
       const captureRemoteCancellationHook = (proof: CurrentStepProof | undefined) =>
         proof === undefined
           ? undefined
           : session?.captureRemoteCancelledTurn?.({ turn: proof.turn, step: proof.step, startSeq: proof.startSeq })
-      let remoteCancellationHook = captureRemoteCancellationHook(admissionProof)
+      const remoteCancellationHook = captureRemoteCancellationHook(admissionProof)
       // Only admitted model requests may change the native tool directory.
       // Missing schemas are retained as missing and therefore fail closed.
       self.admittedToolSchemas.set(sessionKey, options.tools)
@@ -1646,7 +1571,7 @@ export class AcpProfileAdapter extends LlmAdapter {
           binding.agentSessionId === state.acpSessionId &&
           binding.provider === state.provider &&
           admissionProof &&
-          !retries.length
+          !retrying
         ) {
           if (hasIm) {
             if (!state.imDisconnect) return
@@ -1732,9 +1657,16 @@ export class AcpProfileAdapter extends LlmAdapter {
           code: 'ACP_PROFILE_CHANGED',
         })
       }
+      assertAdmissionCurrent()
       const runtimeCwd = self.canonicalCwd(session?.workingDirectory)
       self.assertLocalWorkingDirectory(runtimeCwd)
-      let runtime = self.runtimes.get(runtimeKey) ?? self.createRuntime(sessionKey, profile, runtimeCwd)
+      const existing = self.runtimes.get(runtimeKey)
+      if (owner && existing && self.runtimeOwners.get(existing) !== owner)
+        throw LlmError.fromFailure({
+          code: 'ACP_SESSION_UNAVAILABLE',
+          message: 'The previous DSH session is still releasing this Agent.',
+        })
+      let runtime = existing ?? self.createRuntime(sessionKey, profile, runtimeCwd)
       if (self.replacedBindingKeys.has(runtime)) verifiedLaunch ??= self.runtimeBindings.get(runtime)
       self.runtimes.set(runtimeKey, runtime)
       if (session !== undefined) self.runtimeOwners.set(runtime, session.identity ?? session)
@@ -1898,7 +1830,7 @@ export class AcpProfileAdapter extends LlmAdapter {
         let needsModelConfirmation = false
         const recordUnsentModelInput = async () => {
           if (
-            (managedRoute || verifiedNamed || pendingFirstOptions || retries.length) &&
+            (managedRoute || verifiedNamed || pendingFirstOptions || retrying) &&
             admissionProof &&
             originalInputSeq !== undefined &&
             !options.signal?.aborted
@@ -2132,7 +2064,7 @@ export class AcpProfileAdapter extends LlmAdapter {
               !proof ||
               proof.startSeq < original.dshCommittedSeq ||
               interruptedDispatchKey ||
-              retries.length ||
+              retrying ||
               session?.facts.soleRequestProvider !== options.provider ||
               (!hasIm && !messages.some((m) => m.source.kind === 'user')) ||
               runtime.cancelledSessionRefreshPending ||
@@ -2800,6 +2732,7 @@ export class AcpProfileAdapter extends LlmAdapter {
           if (imFence && !imProof?.(imFence)) throw new AcpPromptNotDispatchedError(options.signal?.aborted === true)
         }
         if (references) await references.checkAudience(options.signal)
+        assertAdmissionCurrent()
         verifyTransferLocation()
         verifyHistoryTarget?.()
         verifyImContinuation()
@@ -2896,83 +2829,32 @@ export class AcpProfileAdapter extends LlmAdapter {
             ),
         })
         const queue: StreamChunk[] = []
-        let currentAnchor = admissionProof?.anchorMessageId ?? `prompt:${dispatchKey}`
-        let activityIndexOffset = 0
+        let evidence = turnEvidence(
+          admissionProof?.anchorMessageId ?? `prompt:${dispatchKey}`,
+          0,
+          remoteCancellationHook,
+          true,
+        )
         const profileKind = effectiveRuntimeOf(self.profileId, profile) ?? self.profileId
         let wake: (() => void) | undefined
         let done = false
         let failure: unknown
         let cancelledRuntimeRetirement: Promise<void> | undefined
-        let visibleContentEmitted = false
         const blockedReasons = new Set<string>()
         // ACP has no final-vs-progress text marker. For the observed Devin
         // preamble-only failure, retain ordering evidence rather than guessing
         // from prose. A late terminal patch must not invalidate a reply sent
         // after the tool was first observed.
         let responseObservationSeq = 0
-        const lastVisibleResponseByAnchor = new Map<string, number>()
         const deliveredHostConclusionByAnchor = new Map<string, number>()
-        const noteVisibleResponse = (observation: { anchor: string; seq: number }): void => {
-          visibleContentEmitted = true
-          lastVisibleResponseByAnchor.set(observation.anchor, observation.seq)
-        }
         const pushChunk = (chunk: StreamChunk): void => {
           queue.push(chunk)
           wake?.()
           wake = undefined
         }
-        const reply = new ReplySegments(contentOffset, pushChunk)
-        const emitAgentContent = async (
-          content: acp.ContentBlock,
-          observation: { anchor: string; seq: number },
-          messageId?: string | null,
-        ): Promise<void> => {
-          if (content.type === 'text') {
-            // DSH treats whitespace-only assistant content as non-visible. Keep
-            // the same terminal-response rule here so formatting whitespace
-            // cannot mask ACP_NO_VISIBLE_RESPONSE.
-            if (content.text.trim().length > 0) noteVisibleResponse(observation)
-            reply.text(content.text, messageId)
-            return
-          }
-          if (content.type === 'image' && self.attachments?.saveImages !== undefined) {
-            try {
-              const [attachment] = await admitEncodedImages(self.attachments as AttachmentStore, [
-                {
-                  mediaType: content.mimeType as ImageMediaType,
-                  data: content.data,
-                },
-              ])
-              if (attachment === undefined) throw new Error('attachment store returned no image reference')
-              reply.image(attachment)
-              noteVisibleResponse(observation)
-              return
-            } catch {
-              // Invalid/unsupported image bytes and storage failures remain
-              // visible without exposing the raw base64 payload.
-            }
-          }
-          reply.fallback(content)
-          noteVisibleResponse(observation)
-        }
-        const writeUnsupportedChunkAudit = async (): Promise<void> => {
-          const data = reply.degradation
-          if (data === undefined || self.sidecar === undefined) return
-          try {
-            await self.sidecar.append(sessionKey as never, { kind: 'degradation', data })
-          } catch {
-            /* best effort: audit failure never changes the prompt outcome */
-          }
-        }
-        // Attachment admission is asynchronous while ACP notifications are not.
-        // Serialize all assistant chunks through one tail so text/image/text
-        // cannot be reordered by image validation or storage latency.
-        let contentDeliveryTail = Promise.resolve()
-        const scheduleContent = (task: () => void | Promise<void>): void => {
-          contentDeliveryTail = contentDeliveryTail.then(async () => {
-            await task()
-          })
-        }
+        const delivery = turnContent(contentOffset, pushChunk, sessionKey, self.attachments, self.sidecar)
+        const { reply, emitAgentContent, scheduleContent, writeUnsupportedChunkAudit, lastVisibleResponseByAnchor } =
+          delivery
         const managedTurn = managedDispatch
           ? new ManagedModelTurnObservation(managedDispatch.target, managedDispatch.binding.agentSessionId)
           : undefined
@@ -2990,8 +2872,8 @@ export class AcpProfileAdapter extends LlmAdapter {
           reply,
           scheduleContent,
           emitAgentContent,
-          owner: () => ({ anchor: currentAnchor, offset: activityIndexOffset }),
-          observe: () => ({ anchor: currentAnchor, seq: ++responseObservationSeq }),
+          owner: () => ({ anchor: evidence.currentAnchor, offset: evidence.offset }),
+          observe: () => ({ anchor: evidence.currentAnchor, seq: ++responseObservationSeq }),
         })
         stopWatchingTerminalOutcomes = activities.stopWatchingTerminalOutcomes
         // Interrupt only the ACP execution. The native turn remains alive and
@@ -3016,36 +2898,14 @@ export class AcpProfileAdapter extends LlmAdapter {
         let interruptedForInput = false
         let changedWorkingDirectory: string | undefined
         let remoteSettled = false
-        let steeringInstructionsPending = false
-        let hostInstructionOutcome: 'pending' | 'succeeded' | 'failed' = 'pending'
-        let promptDeliveredContextKinds: ReadonlySet<'runtime-context' | 'skill-catalog'> | undefined =
-          validatedPrompt.deliveredContextKinds
-        const updateDeliveredHostInstructions = (): void => {
-          if (
-            hostInstructionOutcome === 'succeeded' &&
-            !steeringInstructionsPending &&
-            !promptSignal.aborted &&
-            promptSystem !== undefined
-          ) {
-            self.deliveredHostInstructions.set(runtime, promptSystem)
-            if (promptDeliveredContextKinds !== undefined) {
-              self.deliveredContextKinds.set(runtime, promptDeliveredContextKinds)
-            }
-          } else {
-            self.deliveredHostInstructions.delete(runtime)
-            if (promptDeliveredContextKinds !== undefined && promptDeliveredContextKinds.size > 0) {
-              const merged = new Set(self.deliveredContextKinds.get(runtime))
-              for (const kind of promptDeliveredContextKinds) merged.add(kind)
-              self.deliveredContextKinds.set(runtime, merged)
-            }
-          }
-        }
-        let teammateReportEligible = true
-        let teammateReportConfirmed = false
-        let turnConclusionEligible = true
-        let turnConclusionConfirmed = false
-        let successfulToolResultEligible = true
-        let successfulToolResultConfirmed = false
+        const instructions = new PromptInstructions(
+          runtime,
+          promptSignal,
+          self.deliveredHostInstructions,
+          self.deliveredContextKinds,
+          promptSystem,
+          validatedPrompt.deliveredContextKinds,
+        )
         handoff.cancel = () => {
           inputAbort.abort(new Error('ACP stream consumer ended'))
         }
@@ -3102,7 +2962,7 @@ export class AcpProfileAdapter extends LlmAdapter {
               nextMessages,
               profilePromptOptions({
                 promptFilters: nextFilters,
-                deliveredSystem: promptSystem,
+                deliveredSystem: instructions.system,
                 promptSystem: nextSystem,
                 modelContextSnapshots,
                 priorDeliveredContextKinds,
@@ -3115,7 +2975,7 @@ export class AcpProfileAdapter extends LlmAdapter {
             // Finish notifications already admitted before the steering request.
             // Agents may emit new tools before acknowledging injection, so the
             // request boundary, rather than its response, owns their projection.
-            await contentDeliveryTail
+            await delivery.drain()
             if (steeringReferences && !remoteSettled) await steeringReferences.checkAudience(nextOptions.signal)
             if (remoteSettled) return false
           } catch (error) {
@@ -3124,6 +2984,8 @@ export class AcpProfileAdapter extends LlmAdapter {
           let restoreProjection: (() => void) | undefined
           let missingDirectory: LlmError | undefined
           const applyProjectionAtDispatch = (): void => {
+            assertAdmissionCurrent(true)
+            if (promptSignal.aborted || nextOptions.signal?.aborted) throw new AcpPromptNotDispatchedError(true)
             if (steeringReferences && !steeringReferences.actorsAllowed()) throw new AcpPromptNotDispatchedError()
             missingDirectory = self.unavailableLocalWorkingDirectory(runtimeCwd)
             if (missingDirectory) throw missingDirectory
@@ -3139,53 +3001,22 @@ export class AcpProfileAdapter extends LlmAdapter {
             }
             // The original prompt can still report completed tools while the
             // connection waits to dispatch steering. Save its facts here.
-            const previousAnchor = currentAnchor
-            const previousOffset = activityIndexOffset
-            const previousReportEligible = teammateReportEligible
-            const previousReportConfirmed = teammateReportConfirmed
-            const previousTurnConclusionEligible = turnConclusionEligible
-            const previousTurnConclusionConfirmed = turnConclusionConfirmed
-            const previousSuccessfulToolResultEligible = successfulToolResultEligible
-            const previousSuccessfulToolResultConfirmed = successfulToolResultConfirmed
-            const previousRemoteCancellationHook = remoteCancellationHook
-            const previousSystem = promptSystem
-            const previousContextKinds = promptDeliveredContextKinds
+            const previous = evidence
             const restoreSegment = reply.holdSteeringBoundary()
-            restoreProjection = (): void => {
-              promptSystem = previousSystem
-              promptDeliveredContextKinds = previousContextKinds
-              steeringInstructionsPending = false
-              updateDeliveredHostInstructions()
-              remoteCancellationHook = previousRemoteCancellationHook
-              currentAnchor = previousAnchor
-              activityIndexOffset = previousOffset
-              teammateReportEligible = previousReportEligible
-              teammateReportConfirmed = previousReportConfirmed
-              turnConclusionEligible = previousTurnConclusionEligible
-              turnConclusionConfirmed = previousTurnConclusionConfirmed
-              successfulToolResultEligible = previousSuccessfulToolResultEligible
-              successfulToolResultConfirmed = previousSuccessfulToolResultConfirmed
+            restoreProjection = () => {
+              instructions.rollback()
+              evidence = previous
               restoreSegment()
             }
-            // Dispatch owns output projection, but only the ACK establishes
-            // whether the Agent accepted these replacement instructions.
-            steeringInstructionsPending = true
-            self.deliveredHostInstructions.delete(runtime)
-            remoteCancellationHook = captureRemoteCancellationHook(nextProof)
-            currentAnchor = nextProof!.anchorMessageId
-            // A pending pull may contain the old segment's final text. It will
-            // occupy a block in the next native reply before injected output.
-            activityIndexOffset = Math.min(
+            instructions.dispatch()
+            const hook = captureRemoteCancellationHook(nextProof)
+            // A pending pull can still contain the old segment's final text.
+            const offset = Math.min(
               reply.position,
               handoff.pendingIndex ?? reply.position,
               ...queue.flatMap((chunk) => ('index' in chunk ? [chunk.index] : [])),
             )
-            teammateReportEligible = false
-            teammateReportConfirmed = false
-            turnConclusionEligible = false
-            turnConclusionConfirmed = false
-            successfulToolResultEligible = false
-            successfulToolResultConfirmed = false
+            evidence = turnEvidence(nextProof!.anchorMessageId, offset, hook, false)
           }
           let result: 'injected' | 'promptRequired'
           try {
@@ -3197,26 +3028,19 @@ export class AcpProfileAdapter extends LlmAdapter {
             const remoteRequestSent = !(error instanceof AcpSteeringRequestError) || error.remoteRequestSent
             if (!remoteRequestSent) restoreProjection?.()
             else {
-              hostInstructionOutcome = 'failed'
-              updateDeliveredHostInstructions()
+              instructions.settle(false)
             }
             throw new SteeringFailure(missingDirectory ?? error, remoteRequestSent)
           }
           if (result === 'injected' && restoreProjection === undefined) {
-            hostInstructionOutcome = 'failed'
-            updateDeliveredHostInstructions()
+            instructions.settle(false)
             throw new SteeringFailure(new Error('ACP steering runtime did not confirm its dispatch boundary'), true)
           }
           if (result !== 'injected') {
             restoreProjection?.()
             return false
           }
-          promptSystem = nextSystem
-          promptDeliveredContextKinds = nextPrompt.deliveredContextKinds
-          steeringInstructionsPending = false
-          // The old prompt may have completed while this ACK was in flight.
-          // Its settlement never waits for the steering response.
-          updateDeliveredHostInstructions()
+          instructions.acknowledge(nextSystem, nextPrompt.deliveredContextKinds)
           // A racing later insertion gets its own native admission boundary.
           stopWatchingInput?.()
           stopWatchingInput = watchInput()
@@ -3227,8 +3051,8 @@ export class AcpProfileAdapter extends LlmAdapter {
         const noteDeliveredHostConclusion = (): void => {
           // Callback signatures carry no anchor. Only the original admitted
           // anchor, before steering disables eligibility, is provable here.
-          if (admissionProof?.anchorMessageId === currentAnchor)
-            deliveredHostConclusionByAnchor.set(currentAnchor, ++responseObservationSeq)
+          if (admissionProof?.anchorMessageId === evidence.currentAnchor)
+            deliveredHostConclusionByAnchor.set(evidence.currentAnchor, ++responseObservationSeq)
         }
         // Some CLIs clear their connection state as soon as the process exits.
         const originalBinding = self.runtimeBindings.get(runtime)
@@ -3254,20 +3078,20 @@ export class AcpProfileAdapter extends LlmAdapter {
           activities.onUpdate,
           promptSignal,
           () => {
-            if (teammateReportEligible) {
-              teammateReportConfirmed = true
+            if (evidence.original) {
+              evidence.teammateReportConfirmed = true
               noteDeliveredHostConclusion()
             }
           },
           () => {
-            if (turnConclusionEligible) {
-              turnConclusionConfirmed = true
+            if (evidence.original) {
+              evidence.turnConclusionConfirmed = true
               noteDeliveredHostConclusion()
             }
           },
           () => {
-            if (successfulToolResultEligible) {
-              successfulToolResultConfirmed = true
+            if (evidence.original) {
+              evidence.successfulToolResultConfirmed = true
             }
           },
           {
@@ -3289,38 +3113,24 @@ export class AcpProfileAdapter extends LlmAdapter {
                 }
               },
             }),
-            ...(self.executionHost() === 'local' ||
-            references ||
-            verifyDispatchModel ||
-            verifyFirstOptions ||
-            imFence ||
-            launchScopes.length ||
-            transferring ||
-            verifiedLaunch ||
-            verifyHistoryTarget
-              ? {
-                  beforeDispatch: () => {
-                    if (references && !references.actorsAllowed()) throw new AcpPromptNotDispatchedError()
-                    self.assertLocalWorkingDirectory(runtimeCwd, true)
-                    if (verifiedLaunch) {
-                      const latest = self.readConfig()
-                      if (
-                        !latest ||
-                        !acpLaunchFingerprintsCompatible(
-                          verifiedLaunch.launchFingerprint,
-                          self.launchFingerprint(latest),
-                        )
-                      )
-                        throw new AcpPromptNotDispatchedError(false, 'agent-settings')
-                    }
-                    verifyHistoryTarget?.()
-                    verifyTransferLocation(true)
-                    verifyImContinuation()
-                    verifyDispatchModel?.()
-                    verifyFirstOptions?.()
-                  },
-                }
-              : {}),
+            beforeDispatch: () => {
+              assertAdmissionCurrent(true)
+              if (references && !references.actorsAllowed()) throw new AcpPromptNotDispatchedError()
+              self.assertLocalWorkingDirectory(runtimeCwd, true)
+              if (verifiedLaunch) {
+                const latest = self.readConfig()
+                if (
+                  !latest ||
+                  !acpLaunchFingerprintsCompatible(verifiedLaunch.launchFingerprint, self.launchFingerprint(latest))
+                )
+                  throw new AcpPromptNotDispatchedError(false, 'agent-settings')
+              }
+              verifyHistoryTarget?.()
+              verifyTransferLocation(true)
+              verifyImContinuation()
+              verifyDispatchModel?.()
+              verifyFirstOptions?.()
+            },
           },
         )
         self.controlsChanged?.(sessionKey)
@@ -3337,8 +3147,7 @@ export class AcpProfileAdapter extends LlmAdapter {
           remoteSettled = true
           stopWatchingInput?.()
           if (response.stopReason !== 'end_turn' || promptSignal.aborted) {
-            hostInstructionOutcome = 'failed'
-            updateDeliveredHostInstructions()
+            instructions.settle(false)
           }
           if (response.stopReason === 'cancelled')
             self.sessionControls.markConfirmedUserModeForRestore(sessionKey, runtime)
@@ -3350,7 +3159,7 @@ export class AcpProfileAdapter extends LlmAdapter {
             !promptSignal.aborted &&
             !interruptedForInput
           try {
-            await contentDeliveryTail
+            await delivery.drain()
             activities.finishExternalDelegations()
             if (historyNotice)
               activities.scheduleActivity({
@@ -3408,98 +3217,19 @@ export class AcpProfileAdapter extends LlmAdapter {
                 terminalSettlementSignal,
               )
             }
-            const projectAfterFinish = async (): Promise<void> => {
-              if (
-                activities.externalDelegations.length === 0 ||
-                committedBinding === undefined ||
-                self.projectExternalDelegation === undefined
-              )
-                return
-              const binding = committedBinding
-              const projectBatch: Parameters<NonNullable<typeof self.projectExternalDelegation>>[0] = async (
-                project,
-              ) => {
-                for (const delegation of activities.externalDelegations) {
-                  try {
-                    const childSessionId = await project(delegation, {
-                      profileId: self.profileId,
-                      bindingGeneration: binding.generation,
-                      rootAcpSessionId: binding.agentSessionId,
-                      parentDshSessionId: sessionKey,
-                      // Child transcript metadata retains the immutable parent project.
-                      parentCwd: self.canonicalCwd(session?.header?.cwd),
-                      ...(session?.header?.delegationDepth === undefined
-                        ? {}
-                        : { parentDelegationDepth: session.header.delegationDepth }),
-                    })
-                    if (childSessionId !== undefined) {
-                      activities.scheduleActivity({
-                        activityId: `delegated-record:${delegation.vendorDelegationKey}`,
-                        kind: 'delegated',
-                        status: 'completed',
-                        presentation: delegation.label,
-                        rawDetail: activityRawDetail({
-                          projectedChildSessionId: childSessionId,
-                          resultCompleteness: delegation.result.completeness,
-                          ...(delegation.sourceToolCallId === undefined
-                            ? {}
-                            : { sourceToolCallId: delegation.sourceToolCallId }),
-                        }),
-                      })
-                    }
-                  } catch (error) {
-                    activities.scheduleActivity({
-                      activityId: `delegated-record:${delegation.vendorDelegationKey}`,
-                      kind: 'delegated',
-                      status: 'failed',
-                      presentation: delegation.label,
-                      rawDetail: activityRawDetail({
-                        projection: 'unavailable',
-                        reason: error instanceof Error ? error.message : String(error),
-                        ...(delegation.sourceToolCallId === undefined
-                          ? {}
-                          : { sourceToolCallId: delegation.sourceToolCallId }),
-                      }),
-                    })
-                  }
-                }
-                await activities.written()
-              }
-              try {
-                await self.projectExternalDelegation(projectBatch)
-              } catch (error) {
-                // An unavailable owner records the same per-child failure without using persistence.
-                await projectBatch(async () => {
-                  throw error
-                })
-              }
-            }
-            let committedActivitySeq = 0
-            if (typeof durableSidecar.activityHead === 'function') {
-              try {
-                committedActivitySeq = await durableSidecar.activityHead(sessionKey as never)
-              } catch {
-                // Activity is a presentation partition. A broken activity head
-                // must not turn a successfully settled ACP prompt into an
-                // outcome-unknown recovery gate.
-                try {
-                  await durableSidecar.append(sessionKey as never, {
-                    kind: 'degradation',
-                    data: {
-                      code: 'activity-head-unavailable',
-                      items: [{ type: 'activity-head', reason: 'activity cursor could not be read at turn finish' }],
-                      keptPreviewChars: 0,
-                      truncated: false,
-                    },
-                  })
-                } catch {
-                  /* best effort diagnostic */
-                }
-              }
-            }
+            const projectAfterFinish = externalProjection(
+              activities,
+              committedBinding,
+              self.projectExternalDelegation,
+              self.profileId,
+              sessionKey,
+              session,
+              () => self.canonicalCwd(session?.header?.cwd),
+            )
+            const committedActivitySeq = await delivery.activityHead(durableSidecar)
             await writeUnsupportedChunkAudit()
             const receiptAnchor = admissionProof?.anchorMessageId
-            const anchored = receiptAnchor !== undefined && receiptAnchor === currentAnchor
+            const anchored = receiptAnchor !== undefined && receiptAnchor === evidence.currentAnchor
             const imDelivery =
               anchored && originalImKey ? captureImDisconnect(self.hostRoot, sessionKey, originalImKey) : undefined
             const userDigest = anchored
@@ -3530,7 +3260,7 @@ export class AcpProfileAdapter extends LlmAdapter {
             if (
               response.stopReason === 'refusal' ||
               response.stopReason === 'max_turn_requests' ||
-              (response.stopReason === 'end_turn' && (!visibleContentEmitted || profileKind === 'devin'))
+              (response.stopReason === 'end_turn' && (!delivery.visible || profileKind === 'devin'))
             ) {
               try {
                 responseLocale = self.resolveQuestions?.(sessionKey)?.locale
@@ -3554,8 +3284,8 @@ export class AcpProfileAdapter extends LlmAdapter {
               !options.signal?.aborted &&
               !promptSignal.aborted
             ) {
-              reply.text((visibleContentEmitted ? '\n\n' : '') + delegationBlock)
-              if (teammateReportConfirmed) {
+              reply.text((delivery.visible ? '\n\n' : '') + delegationBlock)
+              if (evidence.teammateReportConfirmed) {
                 try {
                   await blockedMember?.reportBlockedToLead?.(delegationBlock, promptSignal)
                 } catch {
@@ -3570,14 +3300,14 @@ export class AcpProfileAdapter extends LlmAdapter {
               signal: options.signal,
               responseFinish,
               responseLocale,
-              visibleContentEmitted,
+              visibleContentEmitted: delivery.visible,
               interruptedForInput,
-              teammateReportConfirmed,
-              turnConclusionConfirmed,
-              successfulToolResultConfirmed,
+              teammateReportConfirmed: evidence.teammateReportConfirmed,
+              turnConclusionConfirmed: evidence.turnConclusionConfirmed,
+              successfulToolResultConfirmed: evidence.successfulToolResultConfirmed,
               hasIm,
               session,
-              currentAnchor,
+              currentAnchor: evidence.currentAnchor,
               profileKind,
               sessionKey,
               activities,
@@ -3603,7 +3333,7 @@ export class AcpProfileAdapter extends LlmAdapter {
                   !promptSignal.aborted &&
                   !interruptedForInput
                 )
-                  remoteCancellationHook?.()
+                  evidence.cancel?.()
                 await cancelledRuntimeRetirement
               })
             }
@@ -3662,13 +3392,9 @@ export class AcpProfileAdapter extends LlmAdapter {
             // A raw end_turn can still fail projection or produce an error
             // finish. Reuse requires the complete successful response path as
             // well as an acknowledged instruction replacement.
-            if (hostInstructionOutcome !== 'failed')
-              hostInstructionOutcome =
-                response.stopReason === 'end_turn' && finalReason.kind === 'stop' ? 'succeeded' : 'failed'
-            updateDeliveredHostInstructions()
+            instructions.settle(response.stopReason === 'end_turn' && finalReason.kind === 'stop')
           } catch (error: unknown) {
-            hostInstructionOutcome = 'failed'
-            updateDeliveredHostInstructions()
+            instructions.settle(false)
             activities.settleRunningActivities()
             await activities.written()
             if (changedWorkingDirectory !== undefined && error instanceof LlmError) {
@@ -3728,8 +3454,7 @@ export class AcpProfileAdapter extends LlmAdapter {
         }
         const prompting = promptResult.then(handlePromptResponse, async (error: unknown) => {
           remoteSettled = true
-          hostInstructionOutcome = 'failed'
-          updateDeliveredHostInstructions()
+          instructions.settle(false)
           stopWatchingInput?.()
           stopWatchingDirectory?.()
           const settlementFailure = error instanceof AcpHostSettlementError ? error : undefined
@@ -3753,7 +3478,7 @@ export class AcpProfileAdapter extends LlmAdapter {
                   wake = undefined
                   return
                 }
-                await contentDeliveryTail.catch(() => undefined)
+                await delivery.drain().catch(() => undefined)
                 await writeUnsupportedChunkAudit()
                 activities.finishExternalDelegations()
                 activities.settleRunningActivities()
@@ -3803,7 +3528,7 @@ export class AcpProfileAdapter extends LlmAdapter {
             wake = undefined
             return
           }
-          await contentDeliveryTail.catch(() => undefined)
+          await delivery.drain().catch(() => undefined)
           await writeUnsupportedChunkAudit()
           activities.finishExternalDelegations()
           activities.settleRunningActivities()
@@ -3946,7 +3671,7 @@ export class AcpProfileAdapter extends LlmAdapter {
               ? originalBinding
               : undefined
           const imDisconnect =
-            disconnectedBinding && currentAnchor === admissionProof?.anchorMessageId
+            disconnectedBinding && evidence.currentAnchor === admissionProof?.anchorMessageId
               ? captureImDisconnect(self.hostRoot, sessionKey, originalImKey)
               : undefined
           const recoveryState: AcpRecoveryState = {

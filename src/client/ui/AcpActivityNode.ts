@@ -37,7 +37,7 @@ import { AcpActivityJournalHub, type ActivityJournalFeedback } from '../data/act
 import { planActivityBody, planTitle } from './PlanActivity.ts'
 import css from './AcpActivityNode.module.css'
 import { nativeOwner, NativeTerminalOutputNotice, type NativeToolOwner } from './native-tool-renderer.ts'
-import type { AcpLocaleKey } from './locales.ts'
+import type { AcpLocaleKey, AcpTranslate } from './locales.ts'
 import { activityToolOutput, type ActivityToolOutputItem } from './activity-tool-output.ts'
 import {
   activityDiffs,
@@ -76,7 +76,7 @@ type ActivityNode = ChatConversationViewNode & {
 export type ActivityNodeProps = {
   readonly node: ActivityNode
   readonly sessionId: string
-  readonly t: (key: AcpLocaleKey, params?: Record<string, string | number>) => string
+  readonly t: AcpTranslate
   readonly journalHub: AcpActivityJournalHub
   readonly onOpenProjectedChild?: (parentSessionId: string, childSessionId: string) => void
   readonly jsonStringWrapping?: AcpJsonStringWrapping

@@ -16,6 +16,8 @@ import {
   raceAbort,
   resolvePromptPermission,
   type PendingPermission,
+  type PermissionHandlers,
+  type DelegationObserver,
 } from './prompt-permission.ts'
 import type { AcpHistoryForkPoint } from '../../contract/fork-point.ts'
 import { AcpPromptForkPoints, AcpSessionForkCursors } from './fork-point.ts'
@@ -46,7 +48,7 @@ import { waitWithin } from '../process/timeout.ts'
 import { AcpHostSettlementError } from './mcp-lease.ts'
 import type { AcpMcpLease } from './mcp-lease.ts'
 import { type AcpPermissionFeedback } from '../../domain/policy/permissions.ts'
-import type { AcpPermissionCheck } from '../../domain/policy/permission-check.ts'
+
 import type { LiveDiagnosticTrace } from '../../contract/live-diagnostic-trace.ts'
 import { AcpClientError } from '../../protocol/v1/errors.ts'
 import { startPromptTrace, watchPromptCancellation } from './prompt-lifecycle.ts'
@@ -103,7 +105,7 @@ export interface AcpRuntimeContextUsage {
 }
 
 type ReplayObserver = ((notification: AcpSessionNotification) => void) & { reset?: () => void }
-export interface AcpSessionRuntimeOptions {
+export interface AcpSessionRuntimeOptions extends PermissionHandlers {
   /** Optional observer borrowed from the Host/run owner; the runtime never owns its sink. */
   readonly diagnosticTrace?: LiveDiagnosticTrace
   /** DSH session id used only by the opt-in live-test diagnostic observer. */
@@ -137,17 +139,6 @@ export interface AcpSessionRuntimeOptions {
   /** Replay/load notifications are staging-only; the DSH log remains authoritative. */
   readonly onSessionUpdate?: (notification: AcpSessionNotification) => void
   readonly onNativeCommandsChanged?: () => void
-  /** Host-owned approval bridge. The optional signal is the active prompt lifetime. */
-  readonly onPermissionRequest?: (
-    params: acp.RequestPermissionRequest,
-    signal?: AbortSignal,
-    onPolicyDenial?: (feedback: AcpPermissionFeedback) => void,
-    verifiedToolName?: string,
-  ) => Promise<acp.RequestPermissionResponse>
-  readonly onPermissionCheck?: (
-    check: AcpPermissionCheck,
-    request: Pick<acp.RequestPermissionRequest, 'sessionId' | 'toolCall'>,
-  ) => Promise<void>
   /** A live unattended owner can decline a form or question which requires human input. */
   readonly unattendedQuestionReason?: (hostToolName?: string) => string | undefined
   readonly hasAgyPreToolPolicy?: () => boolean
@@ -231,8 +222,7 @@ export class AcpPromptNotDispatchedError extends Error {
 }
 
 /** Options for one `prompt()` call. */
-export interface AcpPromptOptions {
-  readonly onDelegationBlocked?: (reason: string) => void
+export interface AcpPromptOptions extends DelegationObserver {
   /** Revalidate asynchronous grants after draining Host work. Refusal must prove non-dispatch. */
   readonly recheckAccess?: (signal: AbortSignal) => Promise<void>
   /** Recheck the admitted input after local Host work has drained and immediately before SDK dispatch. */

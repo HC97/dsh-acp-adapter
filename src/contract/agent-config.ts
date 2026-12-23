@@ -1,6 +1,10 @@
 /** Browser-safe profile contract and identity rules. */
 import { ACP_CONFIG_IDENTIFIER_MAX } from './config-options.ts'
-import type { OpenCodeProjectTool } from './opencode-project-tools.ts'
+/** One user-selected DSH tool in one local project's directory. */
+export interface OpenCodeProjectTool {
+  readonly directory: string
+  readonly tool: string
+}
 /**
  * Settings namespace storing the ACP agent list.
  * 当前设置区段与包名一致。旧 `dsh-acp` settings 由

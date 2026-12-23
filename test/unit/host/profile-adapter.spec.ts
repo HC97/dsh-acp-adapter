@@ -1200,3 +1200,61 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
     expect(ledger.records).toHaveLength(0)
   })
 })
+
+it.each(['replace', 'close', 'cancel', 'replace-during-read'])(
+  'revokes a retired input before runtime allocation on %s',
+  async (action) => {
+    const message = user('retired input')
+    const initial = { id: 'retirement' }
+    const ctrl = new AbortController()
+    let owner = initial
+    let scheduled = false
+    let retirement: Promise<void> | undefined
+    let created = false
+    const view = session(message)
+    const events = view.snapshotEvents
+    const swap = () => {
+      owner = { id: initial.id }
+      retirement = adapter.disposeSession(initial)
+    }
+    const adapter: AcpProfileAdapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => profile(),
+      subprocess: seam(),
+      ledgerStore: new Ledger(),
+      sidecar: {
+        ...durableSidecar,
+        readLatestBinding: async () => {
+          if (action === 'replace-during-read') swap()
+          return undefined
+        },
+      },
+      sessionOf: () => Object.assign(view, { identity: owner }),
+      runtimeFactory: () => {
+        created = true
+        throw Error('unexpected allocation')
+      },
+    })
+    view.snapshotEvents = () => {
+      if (!scheduled) {
+        scheduled = true
+        queueMicrotask(() => {
+          if (action === 'cancel') ctrl.abort()
+          if (action === 'close') retirement = adapter.close()
+          if (action === 'replace') swap()
+        })
+      }
+      return events()
+    }
+    try {
+      const input = Object.assign(request(initial.id, [message]), { signal: ctrl.signal })
+      await expect(adapter.stream(input)[Symbol.asyncIterator]().next()).rejects.toMatchObject({
+        code: 'ACP_PROMPT_NOT_DISPATCHED',
+      })
+      expect(created).toBe(false)
+    } finally {
+      await retirement
+      await adapter.close()
+    }
+  },
+)

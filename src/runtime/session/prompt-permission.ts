@@ -7,7 +7,24 @@ import {
   type AcpPermissionFeedback,
 } from '../../domain/policy/permissions.ts'
 import type { AcpMcpLease, WorktreeRefusal } from './mcp-lease.ts'
-import type { AcpPromptOptions, AcpSessionRuntimeOptions } from './session-runtime.ts'
+import type { AcpPermissionCheck } from '../../domain/policy/permission-check.ts'
+
+export interface PermissionHandlers {
+  /** Host-owned approval bridge. The optional signal is the active prompt lifetime. */
+  readonly onPermissionRequest?: (
+    params: acp.RequestPermissionRequest,
+    signal?: AbortSignal,
+    onPolicyDenial?: (feedback: AcpPermissionFeedback) => void,
+    verifiedToolName?: string,
+  ) => Promise<acp.RequestPermissionResponse>
+  readonly onPermissionCheck?: (
+    check: AcpPermissionCheck,
+    request: Pick<acp.RequestPermissionRequest, 'sessionId' | 'toolCall'>,
+  ) => Promise<void>
+}
+export interface DelegationObserver {
+  readonly onDelegationBlocked?: (reason: string) => void
+}
 
 /** ACP tool updates are top-level patches. Keep the detached fields that can
  * make a later id-only permission request understandable to the user. */
@@ -55,12 +72,12 @@ export async function raceAbort<T>(pending: Promise<T>, signal: AbortSignal | un
 }
 
 interface PromptPermissionScope {
-  promptOptions: Pick<AcpPromptOptions, 'onDelegationBlocked'> | undefined
+  promptOptions: DelegationObserver | undefined
   signal: AbortSignal | undefined
   snapshots: Map<string, acp.ToolCallUpdate> | undefined
   reviewedOperations: WeakMap<acp.ToolCallUpdate, PendingPermission>
-  handler: NonNullable<AcpSessionRuntimeOptions['onPermissionRequest']>
-  onPermissionCheck: AcpSessionRuntimeOptions['onPermissionCheck']
+  handler: NonNullable<PermissionHandlers['onPermissionRequest']>
+  onPermissionCheck: PermissionHandlers['onPermissionCheck']
   lease(): AcpMcpLease | undefined
   worktreeRefusal?(tool: string, call: acp.ToolCallUpdate): WorktreeRefusal | undefined
   agent(): acp.Implementation | null | undefined

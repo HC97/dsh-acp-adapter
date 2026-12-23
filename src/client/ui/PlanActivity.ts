@@ -2,10 +2,9 @@ import { createElement as h, type ReactNode } from 'react'
 import { MarkdownText, StateDot } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { isIdentifiedPlanActivity } from '../../contract/identified-plan.ts'
 import type { AcpActivityView } from '../../contract/remote.ts'
-import type { ActivityNodeProps } from './AcpActivityNode.ts'
+import type { AcpTranslate as Translate } from './locales.ts'
 import css from './AcpActivityNode.module.css'
 
-type Translate = ActivityNodeProps['t']
 type PlanEntry = NonNullable<NonNullable<AcpActivityView['display']>['plan']>[number]
 
 const states = {

@@ -47,10 +47,11 @@
 //   - clientData 只许同层 + contract 和清单中的 DSH 公共数据依赖
 //     仅 Remote 解码入口使用 dsh-util-values 校验隔离窗口的普通对象
 //
-// 实现：fs 直读 src/**/*.ts，正则抽静态 import/export-from 与动态 import 的
+// 实现：fs 直读 src/**/*.ts，通过 TypeScript 语法树提取静态、动态及类型引用的
 // specifier，相对 specifier 解析回 src 相对路径定层后对照白名单。先例：
 // test/host-scope.spec.ts 的守卫风格（fs 读 + vitest expect）。
 
+import ts from 'typescript'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -223,15 +224,24 @@ const ALLOWED_CROSS_FILE_EDGES = new Set([
   'protocol/v1/config-options.ts->contract/model-selection.ts',
 ])
 
-const IMPORT_FROM_RE = /(?:import|export)\s[^'"]*?from\s+['"]([^'"]+)['"]/g
-const DYNAMIC_IMPORT_RE = /import\s*\(\s*['"]([^'"]+)['"]\s*\)/g
-const SIDE_EFFECT_IMPORT_RE = /^\s*import\s+['"]([^'"]+)['"]/gm
-
 function specifiersOf(fileText: string): string[] {
   const out: string[] = []
-  for (const m of fileText.matchAll(IMPORT_FROM_RE)) out.push(m[1]!)
-  for (const m of fileText.matchAll(DYNAMIC_IMPORT_RE)) out.push(m[1]!)
-  for (const m of fileText.matchAll(SIDE_EFFECT_IMPORT_RE)) out.push(m[1]!)
+  const source = ts.createSourceFile('module.ts', fileText, ts.ScriptTarget.Latest)
+  function visit(node: ts.Node): void {
+    const specifier =
+      ts.isImportDeclaration(node) || ts.isExportDeclaration(node)
+        ? node.moduleSpecifier
+        : ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword
+          ? node.arguments[0]
+          : ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)
+            ? node.argument.literal
+            : ts.isExternalModuleReference(node)
+              ? node.expression
+              : undefined
+    if (specifier && ts.isStringLiteralLike(specifier)) out.push(specifier.text)
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
   return out
 }
 
@@ -296,6 +306,31 @@ const { edges, nonRelative } = buildGraph()
 // ---------- 断言 ----------
 
 describe(' 分层架构守卫', () => {
+  it('keeps the source graph acyclic including type-only imports and re-exports', () => {
+    const imports = new Map<string, Set<string>>()
+    for (const { fromFile, toFile } of edges) {
+      const targets = imports.get(fromFile) ?? new Set<string>()
+      targets.add(toFile.replace(/\.js$/, '.ts'))
+      imports.set(fromFile, targets)
+    }
+    const visited = new Set<string>()
+    const path: string[] = []
+    const cycles: string[] = []
+    function visit(file: string) {
+      const index = path.indexOf(file)
+      if (index >= 0) {
+        cycles.push([...path.slice(index), file].join(' -> '))
+        return
+      }
+      if (visited.has(file)) return
+      visited.add(file)
+      path.push(file)
+      for (const next of imports.get(file) ?? []) visit(next)
+      path.pop()
+    }
+    for (const file of imports.keys()) visit(file)
+    expect(cycles).toEqual([])
+  })
   it('入口文件存在且各归其位', () => {
     for (const entry of ['index.ts', 'host/composition/index.ts', 'client/index.ts']) {
       expect(fs.existsSync(path.join(SRC_DIR, entry)), `缺失入口：src/${entry}`).toBe(true)

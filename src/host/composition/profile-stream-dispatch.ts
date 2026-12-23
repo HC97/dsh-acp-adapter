@@ -25,6 +25,7 @@ export function assertConversationRequest(options: GenerateOptions): void {
 }
 
 export interface HandoffOwner {
+  readonly sessionIdentity?: object | undefined
   stream: StreamHandoff
   generation: ProfileGeneration | undefined
   options: GenerateOptions
@@ -151,11 +152,18 @@ export class ProfileStreamDispatch {
   ): AsyncGenerator<StreamChunk> {
     assertConversationRequest(options)
     const key = String(options.sessionId ?? '')
+    const session = key.length > 0 ? this.host.session(key) : undefined
+    const sessionIdentity = session?.identity
+    const replaced = () =>
+      LlmError.fromFailure({ code: 'ACP_SESSION_UNAVAILABLE', message: 'The DSH session changed during this request.' })
+    const assertOwner = () => {
+      if (sessionIdentity !== undefined && this.host.session(key)?.identity !== sessionIdentity) throw replaced()
+    }
     if (key.length > 0) {
-      const session = this.host.session(key)
       const sessionOwner = session === undefined ? undefined : (session.identity ?? session)
       await this.host.settle(key, sessionOwner, options.signal)
     }
+    assertOwner()
     this.recovery.assertDispatchable(key)
     const carry: StreamChunk[] = []
     let owner = this.handoffs.get(key)
@@ -166,6 +174,17 @@ export class ProfileStreamDispatch {
       } finally {
         this.detach(key, candidate)
       }
+    }
+    if (owner && owner.sessionIdentity !== sessionIdentity) {
+      // A new DSH object with the same id never owns the previous stream or its buffered remainder.
+      if (owner.stream.suspended || owner.stream.closing) {
+        try {
+          await owner.stream.drainAfterAbandon()
+        } finally {
+          this.detach(key, owner)
+        }
+      }
+      throw replaced()
     }
     if (owner?.stream.closing) {
       await retire(owner)
@@ -210,11 +229,13 @@ export class ProfileStreamDispatch {
         owner = undefined
       }
     }
+    assertOwner()
     if (owner === undefined) {
       const stream = new StreamHandoff()
       // Capture admission identity now: resolving both keys after a reload
       // would compare the new registrations to themselves and permit stale steering.
       owner = {
+        sessionIdentity,
         stream,
         generation,
         options,
@@ -223,6 +244,7 @@ export class ProfileStreamDispatch {
       }
       const indices = new Map<number, number>()
       for (const chunk of carry) {
+        assertOwner()
         if (chunk.type === 'finish') {
           // Cancellation is expected when replacing an idle/changed route.
           // Provider failures and limits must never become a successful retry.
@@ -235,6 +257,7 @@ export class ProfileStreamDispatch {
           yield { ...chunk, index: indices.get(chunk.index)! }
         } else yield chunk
       }
+      assertOwner()
       stream.attach(this.host.execute(options, generation, stream, indices.size, confirmedSwitch))
       this.handoffs.set(key, owner)
       const captured = owner
@@ -271,6 +294,7 @@ export class ProfileStreamDispatch {
       for (;;) {
         const next = await segment.next()
         if (next.done) break
+        assertOwner()
         yield next.value
         if (next.value.type === 'finish') await owner.stream.acknowledgeTerminalFinish()
       }

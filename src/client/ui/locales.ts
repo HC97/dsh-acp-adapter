@@ -783,6 +783,7 @@ const zh = {
 
 /** Locale key union the section's `t` seat is typed against. */
 export type AcpLocaleKey = keyof typeof zh
+export type AcpTranslate = (key: AcpLocaleKey, params?: Record<string, string | number>) => string
 
 const en: Record<AcpLocaleKey, string> = {
   storageTitle: 'ACP plugin storage',

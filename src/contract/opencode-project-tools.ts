@@ -1,11 +1,13 @@
-import { effectiveRuntimeOf, isLocalOpenCodeProfile, retiredAgentReason, type AcpAgentConfig } from './agent-config.ts'
+import {
+  effectiveRuntimeOf,
+  isLocalOpenCodeProfile,
+  retiredAgentReason,
+  type AcpAgentConfig,
+  type OpenCodeProjectTool,
+} from './agent-config.ts'
 import { isNativeFileWorkspace } from './delegation.ts'
 
-/** One user-selected DSH tool in one local project's directory. */
-export interface OpenCodeProjectTool {
-  readonly directory: string
-  readonly tool: string
-}
+export type { OpenCodeProjectTool } from './agent-config.ts'
 
 export function isOpenCodeProjectToolName(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/u.test(value)
