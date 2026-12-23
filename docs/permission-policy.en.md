@@ -1,8 +1,8 @@
 # Permissions in an ACP session
 
-[中文](permission-policy.md) · [Teams](#team-scoped-rules-and-background-runs) · [Handoffs](#session-tools) · [Project grants](#opencode-project-tool-permissions) · [AI approval](#ai-approval) · [Organization policies](policy-plugins.en.md)
+[中文](permission-policy.md) · [Teams](#team-scoped-rules-and-background-runs) · [Handoffs](#session-tools) · [Project grants](#opencode-project-tool-permissions) · [Organization policies](policy-plugins.en.md)
 
-**Need a person to answer every request?** Turn off AI approval in the adapter and check the Agent’s own ask rules and DSH approval settings. The Agent decides when to ask. A built-in tool that runs directly sends no approval request to DSH.
+**Need a person to answer every request?** Check the Agent’s own rules and DSH approval settings. An Agent can run its own tools without sending an approval request to DSH.
 
 Check the scope beside blank or duplicate options. A standing grant can affect future calls. A pending request is cancelled if the operation changes or finishes. Verify any new request before answering.
 
@@ -10,10 +10,10 @@ Check the scope beside blank or duplicate options. A standing grant can affect f
 
 After selecting an ACP model, you can preselect settings from the connection check. When no mode is explicitly preselected, new sessions default to `auto` (such as Antigravity and CodeBuddy) or `agent` (such as Codex Auto review) whenever offered by the Agent, and durably restore the confirmed mode across MCP bridge refreshes, idle reconnects and DSH restarts. Some idle sessions let you choose the next mode while disconnected. Reconnect to change other settings. Controls are read-only during a turn or with view-only access.
 
-DSH hides its permission preset picker for ACP models. Entering `/permission` alone points to the Agent menu. Switching back to a native model restores the picker. Built-in DSH tools verified against this session’s stable DSH MCP bridge (`dsh_host`) follow **mode-linked auto-approval without double prompts** (installed policy plugins and unattended background rules still take precedence):
+For ACP models, use the Agent mode menu. The adapter can answer verified built-in calls on the current `dsh_host` bridge. Host authorization and organization policy still apply.
 
-- **All modes**: Core Layer-1 UI and skill loader tools (`present`, `ask_user_question`, `todo_write`, `skill`) and read-only built-in supplements (`web_fetch`, `read_image`, `cordis_inspect`, `list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource`, `schedule_list`, `schedule_view`) are approved automatically even in `plan` / `read-only`, preventing double popups before `ask_user_question` forms.
-- **`auto` / `agent` and higher autonomous modes**: Stateful built-in host supplements (`cua_run_code`, `document_*`, `load_workspace_dependencies`, `schedule_create`, `schedule_edit`, `create_agent_session`, `enter_worktree`, `exit_worktree`, `forge_*`) are approved per call so DSH’s own safeguards (such as CUA per-application and system-input consent, host switches and execution guards) govern without redundant ACP popups; switching down to `default`, `accept-edits`, `workspace-write`, `plan` or `read-only` immediately restores ACP permission prompts on the next call.
+- **All modes**: Core Layer-1 UI and skill loader tools (`present`, `ask_user_question`, `todo_write`, `skill`) and read-only built-in supplements (`web_fetch`, `cordis_inspect`, `list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource`, `schedule_list`, `schedule_view`) are approved automatically even in `plan` / `read-only`, preventing double popups before `ask_user_question` forms.
+- **`auto` / `agent` and higher autonomous modes**: Stateful built-in host supplements (`cua_run_code`, `schedule_create`, `schedule_edit`, `create_agent_session`, `enter_worktree`, `exit_worktree`, `forge_*`) are approved per call so DSH’s own safeguards (such as CUA per-application and system-input consent, host switches and execution guards) govern without redundant ACP popups; switching down to `default`, `accept-edits`, `workspace-write`, `plan` or `read-only` immediately restores ACP permission prompts on the next call.
 - **External `mcp__*` connectors**: Third-party MCP connector tools forwarded by the host are never auto-approved by the adapter.
 
 | Action                                      | Scope                                                                                                                                                                           |
@@ -26,25 +26,19 @@ DSH defaults to `ask`. The `never` policy immediately rejects requests requiring
 
 ## Team-scoped rules and background runs
 
-In the lead chat, open **Select model → Subagents → When human input is needed**. This setting affects subsequent requests from ACP leads and members managed by the adapter in this team. You can set it before creating the first member. Choose **Global** to restore the default from **Plugin details → Sessions and collaboration → Delegation and teams**.
-
-- **Lead only** is the initial default. Only the lead can ask you. Members work in the background.
-- **Lead and members** lets members wait for human input. Review pending requests in the lead chat or open the member chat.
-- **Background** runs the lead and all members in the background. They decline or cancel steps requiring a person, report the reason and can continue other authorized work.
-
-With the global **Team background mode**, members run in the background. The lead also runs in the background if Agent Teams is on. Otherwise the lead can ask. To put both in the background, choose **Background** in this chat.
-
-**When a member’s request is declined**, check that the operation did not run. If background mode blocked the question, select **Lead and members** and retry. DSH approval rules still apply independently. With the native approval service enabled, newly delegated local sessions default to `never`. Tools needing native DSH approval will still be declined. Internal subagents follow the vendor’s rules.
-
-Independent reviews can incur review costs even for background tasks.
+External Agents manage their own delegation and background work. The ACP adapter does not expose DSH team tools or offer separate delegation and AI review controls. A background operation may be declined if it needs a human response.
 
 ## Session tools
 
-Open **Plugin details → Sessions and collaboration → Session tools** to manage **Allow models to start Agent chats** (off by default, plugin-wide).
+In ACP adapter settings, **Allow models to start Agent chats** is off by default. It applies to the whole plugin.
 
 - **Allow models to start Agent chats** lets a model use `create_agent_session` during a workspace owner’s request in a main chat. It can start an independent chat with a configured Agent and one of its listed models. The new chat starts without the original history. An optional first task may incur model charges. Subagents and guests cannot use this tool to start chats.
 
 With the switch off, you can still start chats manually or hand off a summary. Automatic delivery of a first task or handoff requires local DSH tool execution in both chats.
+
+A handoff sends the summary and selected material. The bridge does not expose `read_handoff_history`. The host Office skill and tools remain unavailable even if an old profile enables them.
+
+**Archive cleanup is off by default.** Enabling it includes previously archived sessions. Undo cannot restore an external session once deletion has been accepted. The adapter checks the original installation, binding, workspace and directory. If it cannot verify the target or confirm deletion it retains local records. Check the original Agent and host logs if settings report an incomplete cleanup. The adapter does not repeat an uncertain deletion automatically. Shared drafts survive cleanup.
 
 ## Local files and DSH tools
 
@@ -71,20 +65,3 @@ Shell commands and MCP tools have separate grants. ACP may still prompt on a new
 ## Human confirmation in CodeBuddy
 
 CodeBuddy `auto` can write files without sending DSH a request, even with `permissions.ask` configured. If human approval is required, verify `default` mode and the actual rules in an isolated project first.
-
-## AI approval
-
-1. In **Plugin details → Approvals → AI approval**, choose a reviewer profile and model, then enable review. It is off by default and supports eligible local Devin and OpenCode sessions on macOS and Linux. Windows and SSH retain their usual approval paths.
-2. A separate process with no tools assesses the operation’s effects and the user’s authorization. The provider receives the redacted task and operation, which may include paths or edits. Review uses the profile’s current account and can consume review tokens.
-3. On first enablement, an authorized operation below high risk is allowed once. A high-risk action or one that explicitly conflicts with the task is declined once. Turn on **Ask me before AI declines an action** to decide these requests yourself. The configuration values are `highRiskAction: deny` and `highRiskAction: ask`, respectively. An older configuration with only `aiApproval: true` retains manual review.
-4. A shield on the composer shows review is available. A clock shows a review in progress. With audit access, select the badge to inspect the action, model judgment and final decision source for each request. A refusal and any suggested alternative also appear in the chat. Parameters and explanations are redacted. Missing information in older records is marked unavailable, while existing backups retain their original contents.
-
-Missing models, identity changes, ambiguous single-use options, unclear authority and timeouts follow the chat’s human or background policy. Stopping a turn or disconnecting invalidates a pending answer. A refusal reason can reach the same connection in the next independently submitted message.
-
-### Devin
-
-Review covers DSH tools verified by the bridge. DSH checks each tool again at execution. Devin’s own tools use native approval. The reviewer requires the CLI’s tool-free summarizer role and checks on the model, extensions and MCP isolation. Mandatory extensions, a reviewer tool call or unverifiable isolation return the request to the human or background policy.
-
-### OpenCode
-
-Local `opencode acp` main sessions support review of verified built-in file, search and terminal requests. The connection verifies tool origins at startup. Review checks the text endpoint, provider, configuration, plugins and MCP list, then replies only after isolation and audit succeed. DSH bridge tools, internal child sessions, questions and ambiguous requests keep their normal handling. **OpenCode Ask omits which rule triggered it. Keep AI approval off if a person must answer every Ask.**

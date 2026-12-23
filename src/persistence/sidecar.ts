@@ -219,13 +219,6 @@ type StampedEntry = {
  * readLatestBinding 的 ok/outdated/undefined 三态；listBindings 只计入 ok。
  * SQLite 要么库损坏要么不损坏；库无法打开时 open 即 fail loud。
  */
-export interface AcpArchiveSessionTarget {
-  readonly provider?: string
-  readonly profileId?: string
-  readonly acpSessionId?: string
-  readonly canonicalCwd?: string
-}
-
 export interface AcpPurgeSessionResult {
   readonly deletedRows: number
   readonly reclaimedBytes: number
@@ -423,12 +416,21 @@ export interface AcpSidecar {
    * 读路径内部同样先落齐。队列空 → no-op。
    */
   flush(): Promise<void>
-  /** Read best-effort external ACP route/session target for archive-linked external session deletion. */
-  readArchiveTarget(sessionId: SessionId): Promise<AcpArchiveSessionTarget | undefined>
+  archiveDeletionStatus(sessionId: SessionId, expected: AcpBindingRecord): 'confirmed' | 'pending' | undefined
+  /** Reserve the exact binding atomically before any external deletion. Never repeat an ambiguous dispatch. */
+  claimArchiveDeletion(
+    sessionId: SessionId,
+    expected: AcpBindingRecord,
+  ): 'dispatch' | 'confirmed' | 'pending' | 'changed'
+  confirmArchiveDeletion(sessionId: SessionId, expected: AcpBindingRecord): void
   /** List all top-level DSH session IDs that currently occupy any per-session table in sidecar.sqlite. */
   listStoredSessionIds(): Promise<readonly SessionId[]>
-  /** Purge all persisted rows for a DSH session (and owned projected children) and optionally reclaim SQLite disk pages. */
-  purgeSession(sessionId: SessionId, options?: { readonly vacuum?: boolean }): Promise<AcpPurgeSessionResult>
+  /** Purge an acknowledged archived binding and its exclusively owned records and optionally reclaim SQLite disk pages. */
+  purgeSession(
+    sessionId: SessionId,
+    expected: AcpBindingRecord,
+    options?: { readonly vacuum?: boolean },
+  ): Promise<AcpPurgeSessionResult>
   /** Checkpoint WAL and VACUUM sidecar.sqlite online to reclaim free pages after a batch purge. */
   vacuum(): Promise<number>
   /** 关闭存储：落齐队列 + WAL checkpoint（TRUNCATE）+ 关闭连接。幂等；之后的方法调用会按需重开库。 */
@@ -1844,47 +1846,66 @@ class SidecarStore implements AcpSidecar {
     }
   }
 
-  readArchiveTarget(sessionId: SessionId): Promise<AcpArchiveSessionTarget | undefined> {
-    assertSafeSessionId(sessionId)
-    try {
-      this.drainQueue()
-      const db = this.openIfExists()
-      if (db === undefined) return Promise.resolve(undefined)
-      const row = this.stmtGetBinding?.get(sessionId) as BindingRow | undefined
-      if (row !== undefined) {
-        const record = this.parseBindingRow(row)
-        if (record !== undefined) {
-          return Promise.resolve({
-            provider: record.provider,
-            profileId: record.profileId,
-            acpSessionId: record.agentSessionId,
-            canonicalCwd: record.canonicalCwd,
-          })
-        }
-        if (row.acp_provider_id || row.acp_session_id) {
-          return Promise.resolve({
-            ...(row.acp_provider_id ? { provider: row.acp_provider_id } : {}),
-            ...(row.acp_session_id ? { acpSessionId: row.acp_session_id } : {}),
-          })
-        }
-      }
-      const auditRow = db
-        .prepare(
-          'SELECT acp_provider_id, acp_session_id FROM audit WHERE dsh_session_id = ? AND acp_session_id IS NOT NULL ORDER BY seq DESC LIMIT 1',
-        )
-        .get(sessionId) as { acp_provider_id?: unknown; acp_session_id?: unknown } | undefined
-      if (auditRow !== undefined && typeof auditRow.acp_session_id === 'string' && auditRow.acp_session_id.length > 0) {
-        return Promise.resolve({
-          ...(typeof auditRow.acp_provider_id === 'string' && auditRow.acp_provider_id.length > 0
-            ? { provider: auditRow.acp_provider_id }
-            : {}),
-          acpSessionId: auditRow.acp_session_id,
-        })
-      }
-      return Promise.resolve(undefined)
-    } catch (error: unknown) {
-      return Promise.reject(error instanceof Error ? error : new Error(errorMessage(error)))
+  private canArchive(sessionId: SessionId, expected: AcpBindingRecord): boolean {
+    const row = this.stmtGetBinding?.get(sessionId) as BindingRow | undefined
+    if (
+      !row ||
+      row.acp_provider_id !== expected.provider ||
+      row.acp_session_id !== expected.agentSessionId ||
+      stableStringify(this.parseBindingRow(row)) !== stableStringify(expected)
+    )
+      return false
+    const recovery = this.stmtGetRecoveryState?.get(sessionId) as { payload: string } | undefined
+    if (recovery) {
+      const state = toRecoveryState(JSON.parse(recovery.payload))
+      if (state?.kind !== 'healthy' || state.dshSessionId !== sessionId) return false
     }
+    const db = this.ensureDb()
+    return !db
+      .prepare(
+        `SELECT 1 FROM bindings WHERE acp_session_id=? AND dsh_session_id<>?
+       UNION ALL SELECT 1 FROM dispatch_ledger WHERE dsh_session_id=? AND state='dispatch-uncertain'
+       UNION ALL SELECT 1 FROM pending_permission_withdrawals WHERE dsh_session_id=? LIMIT 1`,
+      )
+      .get(expected.agentSessionId, sessionId, sessionId, sessionId)
+  }
+
+  archiveDeletionStatus(sessionId: SessionId, expected: AcpBindingRecord): 'confirmed' | 'pending' | undefined {
+    assertSafeSessionId(sessionId)
+    const previous = this.openIfExists()
+      ?.prepare('SELECT binding, confirmed FROM archive_deletions WHERE dsh_session_id=? AND external_id=?')
+      .get(sessionId, expected.agentSessionId)
+    if (!previous) return undefined
+    return previous.binding === stableStringify(expected) && previous.confirmed === 1 ? 'confirmed' : 'pending'
+  }
+
+  claimArchiveDeletion(
+    sessionId: SessionId,
+    expected: AcpBindingRecord,
+  ): 'dispatch' | 'confirmed' | 'pending' | 'changed' {
+    assertSafeSessionId(sessionId)
+    this.drainQueue()
+    this.persistUncommittedWithdrawals(sessionId)
+    return this.transaction(() => {
+      if (!this.canArchive(sessionId, expected)) return 'changed'
+      const db = this.ensureDb()
+      const previous = this.archiveDeletionStatus(sessionId, expected)
+      if (previous) return previous
+      db.prepare('INSERT INTO archive_deletions VALUES (?,?,?,0)').run(
+        sessionId,
+        expected.agentSessionId,
+        stableStringify(expected),
+      )
+      return 'dispatch'
+    })
+  }
+
+  confirmArchiveDeletion(sessionId: SessionId, expected: AcpBindingRecord): void {
+    assertSafeSessionId(sessionId)
+    const result = this.ensureDb()
+      .prepare('UPDATE archive_deletions SET confirmed=1 WHERE dsh_session_id=? AND binding=?')
+      .run(sessionId, stableStringify(expected))
+    if (result.changes !== 1) throw new Error('ACP archive deletion lost its binding')
   }
 
   listStoredSessionIds(): Promise<readonly SessionId[]> {
@@ -1906,6 +1927,9 @@ class SidecarStore implements AcpSidecar {
            UNION SELECT dsh_session_id AS id FROM managed_model_turns
            UNION SELECT dsh_session_id AS id FROM managed_model_intents
            UNION SELECT dsh_session_id AS id FROM native_fork_sources
+           UNION SELECT source AS id FROM session_handoffs
+           UNION SELECT destination AS id FROM session_handoffs
+           UNION SELECT destination_id AS id FROM independent_session_requests
            UNION SELECT source_id AS id FROM independent_session_requests`,
         )
         .all() as Array<{ id?: unknown }>
@@ -1925,12 +1949,14 @@ class SidecarStore implements AcpSidecar {
     }
   }
 
-  purgeSession(sessionId: SessionId, options?: { readonly vacuum?: boolean }): Promise<AcpPurgeSessionResult> {
+  purgeSession(
+    sessionId: SessionId,
+    expected: AcpBindingRecord,
+    options?: { readonly vacuum?: boolean },
+  ): Promise<AcpPurgeSessionResult> {
     assertSafeSessionId(sessionId)
     try {
-      this.queue = this.queue.filter((item) => item.sessionId !== sessionId)
-      this.uncommittedWithdrawals.dropSession(this.dbPath, sessionId)
-      this.activity.dropSessionSubscribers(sessionId)
+      this.persistUncommittedWithdrawals(sessionId)
       this.drainQueue()
       const db = this.openIfExists()
       if (db === undefined) return Promise.resolve({ deletedRows: 0, reclaimedBytes: 0 })
@@ -1938,27 +1964,6 @@ class SidecarStore implements AcpSidecar {
         (statSync(this.dbPath, { throwIfNoEntry: false })?.size ?? 0) +
         (statSync(`${this.dbPath}-wal`, { throwIfNoEntry: false })?.size ?? 0)
       const beforeBytes = diskBytes()
-      const childRows = db
-        .prepare(
-          'SELECT DISTINCT dsh_session_id FROM activity_journal WHERE owner_dsh_session_id = ? AND dsh_session_id != ?',
-        )
-        .all(sessionId, sessionId) as Array<{ dsh_session_id?: unknown }>
-      const targetIds = [
-        ...new Set([
-          sessionId as string,
-          ...childRows.flatMap((row) =>
-            typeof row.dsh_session_id === 'string' && row.dsh_session_id.length > 0 ? [row.dsh_session_id] : [],
-          ),
-        ]),
-      ]
-      if (targetIds.length > 1) {
-        const targetSet = new Set(targetIds)
-        this.queue = this.queue.filter((item) => !targetSet.has(item.sessionId))
-        for (const id of targetIds) {
-          this.uncommittedWithdrawals.dropSession(this.dbPath, id)
-          this.activity.dropSessionSubscribers(id)
-        }
-      }
       const hasTable = (name: string): boolean =>
         db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(name) !== undefined
       const hasColumn = (table: string, column: string): boolean =>
@@ -1969,53 +1974,61 @@ class SidecarStore implements AcpSidecar {
       const hasLegacyMemberSelections =
         hasTable('member_model_selections') && hasColumn('member_model_selections', 'dsh_session_id')
       const deletedRows = this.transaction(() => {
+        const receipt = db
+          .prepare('SELECT 1 FROM archive_deletions WHERE dsh_session_id=? AND binding=? AND confirmed=1')
+          .get(sessionId, stableStringify(expected))
+        if (!receipt || !this.canArchive(sessionId, expected)) return 0
+        const id = sessionId
         let count = 0
         const addChanges = (changes: number | bigint): void => {
           count += Number(changes)
         }
-        for (const id of targetIds) {
-          addChanges(
-            db.prepare('DELETE FROM activity_journal WHERE dsh_session_id = ? OR owner_dsh_session_id = ?').run(id, id)
-              .changes,
-          )
-          if (hasLegacyActivity) {
-            addChanges(
-              db
-                .prepare('DELETE FROM activity_journal_legacy WHERE dsh_session_id = ? OR owner_dsh_session_id = ?')
-                .run(id, id).changes,
-            )
-          }
-          if (hasLegacyMemberSelections) {
-            addChanges(db.prepare('DELETE FROM member_model_selections WHERE dsh_session_id = ?').run(id).changes)
-          }
-          addChanges(db.prepare('DELETE FROM audit WHERE dsh_session_id = ?').run(id).changes)
-          addChanges(db.prepare('DELETE FROM pending_permission_withdrawals WHERE dsh_session_id = ?').run(id).changes)
-          addChanges(db.prepare('DELETE FROM managed_model_turns WHERE dsh_session_id = ?').run(id).changes)
-          addChanges(
-            db.prepare('DELETE FROM managed_model_failure_acknowledgements WHERE dsh_session_id = ?').run(id).changes,
-          )
-          addChanges(db.prepare('DELETE FROM managed_model_intents WHERE dsh_session_id = ?').run(id).changes)
-          addChanges(db.prepare('DELETE FROM mode_intents WHERE dsh_session_id = ?').run(id).changes)
-          addChanges(db.prepare('DELETE FROM confirmed_modes WHERE dsh_session_id = ?').run(id).changes)
-          addChanges(db.prepare('DELETE FROM option_snapshots WHERE dsh_session_id = ?').run(id).changes)
-          addChanges(db.prepare('DELETE FROM recovery_states WHERE dsh_session_id = ?').run(id).changes)
-          addChanges(db.prepare('DELETE FROM native_fork_sources WHERE dsh_session_id = ?').run(id).changes)
-          addChanges(db.prepare('DELETE FROM dispatch_ledger WHERE dsh_session_id = ?').run(id).changes)
+        addChanges(
+          db.prepare('DELETE FROM activity_journal WHERE dsh_session_id = ? OR owner_dsh_session_id = ?').run(id, id)
+            .changes,
+        )
+        if (hasLegacyActivity) {
           addChanges(
             db
-              .prepare(
-                "DELETE FROM session_handoffs WHERE destination = ? OR (source = ? AND COALESCE(json_extract(payload, '$.phase'), '') != 'queued')",
-              )
+              .prepare('DELETE FROM activity_journal_legacy WHERE dsh_session_id = ? OR owner_dsh_session_id = ?')
               .run(id, id).changes,
           )
-          addChanges(
-            db.prepare('DELETE FROM independent_session_requests WHERE source_id = ? OR destination_id = ?').run(id, id)
-              .changes,
-          )
-          addChanges(db.prepare('DELETE FROM bindings WHERE dsh_session_id = ?').run(id).changes)
         }
+        if (hasLegacyMemberSelections) {
+          addChanges(db.prepare('DELETE FROM member_model_selections WHERE dsh_session_id = ?').run(id).changes)
+        }
+        addChanges(db.prepare('DELETE FROM audit WHERE dsh_session_id = ?').run(id).changes)
+        addChanges(db.prepare('DELETE FROM pending_permission_withdrawals WHERE dsh_session_id = ?').run(id).changes)
+        addChanges(db.prepare('DELETE FROM managed_model_turns WHERE dsh_session_id = ?').run(id).changes)
+        addChanges(
+          db.prepare('DELETE FROM managed_model_failure_acknowledgements WHERE dsh_session_id = ?').run(id).changes,
+        )
+        addChanges(db.prepare('DELETE FROM managed_model_intents WHERE dsh_session_id = ?').run(id).changes)
+        addChanges(db.prepare('DELETE FROM mode_intents WHERE dsh_session_id = ?').run(id).changes)
+        addChanges(db.prepare('DELETE FROM confirmed_modes WHERE dsh_session_id = ?').run(id).changes)
+        addChanges(db.prepare('DELETE FROM option_snapshots WHERE dsh_session_id = ?').run(id).changes)
+        addChanges(db.prepare('DELETE FROM recovery_states WHERE dsh_session_id = ?').run(id).changes)
+        addChanges(db.prepare('DELETE FROM native_fork_sources WHERE dsh_session_id = ?').run(id).changes)
+        addChanges(db.prepare('DELETE FROM dispatch_ledger WHERE dsh_session_id = ?').run(id).changes)
+        // Incoming drafts and independent session receipts are shared with their still-live source.
+        addChanges(
+          db
+            .prepare(
+              "DELETE FROM session_handoffs WHERE source=? AND destination IS NULL AND json_extract(payload,'$.phase') IN ('completed','cancelled')",
+            )
+            .run(id).changes,
+        )
+        addChanges(
+          db
+            .prepare('DELETE FROM archive_deletions WHERE dsh_session_id=? AND binding=?')
+            .run(id, stableStringify(expected)).changes,
+        )
+        addChanges(db.prepare('DELETE FROM bindings WHERE dsh_session_id = ?').run(id).changes)
         return count
       })
+      if (deletedRows > 0) {
+        this.activity.dropSessionSubscribers(sessionId)
+      }
       if (deletedRows > 0 && options?.vacuum !== false && !db.isTransaction) {
         try {
           db.exec('PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE)')

@@ -116,25 +116,10 @@ const makePolicy = (overrides: Partial<AcpSupplementPolicyState> = {}): AcpSuppl
 })
 
 describe('ACP three-layer supplement policy', () => {
-  it('defaults all optional supplements to false and gates agyReadImageFallback on office', () => {
-    expect(resolveAcpSupplements(undefined)).toEqual({
-      office: false,
-      schedule: false,
-      cordisInspect: false,
-      agyReadImageFallback: false,
-    })
-    expect(resolveAcpSupplements({ agyReadImageFallback: true })).toEqual({
-      office: false,
-      schedule: false,
-      cordisInspect: false,
-      agyReadImageFallback: false,
-    })
-    expect(resolveAcpSupplements({ office: true, agyReadImageFallback: true })).toEqual({
-      office: true,
-      schedule: false,
-      cordisInspect: false,
-      agyReadImageFallback: true,
-    })
+  it('ignores retired Office options even on upgrade', () => {
+    const legacy = { office: true, agyReadImageFallback: true, schedule: false }
+    expect(resolveAcpSupplements(legacy)).toEqual({ schedule: false, cordisInspect: false })
+    expect(resolveAcpSupplements()).toEqual({ schedule: false, cordisInspect: false })
   })
 
   it('recognizes external MCP connector tools and MCP resource tools in Layer 1', () => {
@@ -232,10 +217,10 @@ describe('ACP three-layer supplement policy', () => {
     expect(codexWithFork.has('exit_worktree')).toBe(true)
   })
 
-  it('unlocks Layer 3A supplements, AGY read_image fallback, and create_agent_session only when enabled', () => {
+  it('withholds Office and AGY image fallback while enabling the remaining supplements', () => {
     const agyOffice = makePolicy({
       runtime: 'antigravity',
-      supplements: resolveAcpSupplements({ office: true, agyReadImageFallback: true }),
+      supplements: resolveAcpSupplements({ schedule: true, cordisInspect: true }),
     })
     for (const name of [
       'document_convert',
@@ -244,15 +229,15 @@ describe('ACP three-layer supplement policy', () => {
       'load_workspace_dependencies',
       'read_image',
     ]) {
-      expect(isToolAllowedByAcpSupplementPolicy(name, agyOffice)).toBe(true)
+      expect(isToolAllowedByAcpSupplementPolicy(name, agyOffice)).toBe(false)
     }
 
     // Even with office + agyReadImageFallback enabled, Codex never receives read_image
     const codexOffice = makePolicy({
       runtime: 'codex',
-      supplements: resolveAcpSupplements({ office: true, agyReadImageFallback: true }),
+      supplements: resolveAcpSupplements({ schedule: true, cordisInspect: true }),
     })
-    expect(isToolAllowedByAcpSupplementPolicy('document_convert', codexOffice)).toBe(true)
+    expect(isToolAllowedByAcpSupplementPolicy('document_convert', codexOffice)).toBe(false)
     expect(isToolAllowedByAcpSupplementPolicy('read_image', codexOffice)).toBe(false)
 
     // Schedule, cordisInspect, createAgentSessionEnabled
@@ -273,16 +258,16 @@ describe('ACP three-layer supplement policy', () => {
     }
   })
 
-  it('keeps PTC root run_code self-consistent while denying run_code mixed into native registries', () => {
+  it('denies PTC both as a single root and in mixed registries', () => {
     const policy = makePolicy({ runtime: 'antigravity' })
-    expect([...resolveAcpSupplementTools(['run_code'], policy)]).toEqual(['run_code'])
+    expect([...resolveAcpSupplementTools(['run_code'], policy)]).toEqual([])
     expect(resolveAcpSupplementTools(['run_code', 'present'], policy).has('run_code')).toBe(false)
     expect(resolveAcpSupplementTools(['run_code', 'present'], policy).has('present')).toBe(true)
   })
 
   it('blocks dsh-upgrade-plugin unconditionally, gates dsh-doc on cordisInspect, and gates skill on hasHostSkills', () => {
     const offPolicy = makePolicy()
-    const officePolicy = makePolicy({ supplements: resolveAcpSupplements({ office: true }) })
+
     const cordisPolicy = makePolicy({ supplements: resolveAcpSupplements({ cordisInspect: true }) })
     const noCua = new Set(['present', 'skill'])
     const withCua = new Set(['present', 'skill', 'cua_run_code'])
@@ -291,14 +276,14 @@ describe('ACP three-layer supplement policy', () => {
     expect(
       blockedAcpSkillReason(
         'dsh-upgrade-plugin',
-        makePolicy({ supplements: resolveAcpSupplements({ office: true, cordisInspect: true }) }),
+        makePolicy({ supplements: resolveAcpSupplements({ cordisInspect: true }) }),
         withCua,
       ),
     ).toMatch(/dsh-upgrade-plugin/)
     expect(blockedAcpSkillReason('dsh-doc', offPolicy, noCua)).toMatch(/cordis_inspect|runtime inspection/i)
     expect(blockedAcpSkillReason('dsh-doc', cordisPolicy, noCua)).toBeUndefined()
     expect(blockedAcpSkillReason('office', offPolicy, noCua)).toMatch(/office/i)
-    expect(blockedAcpSkillReason('office', officePolicy, noCua)).toBeUndefined()
+    expect(blockedAcpSkillReason('office', cordisPolicy, noCua)).toMatch(/office/i)
     expect(blockedAcpSkillReason('computer-use', offPolicy, noCua)).toMatch(/cua_run_code/i)
     expect(blockedAcpSkillReason('computer-use', offPolicy, withCua)).toBeUndefined()
     expect(blockedAcpSkillReason('custom-dsh-skill', offPolicy, noCua)).toBeUndefined()
@@ -330,9 +315,9 @@ describe('ACP three-layer supplement policy', () => {
     ).toBe(false)
     expect(
       resolveHasHostSkills({
-        supplements: resolveAcpSupplements({ office: true }),
+        supplements: resolveAcpSupplements({ schedule: true }),
         candidateTools: ['present', 'skill'],
-        catalogSkillNames: defaultOnlyBuiltins,
+        catalogSkillNames: [...defaultOnlyBuiltins, 'project-only'],
         nativeAgentsSkills: nativeSet,
       }),
     ).toBe(true)
@@ -452,20 +437,20 @@ describe('bridgeDefinitions and hot-refresh key integration with supplement poli
     expect(ctx.tools.get('bash', agent)).toBeDefined()
     expect(ctx.tools.get('subagent', agent)).toBeDefined()
 
-    // Turning on office supplement changes both definitions and cache key immediately
+    // Turning on schedule supplement changes both definitions and cache key immediately
     policy = makePolicy({
       runtime: 'antigravity',
-      supplements: resolveAcpSupplements({ office: true }),
+      supplements: resolveAcpSupplements({ schedule: true }),
     })
-    const agyOffice = bridgeDefinitions(ctx, agent.id, schemas, undefined, readPolicy)
-    expect([...agyOffice!.definitions.keys()].sort()).toEqual([
-      'document_convert',
+    const agySchedule = bridgeDefinitions(ctx, agent.id, schemas, undefined, readPolicy)
+    expect([...agySchedule!.definitions.keys()].sort()).toEqual([
       'mcp__playwright__click',
       'present',
+      'schedule_create',
       'skill',
     ])
-    const keyOffice = keyOf(ctx, agent.id, schemas, readPolicy)
-    expect(keyOffice).not.toEqual(keyBase)
+    const keySchedule = keyOf(ctx, agent.id, schemas, readPolicy)
+    expect(keySchedule).not.toEqual(keyBase)
     expect(acpSupplementPolicyKey(policy)).not.toEqual(acpSupplementPolicyKey(makePolicy()))
 
     // Switching to Codex with fork support exposes web_fetch and enter_worktree
@@ -478,7 +463,7 @@ describe('bridgeDefinitions and hot-refresh key integration with supplement poli
       'skill',
       'web_fetch',
     ])
-    expect(keyOf(ctx, agent.id, schemas, readPolicy)).not.toEqual(keyOffice)
+    expect(keyOf(ctx, agent.id, schemas, readPolicy)).not.toEqual(keySchedule)
   })
 
   it('prunes host system prompt sections, masks disabled/native skills, and skips duplicate AGENTS.md in AcpProfileAdapter', async () => {

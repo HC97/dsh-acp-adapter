@@ -5,14 +5,44 @@ import { acpAgentIdFromRoute, type AcpStubAgentConfig } from '../../contract/age
 import { excludedAcpBuiltInSkills, hasNativeAgentsSkills, isNativeAgentsSkillEntry } from './supplement-policy.ts'
 
 interface HostSkillsService {
-  get?(
-    name: string,
-    options?: { cwd?: string; scope?: unknown; signal?: AbortSignal },
-  ): Promise<{ readonly source?: string; readonly path?: string } | undefined>
+  list?(options?: {
+    cwd?: string
+    host?: string
+    scope?: unknown
+    signal?: AbortSignal
+  }): Promise<readonly { readonly name: string; readonly source?: string; readonly path?: string }[]>
+}
+
+// Use the same layered registry, checkout and execution host as tool-skill.
+// A stale probe is not an authorization to expand an Agent-owned skill.
+export async function isCurrentHostSkill(
+  ctx: Context,
+  agent: Agent,
+  name: string,
+  signal: AbortSignal,
+): Promise<boolean> {
+  try {
+    const holder = ctx as Context & { get(name: string, strict?: boolean): unknown }
+    const skills = holder.get('skills', false) as HostSkillsService | undefined
+    if (!skills?.list) return false
+    const wd = ctx.get('workingDirectory', false)
+    const host = wd?.host?.(agent.session)
+    const cwd = host?.cwd ?? wd?.get(agent.session) ?? agent.session.header?.cwd
+    const entries = await skills.list({
+      ...(cwd ? { cwd } : {}),
+      ...(host ? { host: host.id } : {}),
+      scope: agent,
+      signal,
+    })
+    const entry = entries.find((item) => item.name === name)
+    return !signal.aborted && !!entry && !isNativeAgentsSkillEntry(entry)
+  } catch {
+    return false
+  }
 }
 
 interface HostToolsService {
-  names?(): Iterable<string>
+  get(name: string, scope: Agent): unknown
 }
 
 function skillInvocationNameOf(message: unknown): string | undefined {
@@ -31,16 +61,11 @@ function skillInvocationNameOf(message: unknown): string | undefined {
   return undefined
 }
 
-function hasHostCuaTool(ctx: Context): boolean {
+function hasHostCuaTool(ctx: Context, agent: Agent): boolean {
   const holder = ctx as Context & { get(name: string, strict?: boolean): unknown }
   try {
     const tools = holder.get('tools', false) as HostToolsService | undefined
-    if (typeof tools?.names === 'function') {
-      for (const name of tools.names()) {
-        if (name === 'cua_run_code') return true
-      }
-      return false
-    }
+    return tools?.get('cua_run_code', agent) != null
   } catch {
     /* optional seam */
   }
@@ -55,12 +80,12 @@ function hasHostCuaTool(ctx: Context): boolean {
 export function installAcpSkillInvocationGuard(
   ctx: Context,
   options: {
+    readonly nativeSkillNames?: (profileId: string, sessionId: string) => Promise<ReadonlySet<string>> | undefined
     readonly ownsProvider: (provider: string) => boolean
     readonly readSupplements: () => AcpSupplementsConfig | undefined
     readonly getProfile: (profileId: string) => AcpStubAgentConfig | undefined
   },
 ): void {
-  const holder = ctx as Context & { get(name: string, strict?: boolean): unknown }
   ctx.on(
     'agent/pre-step',
     async ({ agent, modelSelection, signal }, next): Promise<PreStepDecision> => {
@@ -73,19 +98,12 @@ export function installAcpSkillInvocationGuard(
       const profileId = acpAgentIdFromRoute(provider)
       const profile = profileId === undefined ? undefined : options.getProfile(profileId)
       const supplements = resolveAcpSupplements(options.readSupplements())
-      const excluded = excludedAcpBuiltInSkills({ supplements }, hasHostCuaTool(ctx))
+      const excluded = excludedAcpBuiltInSkills({ supplements }, hasHostCuaTool(ctx, agent))
       const filterNativeAgents = profileId !== undefined && hasNativeAgentsSkills(profileId, profile)
 
-      let skillsService: HostSkillsService | undefined
-      if (filterNativeAgents) {
-        try {
-          skillsService = holder.get('skills', false) as HostSkillsService | undefined
-        } catch {
-          skillsService = undefined
-        }
-      }
-
-      const cwd = (agent as Agent & { session: { header?: { cwd?: string } } }).session.header?.cwd
+      const ptc = ctx.get('agentPresets', false)?.presetForSession(agent.session) === 'ptc'
+      if (profileId)
+        for (const name of (await options.nativeSkillNames?.(profileId, agent.session.id)) ?? []) excluded.add(name)
       const kept = []
       let changed = false
       for (const message of decision.messages) {
@@ -94,24 +112,13 @@ export function installAcpSkillInvocationGuard(
           kept.push(message)
           continue
         }
-        if (excluded.has(skillName)) {
+        if (
+          ptc ||
+          excluded.has(skillName) ||
+          (filterNativeAgents && !(await isCurrentHostSkill(ctx, agent, skillName, signal)))
+        ) {
           changed = true
           continue
-        }
-        if (filterNativeAgents && typeof skillsService?.get === 'function') {
-          try {
-            const loaded = await skillsService.get(skillName, {
-              ...(cwd === undefined ? {} : { cwd }),
-              scope: agent,
-              signal,
-            })
-            if (loaded !== undefined && isNativeAgentsSkillEntry(loaded)) {
-              changed = true
-              continue
-            }
-          } catch {
-            /* keep non-failing behavior if skill lookup throws */
-          }
         }
         kept.push(message)
       }

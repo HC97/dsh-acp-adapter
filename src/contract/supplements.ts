@@ -23,7 +23,6 @@ export const READ_ONLY_VERIFIED_HOST_SUPPLEMENT_TOOLS: ReadonlySet<string> = new
   'list_mcp_resource_templates',
   'read_mcp_resource',
   'web_fetch',
-  'read_image',
   'cordis_inspect',
   'schedule_list',
   'schedule_view',
@@ -39,10 +38,6 @@ export const READ_ONLY_VERIFIED_HOST_SUPPLEMENT_TOOLS: ReadonlySet<string> = new
  */
 export const ACTION_VERIFIED_HOST_SUPPLEMENT_TOOLS: ReadonlySet<string> = new Set([
   'cua_run_code',
-  'document_convert',
-  'document_recalculate',
-  'document_render',
-  'load_workspace_dependencies',
   'schedule_create',
   'schedule_edit',
   'create_agent_session',
@@ -151,42 +146,34 @@ export function hostToolMcpAnnotations(toolName: string): HostToolMcpAnnotations
 
 /** Optional DSH host supplement switches for ACP routes; all default to false. */
 export interface AcpSupplementsConfig {
-  readonly office?: boolean
   readonly schedule?: boolean
   readonly cordisInspect?: boolean
-  readonly agyReadImageFallback?: boolean
 }
 
-export const ACP_SUPPLEMENT_KEYS = ['office', 'schedule', 'cordisInspect', 'agyReadImageFallback'] as const
+export const ACP_SUPPLEMENT_KEYS = ['schedule', 'cordisInspect'] as const
 
 export type AcpSupplementKey = (typeof ACP_SUPPLEMENT_KEYS)[number]
 
 export interface ResolvedAcpSupplements {
-  readonly office: boolean
   readonly schedule: boolean
   readonly cordisInspect: boolean
-  readonly agyReadImageFallback: boolean
 }
 
 /** Resolve optional supplement switches with all defaults false and dependent guards applied. */
 export function resolveAcpSupplements(config?: AcpSupplementsConfig): ResolvedAcpSupplements {
-  const office = config?.office === true
   return {
-    office,
     schedule: config?.schedule === true,
     cordisInspect: config?.cordisInspect === true,
-    // AGY image read fallback only activates alongside Office document rendering.
-    agyReadImageFallback: office && config?.agyReadImageFallback === true,
   }
 }
 
 /** Bundled DSH skills always masked in ACP sessions regardless of toggle state. */
-export const ALWAYS_EXCLUDED_ACP_SKILLS: ReadonlySet<string> = new Set(['dsh-upgrade-plugin'])
+export const ALWAYS_EXCLUDED_ACP_SKILLS: ReadonlySet<string> = new Set(['dsh-upgrade-plugin', 'office'])
 
 /**
  * Built-in DSH skills masked from ACP sessions under the current supplement policy.
  * Always hides `dsh-upgrade-plugin` (requires blocked `plugin_manager` / internal app.asar),
- * hides `office` unless office supplement is on, hides `dsh-doc` unless cordisInspect is on,
+ * always hides `office`, hides `dsh-doc` unless cordisInspect is on,
  * and hides `computer-use` unless `cua_run_code` is active in the session.
  */
 export function excludedAcpBuiltInSkills(
@@ -194,7 +181,6 @@ export function excludedAcpBuiltInSkills(
   hasCuaTool: boolean,
 ): Set<string> {
   const excluded = new Set<string>(ALWAYS_EXCLUDED_ACP_SKILLS)
-  if (!policy.supplements.office) excluded.add('office')
   if (!policy.supplements.cordisInspect) excluded.add('dsh-doc')
   if (!hasCuaTool) excluded.add('computer-use')
   return excluded

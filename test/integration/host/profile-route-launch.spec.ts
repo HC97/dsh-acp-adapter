@@ -28,6 +28,12 @@ describe('ACP profile route launch contract', () => {
       // A real executable copy also works on Windows without symlink privileges.
       fs.copyFileSync(process.execPath, command, fs.constants.COPYFILE_FICLONE)
       fs.chmodSync(command, 0o700)
+      // Homebrew Node loads libnode relative to its executable on macOS.
+      if (process.platform === 'darwin') {
+        const library = 'libnode.' + process.versions.modules + '.dylib'
+        const file = path.resolve(path.dirname(fs.realpathSync(process.execPath)), '../lib', library)
+        if (fs.existsSync(file)) fs.symlinkSync(file, path.join(directory, library))
+      }
       const config = acpSettingsSchema({
         agents: {
           'path-test': {

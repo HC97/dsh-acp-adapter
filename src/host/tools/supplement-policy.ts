@@ -1,4 +1,3 @@
-import { RUN_CODE_NAME } from '@deepseek-ai/dsh-tools'
 import { effectiveRuntimeOf, type AcpAgentId, type AcpStubAgentConfig } from '../../contract/agent-config.ts'
 import {
   ACP_AUTO_APPROVE_HOST_SUPPLEMENT_MODES,
@@ -48,14 +47,6 @@ export const HOST_MCP_RESOURCE_TOOLS: ReadonlySet<string> = new Set([
   'read_mcp_resource',
 ])
 
-/** Layer 3A: Office document supplement tools (gated by acpSupplements.office). */
-export const OFFICE_SUPPLEMENT_TOOLS: ReadonlySet<string> = new Set([
-  'document_convert',
-  'document_recalculate',
-  'document_render',
-  'load_workspace_dependencies',
-])
-
 /** Layer 3A: Persistent schedule supplement tools (gated by acpSupplements.schedule). */
 export const SCHEDULE_SUPPLEMENT_TOOLS: ReadonlySet<string> = new Set([
   'schedule_create',
@@ -74,6 +65,7 @@ export interface AcpSupplementPolicyState {
   readonly supplements: ResolvedAcpSupplements
   readonly createAgentSessionEnabled: boolean
   /** Whether at least one non-masked DSH host skill is available (defaults to true when omitted). */
+  readonly nativeAgentsSkills?: ReadonlySet<string>
   readonly hasHostSkills?: boolean
   /** Whether the peer natively consumes MCP initialize.instructions (e.g. antigravity/codex/claude/opencode). */
   readonly nativeMcpHandshake?: boolean
@@ -102,12 +94,7 @@ export function isToolAllowedByAcpSupplementPolicy(name: string, policy: AcpSupp
 
   // Layer 2: Automatic backend-gap supplements
   if (name === 'web_fetch') return policy.runtime !== 'antigravity'
-  if (name === 'read_image') {
-    return policy.runtime === 'antigravity' && policy.supplements.office && policy.supplements.agyReadImageFallback
-  }
-
   // Layer 3A: Plugin-settings optional enhancements (all off by default)
-  if (OFFICE_SUPPLEMENT_TOOLS.has(name)) return policy.supplements.office
   if (SCHEDULE_SUPPLEMENT_TOOLS.has(name)) return policy.supplements.schedule
   if (name === 'cordis_inspect') return policy.supplements.cordisInspect
 
@@ -120,21 +107,14 @@ export function isToolAllowedByAcpSupplementPolicy(name: string, policy: AcpSupp
   return false
 }
 
-/**
- * Filter candidate DSH tools through the ACP three-layer whitelist.
- * Keeps PTC root (`run_code` as sole root entry) self-consistent when active,
- * while strictly applying the whitelist for standard native tool registries.
- */
+// PTC exposes a single unrestricted program root. Its private bindings cannot be
+// narrowed by the adapter without changing what the Host admitted for this step.
 export function resolveAcpSupplementTools(
   candidateTools: Iterable<string>,
   policy: AcpSupplementPolicyState,
 ): Set<string> {
-  const candidates = [...new Set(candidateTools)]
-  if (candidates.length === 1 && candidates[0] === RUN_CODE_NAME) {
-    return new Set([RUN_CODE_NAME])
-  }
   const allowed = new Set<string>()
-  for (const name of candidates) {
+  for (const name of candidateTools) {
     if (isToolAllowedByAcpSupplementPolicy(name, policy)) allowed.add(name)
   }
   return allowed
@@ -146,11 +126,10 @@ export function acpSupplementPolicyKey(policy: AcpSupplementPolicyState): string
     policy.runtime ?? null,
     policy.supportsSessionFork,
     policy.createAgentSessionEnabled,
-    policy.supplements.office,
     policy.supplements.schedule,
     policy.supplements.cordisInspect,
-    policy.supplements.agyReadImageFallback,
     policy.hasHostSkills !== false,
+    [...(policy.nativeAgentsSkills ?? [])].sort(),
   ])
 }
 
@@ -222,15 +201,10 @@ export function resolveHasHostSkills(input: {
   readonly probedSkillNames?: readonly string[]
   readonly nativeAgentsSkills?: ReadonlySet<string>
 }): boolean {
-  if (input.supplements.office || input.supplements.cordisInspect) return true
-  if (input.candidateTools !== undefined) {
-    for (const name of input.candidateTools) {
-      if (name === 'cua_run_code') return true
-    }
-  }
+  const hasCua = new Set(input.candidateTools).has('cua_run_code')
   const skillNames = input.catalogSkillNames ?? input.probedSkillNames
   if (skillNames === undefined) return true
-  const excluded = excludedAcpBuiltInSkills({ supplements: input.supplements }, false)
+  const excluded = excludedAcpBuiltInSkills({ supplements: input.supplements }, hasCua)
   if (input.nativeAgentsSkills !== undefined) {
     for (const name of input.nativeAgentsSkills) excluded.add(name)
   }
@@ -253,9 +227,9 @@ export function blockedAcpSkillReason(
   if (name === 'dsh-doc' && !policy.supplements.cordisInspect) {
     return 'DSH skill "dsh-doc" is disabled because DSH host runtime inspection (cordis_inspect) is turned off in ACP settings. Enable "DSH host runtime inspection" in ACP host supplements to load this skill.'
   }
-  if (name === 'office' && !policy.supplements.office) {
-    return 'DSH skill "office" is disabled because the Office host supplement is turned off in ACP settings. Enable "Office document processing" in ACP host supplements to load this skill and its document_* tools.'
-  }
+  if (name === 'office') return 'The DSH office skill is unavailable on ACP routes.'
+  if (policy.nativeAgentsSkills?.has(name))
+    return 'This skill belongs to the external Agent. Use its native skill loader.'
   if (name === 'computer-use' && !availableTools.has('cua_run_code')) {
     return 'DSH skill "computer-use" is unavailable because the host CUA plugin (cua_run_code) is not active in this ACP session.'
   }

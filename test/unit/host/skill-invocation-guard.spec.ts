@@ -6,19 +6,19 @@ describe('installAcpSkillInvocationGuard', () => {
   it('strips masked built-in and .agents/skills duplicate skill-invocations on ACP routes while preserving enabled skills and native routes', async () => {
     const ctx = new Context()
     let hasCua = false
-    let officeEnabled = false
+
     ctx.provide('tools')
     ;(ctx as unknown as { tools: unknown }).tools = {
-      names: () => (hasCua ? ['present', 'cua_run_code'] : ['present']),
+      get: (name: string, scope: unknown) =>
+        name === 'cua_run_code' && hasCua && scope === fakeAgent ? {} : undefined,
     }
     ctx.provide('skills')
     ;(ctx as unknown as { skills: unknown }).skills = {
-      get: async (name: string) => {
-        if (name === 'workspace-dup')
-          return { source: 'project-agents', path: '/repo/.agents/skills/workspace-dup/SKILL.md' }
-        if (name === 'custom-dsh-skill') return { source: 'dsh-plugin', path: '/plugins/custom/SKILL.md' }
-        return { source: 'builtin' }
-      },
+      list: async () => [
+        { name: 'workspace-dup', source: 'project-agents', path: '/repo/.agents/skills/workspace-dup/SKILL.md' },
+        { name: 'custom-dsh-skill', source: 'dsh-plugin', path: '/plugins/custom/SKILL.md' },
+        { name: 'computer-use', source: 'builtin' },
+      ],
     }
 
     // Inner listener simulating @deepseek-ai/dsh-tool-skill appending skill-invocation messages
@@ -57,9 +57,11 @@ describe('installAcpSkillInvocationGuard', () => {
       }),
     )
 
+    const nativeNames = new Set<string>()
     installAcpSkillInvocationGuard(ctx, {
+      nativeSkillNames: async () => nativeNames,
       ownsProvider: (provider) => provider === 'acp-antigravity',
-      readSupplements: () => ({ office: officeEnabled }),
+      readSupplements: () => ({}),
       getProfile: (id) =>
         id === 'antigravity'
           ? { name: 'Google Antigravity', command: 'agy', args: ['acp'], env: {}, runtime: 'antigravity' }
@@ -96,18 +98,21 @@ describe('installAcpSkillInvocationGuard', () => {
     const acpFiltered = await dispatchPreStep('acp-antigravity')
     expect(acpFiltered.messages.map((m) => m.source.name ?? m.source.kind)).toEqual(['user', 'custom-dsh-skill'])
 
-    // Enabling office + CUA admits office and computer-use while keeping dsh-upgrade-plugin & workspace-dup blocked
+    // Enabling CUA admits computer-use while keeping dsh-upgrade-plugin & workspace-dup blocked
     hasCua = true
-    officeEnabled = true
+
     const acpWithSupplements = await dispatchPreStep('acp-antigravity')
     expect(acpWithSupplements.messages.map((m) => m.source.name ?? m.source.kind)).toEqual([
       'user',
-      'office',
       'computer-use',
       'custom-dsh-skill',
     ])
 
     // Native non-ACP route keeps every message untouched
+    nativeNames.add('custom-dsh-skill')
+    const collision = await dispatchPreStep('acp-antigravity')
+    expect(collision.messages.map((m) => m.source.name ?? m.source.kind)).toEqual(['user', 'computer-use'])
+
     const nativeUntouched = await dispatchPreStep('deepseek-account')
     expect(nativeUntouched.messages).toHaveLength(6)
   })

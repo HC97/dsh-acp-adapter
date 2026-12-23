@@ -8,7 +8,6 @@ import type { ToolSchema } from '@deepseek-ai/dsh-llm'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import type {} from '@deepseek-ai/dsh-tools'
 import {
-  RUN_CODE_NAME,
   TOOL_ABORTED_BEFORE_DISPATCH,
   ToolBatchExecutionError,
   ToolRegistryUnavailableError,
@@ -49,6 +48,7 @@ import {
 import { createBridgeFeedbackCoordinator, toolErrorInfoCode, toolFailureText } from './bridge-feedback.ts'
 import { createBridgeToolPresenter } from './bridge-presentation.ts'
 import { bridgeToolIdentity } from './bridge-tool-identity.ts'
+import { isCurrentHostSkill } from './skill-invocation-guard.ts'
 import { currentTool } from './current-tool.ts'
 import { DEFERRED_WAIT_TEXT, DeferredWaitReceipts } from './deferred-wait-receipts.ts'
 import { FileDiffReceipts } from './file-diff-receipts.ts'
@@ -108,7 +108,6 @@ export async function createDshToolBridge(
   )
   if (bridge === undefined || agents === undefined) return undefined
   const { tools, agent, teamContext, definitions, visible } = bridge
-  const isPtcRoot = definitions.size === 1 && definitions.has(RUN_CODE_NAME)
   const hasTeams = teamContext !== undefined && TEAM_TOOLS.some((name) => definitions.has(name))
   const initialPolicy = readSupplementPolicy?.()
   const omitPromptInstructions =
@@ -132,7 +131,6 @@ export async function createDshToolBridge(
     }),
     ...(readSupplementPolicy && {
       isToolAllowed: (definition: ToolDefinition) =>
-        (isPtcRoot && definition.name === RUN_CODE_NAME) ||
         isToolAllowedByAcpSupplementPolicy(definition.name, readSupplementPolicy()),
     }),
     ...(readAdmission === undefined ? {} : { readAdmission }),
@@ -239,10 +237,7 @@ export async function createDshToolBridge(
       const livePolicy = readSupplementPolicy?.()
       for (const [name, running] of callsByTool) {
         try {
-          const policyAllowed =
-            livePolicy === undefined ||
-            (isPtcRoot && name === RUN_CODE_NAME) ||
-            isToolAllowedByAcpSupplementPolicy(name, livePolicy)
+          const policyAllowed = livePolicy === undefined || isToolAllowedByAcpSupplementPolicy(name, livePolicy)
           if (policyAllowed && tools.get(name, agent) !== undefined) continue
         } catch (error) {
           // Root removal retires the directory, but the Host keeps an accepted batch's root.
@@ -411,12 +406,17 @@ export async function createDshToolBridge(
         if (definition === undefined || !directory.isDefinitionLive(definition))
           throw new Error('ACP_TEAM_TOOL_UNAVAILABLE')
         const args = request.params.arguments ?? {}
-        if (definition.name === 'skill' && readSupplementPolicy !== undefined) {
-          const blocked = blockedAcpSkillReason(args.name, readSupplementPolicy(), definitions)
-          if (blocked !== undefined) {
-            return { isError: true, content: [{ type: 'text' as const, text: blocked }] }
-          }
-        }
+        const skillBlock = () =>
+          definition.name === 'skill' && readSupplementPolicy
+            ? blockedAcpSkillReason(args.name, readSupplementPolicy(), {
+                has(name) {
+                  const paired = definitions.get(name)
+                  return paired !== undefined && directory.isDefinitionLive(paired)
+                },
+              })
+            : undefined
+        const blocked = skillBlock()
+        if (blocked) return { isError: true, content: [{ type: 'text' as const, text: blocked }] }
         const running = callsByTool.get(definition.name) ?? new Set()
         callsByTool.set(definition.name, running.add(cancellation))
         const membership = definition.name === 'send_message' ? teamContext?.membership() : undefined
@@ -521,7 +521,18 @@ export async function createDshToolBridge(
             callRecord.abortedBeforeDispatch = true
             throw new Error('ACP_TEAM_PROMPT_INACTIVE')
           }
-          if (!directory.isDefinitionLive(definition)) {
+          const runtime = readSupplementPolicy?.().runtime
+          const hostOwnsSource =
+            definition.name !== 'skill' ||
+            (runtime !== 'codex' && runtime !== 'antigravity') ||
+            (typeof args.name === 'string' && (await isCurrentHostSkill(ctx, agent, args.name, dispatchSignal)))
+          if (
+            !hostOwnsSource ||
+            skillBlock() ||
+            !directory.isDefinitionLive(definition) ||
+            dispatchSignal.aborted ||
+            !sameAdmission()
+          ) {
             // Replaced or revoked while queued: a known non-execution of this tool only.
             callRecord.abortedBeforeDispatch = true
             throw new Error('ACP_TEAM_TOOL_UNAVAILABLE')

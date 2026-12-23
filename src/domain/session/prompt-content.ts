@@ -89,7 +89,13 @@ export function undeliveredHistoryText(
       // A previous recall has no current caller or fresh access decision.
       if (kind === 'session-reference') continue
       // Host instructions and context snapshots are re-supplied through their own channels.
-      if (kind === 'agent-instructions' || kind === 'runtime-context' || kind === 'skill-catalog') continue
+      if (
+        kind === 'agent-instructions' ||
+        kind === 'runtime-context' ||
+        kind === 'skill-catalog' ||
+        kind === 'skill-invocation'
+      )
+        continue
     }
     const parts: string[] = []
     for (const block of message.content as readonly { readonly type: string; readonly text?: unknown }[]) {
@@ -465,6 +471,8 @@ export async function prepareAcpPrompt(
   const dropTimeContext = options.omitTimeContext === true && messages.some((message) => !isTimeContextMessage(message))
   const admittedMessages: UserMessage[] = []
   for (const message of messages) {
+    const source = message.source as { kind?: string; name?: string }
+    if (source?.kind === 'skill-invocation' && source.name && excludedSkills.has(source.name)) continue
     if (dropAgentInstructions && isAgentInstructionsMessage(message)) continue
     if (dropTimeContext && isTimeContextMessage(message)) continue
     if (isSkillCatalogMessage(message)) {

@@ -2,7 +2,7 @@
 
 [English](policy-plugins.en.md)
 
-配置 Agent 模式、项目授权、团队后台或 AI 审批，见[会话权限指南](permission-policy.md)。
+配置 Agent 模式和项目授权，见[会话权限指南](permission-policy.md)。
 
 先按请求类型选用 Host 本地事件。每条 `session/request_permission` 最多进入前两条链中的一条。同一规则可以同时监听两者。
 
@@ -122,8 +122,8 @@ ctx.on('dsh-acp/pre-tool-policy', async (request, next) => {
 Cordis 按顺序调用处理者。前面的允许可能使后面的拒绝没有执行机会，部署时请核对注册顺序。
 
 1. 默认按注册顺序调用，`{ prepend: true }` 可将监听器前置。作用域按原始 Agent 和祖先过滤，兄弟会话互相隔离。
-2. **`return next()`** 委托下一条规则。若所有规则都委托到底，链尾返回 `not-applicable`。已开启 AI 审批时，符合条件的请求可交给审查模型。不要在调用 `next()` 后改写下游决定。
-3. **直接返回 `not-applicable`** 结束外部策略链，跳过适配器的 AI 审批。普通二选一请求仍可能由 DSH 原生审批链上其他处理器应答。若要求人工确认，也需检查 DSH 和 Agent 的配置。
+2. **`return next()`** 委托下一条规则。若所有规则都委托到底，链尾返回 `not-applicable`。不要在调用 `next()` 后改写下游决定。
+3. **直接返回 `not-applicable`** 结束外部策略链。普通二选一请求仍可能由 DSH 原生审批链上其他处理器应答。若要求人工确认，也需检查 DSH 和 Agent 的配置。
 
 规则注销后不再接收新请求，仍须清理已接收的工作。服务卸载时取消在途请求并等待回调结束。忽略取消的同进程回调会阻塞卸载。
 

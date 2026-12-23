@@ -107,13 +107,6 @@
   gap: 4px;
   min-width: 0;
 }
-.supplementNested {
-  padding-inline-start: 16px;
-  border-inline-start: 2px solid var(--dsw-alias-border-l2);
-}
-.supplementDisabled {
-  opacity: 0.6;
-}
 .reviewModelValue {
   display: inline-flex;
   align-items: center;

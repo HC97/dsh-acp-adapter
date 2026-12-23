@@ -21,6 +21,8 @@ function sameDirectory(
     return (
       other !== undefined &&
       cmd.name === other.name &&
+      cmd.kind === other.kind &&
+      cmd.origin === other.origin &&
       cmd.description === other.description &&
       cmd.inputHint === other.inputHint
     )

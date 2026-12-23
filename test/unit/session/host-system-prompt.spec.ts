@@ -142,7 +142,7 @@ describe('native system prompt boundary', () => {
       expect(agyPrompt).not.toContain(removed)
     }
 
-    // Codex with schedule, office, CUA, and fork/worktree enabled keeps their matching sections
+    // Codex with schedule, CUA, and fork/worktree enabled keeps their matching sections
     const codexRich = new Set([
       ...agyDefault,
       'web_fetch',
@@ -154,7 +154,7 @@ describe('native system prompt boundary', () => {
     const codexPrompt = hostSystemPrompt({ messages }, { allowedTools: codexRich })
     expect(codexPrompt).toContain('Fetch URLs with web_fetch.')
     expect(codexPrompt).toContain('Schedule recurring tasks.')
-    expect(codexPrompt).toContain('Use document_convert and document_render.')
+    expect(codexPrompt).not.toContain('Use document_convert and document_render.')
     expect(codexPrompt).toContain('Operate the desktop via cua_run_code.')
     expect(codexPrompt).toContain('Isolate work in git worktrees.')
     expect(codexPrompt).not.toContain('Run commands with bash.')

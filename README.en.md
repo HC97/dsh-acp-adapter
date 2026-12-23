@@ -16,7 +16,7 @@ Choose Devin, Codex, Claude Agent, OpenCode, Antigravity or CodeBuddy in the **D
 
 ![A DSH conversation showing reasoning, a code diff, test results and remaining quota](docs/images/conversation-en.png)
 
-**Expand work details** to inspect reasoning, tool calls and code changes reported by the Agent. Select the quota meter to see usage windows and reset times. Screenshots use sample data. Available models and limits depend on your connection.
+**Expand work details** to inspect reasoning, tool calls and code changes reported by the Agent. Open **Settings → External Agent Quotas** for plan and reset information. Screenshots show an earlier build with sample data.
 
 ## Install and update
 
@@ -26,6 +26,12 @@ Choose Devin, Codex, Claude Agent, OpenCode, Antigravity or CodeBuddy in the **D
 | ------------- | -------------------------------------------- |
 | 0.3.0-rc.4    | `@zaimokuza/dsh-acp-adapter@0.3.0-rc.4.13`   |
 | 0.3.0-alpha.1 | `@zaimokuza/dsh-acp-adapter@0.3.0-alpha.1.1` |
+
+**Local candidate** `@zaimokuza/dsh-acp-adapter@0.3.0-rc.4.14` targets DSH `0.3.0-rc.4`. From the directory containing the tarball, run the following command to install it in the Web profile.
+
+```sh
+dsh plugin --profile web add ./zaimokuza-dsh-acp-adapter-0.3.0-rc.4.14.tgz --save-exact
+```
 
 **Updating an npm install** Go to **Plugins → Installed → ACP adapter → Versions** and select **Check again**. Expand the list, enable **Show prereleases**, then select **Update** beside the compatible version and confirm. The version list is unavailable for local packages and Git installs.
 
@@ -41,9 +47,9 @@ Choose Devin, Codex, Claude Agent, OpenCode, Antigravity or CodeBuddy in the **D
 
 ## Start working
 
-- **Adjust the mode** from the bottom left. The menu shows settings confirmed by the Agent. You can also check Agent commands and [account usage](docs/native-reuse.en.md#account-and-usage).
+- **Choose a mode** in the composer. Select `+` for session tools and Agent commands, or type `/` to pick a skill. [Commands and skills](docs/native-reuse.en.md#sessions-and-input) · [Account usage](docs/native-reuse.en.md#account-and-usage)
 - **Review actions** before approving them. The Agent controls its own tools. DSH separately checks permissions and arguments for host tools. [Permission settings](docs/permission-policy.en.md)
 - **Inspect results** by expanding an edit or opening a file delivered through DSH. Supported formats open in the sidebar. [Tools and results](docs/native-reuse.en.md#tools-and-results)
 - **Hand off work** when switching Agents, or start a blank conversation. Review the workspace, summary and attachments before sending. The Agent and its model provider may receive the selected content. [Sessions and handoffs](docs/native-reuse.en.md#sessions-and-input)
 
-[Teams](docs/permission-policy.en.md#team-scoped-rules-and-background-runs) · [Experimental features](docs/native-reuse.en.md#experimental-dsh-features-with-acp) · [Other Agents](docs/agent-compatibility.en.md) · [Report an issue](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter/issues)
+[Host tools and archiving](docs/permission-policy.en.md#session-tools) · [Experimental features](docs/native-reuse.en.md#experimental-dsh-features-with-acp) · [Other Agents](docs/agent-compatibility.en.md) · [Report an issue](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter/issues)

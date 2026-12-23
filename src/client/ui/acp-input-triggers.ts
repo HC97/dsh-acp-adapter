@@ -414,6 +414,7 @@ export function excludedAcpMenuSkills(input: {
   const excluded = excludedAcpBuiltInSkills({ supplements }, input.hasComputerUse)
   if (hasNativeAgentsSkills(input.profileId, input.profile)) {
     for (const cmd of input.directory?.commands ?? []) {
+      if (!isExternalSkillCommand(cmd, input.profileId, input.profile)) continue
       excluded.add(cmd.name)
       if (cmd.name.startsWith('$') && cmd.name.length > 1) {
         excluded.add(cmd.name.slice(1))
@@ -515,23 +516,23 @@ export function installAcpInputTriggers(ctx: ClientContext, deps: AcpInputTrigge
   }
   void refreshDefaultProvider()
 
-  // Lazy cached host CUA capability state (`computer-use` visibility in `/` skills).
-  let cachedComputerUse = true
-  let computerUseLoaded = false
+  // The host preference can change without reinstalling a plugin. Share only
+  // an in-flight read, keeping the last result for the synchronous lexicon.
+  const isPtc = (id: SessionId) =>
+    deps.sessions.binding(id)?.session.projections.faceOf('agentPreset').getSnapshot() === 'ptc'
+  let cachedComputerUse = false
   let computerUseInFlight: Promise<boolean> | undefined
   const ensureHostComputerUse = (): Promise<boolean> => {
-    if (computerUseLoaded || typeof deps.remote.health !== 'function') return Promise.resolve(cachedComputerUse)
+    if (typeof deps.remote.health !== 'function') return Promise.resolve(cachedComputerUse)
     if (computerUseInFlight !== undefined) return computerUseInFlight
     const task = deps.remote
-      .health()
+      .health(undefined)
       .then((result) => {
-        if (result.ok && result.value.hostCapabilities !== undefined) {
-          cachedComputerUse = result.value.hostCapabilities.computerUse
-          computerUseLoaded = true
-        }
-        return cachedComputerUse
+        const active = result.ok && result.value.hostCapabilities?.computerUse === true
+        if (computerUseInFlight === task) cachedComputerUse = active
+        return active
       })
-      .catch(() => cachedComputerUse)
+      .catch(() => false)
       .finally(() => {
         if (computerUseInFlight === task) computerUseInFlight = undefined
       })
@@ -647,6 +648,7 @@ export function installAcpInputTriggers(ctx: ClientContext, deps: AcpInputTrigge
   }
 
   const subscribeSessionInputs = (sessionId: SessionId, listener: () => void): (() => void) => {
+    const presetSub = deps.sessions.binding(sessionId)?.session.projections.faceOf('agentPreset').subscribe(listener)
     const modelSub = deps.sessions.binding(sessionId)?.session.projections.faceOf('modelSelection').subscribe(listener)
     const commandSub = deps.commandStore.subscribe((changedSessionId) => {
       if (changedSessionId === sessionId) listener()
@@ -658,6 +660,7 @@ export function installAcpInputTriggers(ctx: ClientContext, deps: AcpInputTrigge
       void refreshDefaultProvider().then(() => listener())
     })
     return () => {
+      presetSub?.()
       modelSub?.()
       commandSub()
       settingsSub()
@@ -796,14 +799,38 @@ export function installAcpInputTriggers(ctx: ClientContext, deps: AcpInputTrigge
       const route = await resolveRouteAsync(session.sessionId)
       if (route === undefined) return orig.candidates(session, req)
       const [dshSkillRows, directory, hasComputerUse] = await Promise.all([
-        orig.candidates(session, { ...req, query: '' }).catch(() => [] as readonly TriggerCandidateLike[]),
+        isPtc(session.sessionId)
+          ? []
+          : orig.candidates(session, { ...req, query: '' }).catch(() => [] as readonly TriggerCandidateLike[]),
         ensureSessionCommands(session.sessionId, route.provider, req.signal),
         ensureHostComputerUse(),
       ])
       if (req.signal.aborted) return []
+      // ui-skill keeps its original catalog until a preset or plugin change.
+      // A preference-only activation can therefore leave a stale negative row.
+      let rows = dshSkillRows
+      if (
+        hasComputerUse &&
+        !isPtc(session.sessionId) &&
+        !rows.some((row) => row.name === 'computer-use') &&
+        !deps.sessions.subagentAddress?.(session.sessionId)
+      ) {
+        const skills = ctx.get('remote.skills' as never, false) as
+          | undefined
+          | {
+              list(
+                input: { sessionId: SessionId },
+                signal: AbortSignal,
+              ): Promise<{ ok: boolean; value?: { skills: readonly { name: string; description: string }[] } }>
+            }
+        const fresh = await skills?.list({ sessionId: session.sessionId }, req.signal).catch(() => undefined)
+        if (req.signal.aborted) return []
+        const cua = fresh?.ok && fresh.value?.skills.find((item) => item.name === 'computer-use')
+        if (cua) rows = [...rows, { name: cua.name, description: cua.description }]
+      }
       return buildAcpSkillCandidates({
         directory,
-        dshSkillRows,
+        dshSkillRows: rows,
         profileId: route.profileId,
         profile: route.profile,
         settings: deps.settingsScope.getSnapshot().value,
@@ -839,7 +866,7 @@ export function installAcpInputTriggers(ctx: ClientContext, deps: AcpInputTrigge
         hasComputerUse: cachedComputerUse,
         directory,
       })
-      const keptHost = names?.filter((name) => !excluded.has(name)) ?? []
+      const keptHost = isPtc(session.sessionId) ? [] : (names?.filter((name) => !excluded.has(name)) ?? [])
       const externalSlashSkills =
         directory?.commands
           .filter((c) => !c.name.startsWith('$') && isExternalSkillCommand(c, route.profileId, route.profile))
@@ -925,7 +952,7 @@ export function installAcpInputTriggers(ctx: ClientContext, deps: AcpInputTrigge
     }
 
     const invalidateCua = (): void => {
-      computerUseLoaded = false
+      computerUseInFlight = undefined
       void ensureHostComputerUse().then(() => refreshAllOpenMenus())
     }
     const offPluginChanged = ctx.remote.$on('plugin-manager/changed' as never, invalidateCua)

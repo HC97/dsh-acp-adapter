@@ -906,8 +906,8 @@ it('validates and preserves supplement options while silently stripping retired 
   expect(parsed).not.toHaveProperty('followParentMode')
   expect(parsed).not.toHaveProperty('aiApproval')
   expect(parsed).not.toHaveProperty('expandAgentSettings')
-  expect(parsed.acpSupplements?.get()).toEqual({ office: true, schedule: false })
-  expect(() => Config({ ...raw, acpSupplements: { office: 'yes' } })).toThrow()
+  expect(parsed.acpSupplements?.get()).toEqual({ schedule: false })
+  expect(() => Config({ ...raw, acpSupplements: { schedule: 'yes' } })).toThrow()
 })
 
 it('stores exact project tool grants only for direct OpenCode profiles', () => {

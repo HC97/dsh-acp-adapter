@@ -197,10 +197,10 @@ const zh = {
   supplementsSummaryDefault: '默认精简',
   supplementsSummaryEnabled: '已开启 {count} 项',
   supplementsIntro:
-    'ACP 会话优先使用外部 Agent 的原生文件、命令、搜索与子代理能力，仅通过路由级白名单按需补充 DSH 宿主能力（无需单独预设）。',
-  supplementsBaseTitle: '常驻宿主底座（始终开启）',
+    'ACP 会话优先使用外部 Agent 的原生文件、命令、搜索与子代理能力，通过白名单补充 DSH 工具。需要这些工具时请选择标准模式。PTC 模式下仅使用外部 Agent 自有能力。',
+  supplementsBaseTitle: '基础宿主工具',
   supplementsBaseDesc:
-    '向所有 ACP 会话提供 present、ask_user_question、todo_write，并在存在可用宿主专属技能时自动挂载 skill。',
+    '标准模式提供 present、ask_user_question、todo_write，并在存在可用宿主专属技能时自动挂载 skill。',
   supplementsAutoTitle: '按后端原生缺口自动补充',
   supplementsAutoDesc:
     'Codex 等缺少网页正文抓取的后端自动补充 web_fetch；Antigravity 使用原生 read_url_content，默认不重复暴露。',
@@ -227,15 +227,11 @@ const zh = {
   hostLinkedFollow: '跟随 DSH 开关',
   cleanOnArchive: '归档会话时清理外部会话与插件记录',
   cleanOnArchiveHint:
-    '开启后，在 DSH 中归档 ACP 会话（以及此前已归档的历史 ACP 会话）将联动删除对应外部 Agent 会话（Codex 走 session/delete，Antigravity 走官方 CLI 清理），清空插件数据库记录并立即释放 SQLite 空间。',
+    '也会处理历史归档。仅在核实原绑定并确认外部删除后清理插件记录。撤销归档无法恢复已删除的外部会话。',
+  archiveNeedsReview: '有归档未完成清理，已保留本地记录。请核对原 Agent 的会话和宿主日志，结果未知的请求不会自动重发。',
+  archiveWarning: '撤销归档无法恢复已删除的外部 Agent 会话。',
   catalogConfigured: '已添加',
   supplementsOptionalTitle: '可选宿主增强（默认关闭）',
-  supplementOffice: 'Office 文档处理与宿主技能',
-  supplementOfficeHint:
-    '向 ACP 会话暴露 document_convert、document_recalculate、document_render、load_workspace_dependencies 以及 office 技能。',
-  supplementAgyReadImageFallback: 'Antigravity Office 视觉渲染看图回退（read_image）',
-  supplementAgyReadImageFallbackHint:
-    '仅在启用 Office 增强且使用 Antigravity 后端时生效，允许通过 DSH read_image 读取渲染后的页面图像。',
   supplementSchedule: '持久化定时唤醒任务',
   supplementScheduleHint: '向 ACP 会话暴露 schedule_create、schedule_list、schedule_view、schedule_edit 定时调度工具。',
   supplementCordisInspect: 'DSH 宿主运行时自省',
@@ -770,6 +766,9 @@ const zh = {
   'activity.tool.plan': '更新计划',
   'activity.plan.named': '计划 · {name}',
   statsUsageUnknown: 'ACP 用量未知',
+  cacheUnknown: '缓存未知',
+  cachePartial: '缓存数据不全',
+  cacheExplanation: '合计仅包含已上报的用量。部分或全部输入缺少缓存读取数据，无法计算整个会话的命中率。',
   statsUsageExplanation: 'DSH 只合计已记录的用量。ACP 上下文占用无法换算为单次请求用量，合计为零也可能有实际消耗。',
   'activity.timeline.scope': '报告只统计 DSH 主循环的工具调用。若显示「无活动」，可在对话中查看 Agent 的操作。',
   'activity.plan.dock': '当前待办来自计划「{name}」',
@@ -1124,10 +1123,10 @@ const en: Record<AcpLocaleKey, string> = {
   supplementsSummaryDefault: 'Minimal default',
   supplementsSummaryEnabled: '{count} enabled',
   supplementsIntro:
-    'ACP sessions prioritize each Agent’s native file, shell, search, and subagent tools, supplementing only whitelisted DSH host capabilities per route without a separate preset.',
-  supplementsBaseTitle: 'Always-on host base',
+    'ACP sessions prioritize each Agent’s native file, shell, search, and subagent tools, with selected DSH tools in Standard mode. In PTC mode the external Agent uses its own capabilities only.',
+  supplementsBaseTitle: 'Base host tools',
   supplementsBaseDesc:
-    'Always exposes present, ask_user_question, and todo_write, and mounts skill whenever DSH host skills are available.',
+    'Standard mode exposes present, ask_user_question, and todo_write, and mounts skill whenever DSH host skills are available.',
   supplementsAutoTitle: 'Automatic backend-gap supplements',
   supplementsAutoDesc:
     'Automatically exposes web_fetch for backends without native page fetching (such as Codex); Antigravity uses native read_url_content.',
@@ -1155,15 +1154,12 @@ const en: Record<AcpLocaleKey, string> = {
   hostLinkedFollow: 'Follows DSH setting',
   cleanOnArchive: 'Clean external session and plugin records on archive',
   cleanOnArchiveHint:
-    'When enabled, newly and previously archived ACP sessions in DSH have their external Agent sessions deleted (via ACP session/delete on Codex or the official CLI on Antigravity), their plugin database records purged, and SQLite space compacted immediately.',
+    'Includes earlier archives. Plugin records are cleared only after verifying the binding and confirming external deletion. Undo cannot restore deleted external sessions.',
+  archiveNeedsReview:
+    'Some archive cleanups are incomplete. Local records were retained. Check the original Agent and Host logs. Requests with unknown outcomes are not retried automatically.',
+  archiveWarning: 'Undo cannot restore a deleted external Agent session.',
   catalogConfigured: 'Added',
   supplementsOptionalTitle: 'Optional host enhancements (off by default)',
-  supplementOffice: 'Office document processing & host skill',
-  supplementOfficeHint:
-    'Exposes document_convert, document_recalculate, document_render, load_workspace_dependencies, and the office skill to ACP sessions.',
-  supplementAgyReadImageFallback: 'Antigravity Office visual inspection fallback (read_image)',
-  supplementAgyReadImageFallbackHint:
-    'Applies only to Antigravity when Office supplements are enabled, exposing DSH read_image to inspect rendered pages.',
   supplementSchedule: 'Persistent scheduled wakeups',
   supplementScheduleHint: 'Exposes schedule_create, schedule_list, schedule_view, and schedule_edit to ACP sessions.',
   supplementCordisInspect: 'DSH host runtime inspection',
@@ -1724,6 +1720,10 @@ const en: Record<AcpLocaleKey, string> = {
   'activity.tool.plan': 'Updated plan',
   'activity.plan.named': 'Plan · {name}',
   statsUsageUnknown: 'ACP usage unknown',
+  cacheUnknown: 'Cache unknown',
+  cachePartial: 'Partial cache data',
+  cacheExplanation:
+    'Totals include reported usage only. Some or all inputs lack cache read data, so the session hit rate is unavailable.',
   statsUsageExplanation:
     'DSH totals include recorded usage only. ACP context occupancy cannot measure individual requests. A zero total may still include unreported usage.',
   'activity.timeline.scope':

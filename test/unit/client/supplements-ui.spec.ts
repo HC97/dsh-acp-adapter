@@ -99,7 +99,7 @@ function makeWire(): AcpSectionWire {
 }
 
 describe('ACP host supplements controller and UI', () => {
-  it('writes acpSupplements atomically at top level and clears agyReadImageFallback when office turns off', async () => {
+  it('writes the supported supplements together and preserves the other setting', async () => {
     const writes: AcpSettingsOp[][] = []
     let snapshot: AcpScopeSnapshot = {
       status: 'ready',
@@ -135,19 +135,17 @@ describe('ACP host supplements controller and UI', () => {
     })
 
     // Initial write when acpSupplements is undefined uses top-level path ['acpSupplements']
-    await controller.setSupplement('office', true)
-    expect(writes[0]).toEqual([{ op: 'set', path: ['acpSupplements'], value: { office: true } }])
-    expect(panelSettingsOf(snapshot).acpSupplements).toEqual({ office: true })
+    await controller.setSupplement('schedule', true)
+    expect(writes[0]).toEqual([{ op: 'set', path: ['acpSupplements'], value: { schedule: true } }])
+    expect(panelSettingsOf(snapshot).acpSupplements).toEqual({ schedule: true })
 
-    await controller.setSupplement('agyReadImageFallback', true)
-    expect(writes[1]).toEqual([
-      { op: 'set', path: ['acpSupplements'], value: { office: true, agyReadImageFallback: true } },
-    ])
+    await controller.setSupplement('cordisInspect', true)
+    expect(writes[1]).toEqual([{ op: 'set', path: ['acpSupplements'], value: { schedule: true, cordisInspect: true } }])
 
-    // Disabling office automatically disables agyReadImageFallback in the same atomic write
-    await controller.setSupplement('office', false)
+    // Disabling schedule preserves cordisInspect in the same atomic write
+    await controller.setSupplement('schedule', false)
     expect(writes[2]).toEqual([
-      { op: 'set', path: ['acpSupplements'], value: { office: false, agyReadImageFallback: false } },
+      { op: 'set', path: ['acpSupplements'], value: { schedule: false, cordisInspect: true } },
     ])
     controller.dispose()
   })
@@ -156,7 +154,7 @@ describe('ACP host supplements controller and UI', () => {
     ['zh', zh],
     ['en', en],
   ] as const)(
-    'renders ACP host supplements group, default-off switches, office->agyReadImageFallback gating, and removes handoffHistoryTool (%s)',
+    'renders ACP host supplements group, default-off switches, no Office controls, and removes handoffHistoryTool (%s)',
     (_lang, locale) => {
       const t = (key: keyof typeof en, params?: Record<string, string | number>) =>
         locale[key].replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name] ?? ''))
@@ -202,11 +200,7 @@ describe('ACP host supplements controller and UI', () => {
       const switches = allNodes(tree).filter((node) => node.type === 'Switch')
       const switchByLabel = new Map(switches.map((node) => [String(node.props.label), node]))
 
-      // All optional supplements default OFF; agyReadImageFallback is disabled while office is OFF
-      expect(switchByLabel.get(locale.supplementOffice)?.props.checked).toBe(false)
-      expect(switchByLabel.get(locale.supplementOffice)?.props.disabled).toBe(false)
-      expect(switchByLabel.get(locale.supplementAgyReadImageFallback)?.props.checked).toBe(false)
-      expect(switchByLabel.get(locale.supplementAgyReadImageFallback)?.props.disabled).toBe(true)
+      expect(renderedText).not.toMatch(/Office|read_image|document_render|load_workspace_dependencies/)
       expect(switchByLabel.get(locale.supplementSchedule)?.props.checked).toBe(false)
       expect(switchByLabel.get(locale.supplementCordisInspect)?.props.checked).toBe(false)
 
@@ -215,11 +209,9 @@ describe('ACP host supplements controller and UI', () => {
       expect(renderedText).not.toContain('read_handoff_history')
       expect([...switchByLabel.keys()].some((label) => /原对话|original chat/i.test(label))).toBe(false)
 
-      // Toggling office calls panel.setSupplement('office', true)
-      ;(switchByLabel.get(locale.supplementOffice)?.props.onChange as (v: boolean) => void)(true)
-      expect(panel.setSupplement).toHaveBeenCalledWith('office', true)
+      ;(switchByLabel.get(locale.supplementSchedule)?.props.onChange as (v: boolean) => void)(true)
+      expect(panel.setSupplement).toHaveBeenCalledWith('schedule', true)
 
-      // When office is enabled, agyReadImageFallback switch becomes interactive and summary reflects count
       const enabledTree = expand(
         AgentPreferences({
           t,
@@ -228,7 +220,7 @@ describe('ACP host supplements controller and UI', () => {
             ...baseSnapshot,
             settings: {
               ...baseSnapshot.settings,
-              acpSupplements: { office: true, schedule: true },
+              acpSupplements: { cordisInspect: true, schedule: true },
               createAgentSessionTool: true,
             },
           },
@@ -243,8 +235,8 @@ describe('ACP host supplements controller and UI', () => {
           .filter((node) => node.type === 'Switch')
           .map((node) => [String(node.props.label), node]),
       )
-      expect(enabledSwitches.get(locale.supplementOffice)?.props.checked).toBe(true)
-      expect(enabledSwitches.get(locale.supplementAgyReadImageFallback)?.props.disabled).toBe(false)
+      expect(enabledSwitches.get(locale.supplementCordisInspect)?.props.checked).toBe(true)
+      expect(enabledSwitches.get(locale.supplementSchedule)?.props.disabled).toBe(false)
       expect(enabledSwitches.get(locale.createAgentSessionTool)?.props.checked).toBe(true)
     },
   )
@@ -502,8 +494,6 @@ describe('ACP host supplements controller and UI', () => {
     )
     // Only the 5 optional enhancement switches + 1 cleanOnArchive switch in maintenance exist (0 switches for Category 3)
     expect([...switches.keys()]).toEqual([
-      zh.supplementOffice,
-      zh.supplementAgyReadImageFallback,
       zh.supplementSchedule,
       zh.supplementCordisInspect,
       zh.createAgentSessionTool,

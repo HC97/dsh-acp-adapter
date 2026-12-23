@@ -195,10 +195,8 @@ const AgentsSchema = z.dict(AgentSchema)
 // would materialize an empty object and require its fields even before the user opts in.
 const SupplementsSchema = z.union([
   z.object({
-    office: z.boolean(),
     schedule: z.boolean(),
     cordisInspect: z.boolean(),
-    agyReadImageFallback: z.boolean(),
   }),
 ])
 const SettingsSchema = z.object({

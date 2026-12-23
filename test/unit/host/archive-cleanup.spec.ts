@@ -1,14 +1,19 @@
+import { AcpProfileAdapter } from '../../../src/host/composition/profile-adapter.ts'
+import { withSessionFacts } from '../../support/session-facts.ts'
+import { realpathSync } from 'node:fs'
+import { acpLaunchFingerprint, ACP_PROFILE_INSTANCE } from '../../../src/domain/session/launch-fingerprint.ts'
+import type { AcpBindingRecord } from '../../../src/persistence/sidecar.ts'
+import type { ArchiveCleanupAdapterLike } from '../../../src/host/composition/archive-cleanup.ts'
 import { PassThrough } from 'node:stream'
 import { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { describe, expect, it, vi } from 'vitest'
 import {
-  deleteExternalAgentSession,
   installArchiveSessionCleanup,
   isSafeExternalSessionId,
   readHostLinkedCapabilities,
 } from '../../../src/host/composition/archive-cleanup.ts'
-import { acpProbeConfigKey, type AcpAgentConfig } from '../../../src/domain/session/agent-config.ts'
+import { type AcpAgentConfig } from '../../../src/domain/session/agent-config.ts'
 import type { SubprocessSeam } from '../../../src/runtime/process/subprocess.ts'
 
 function fakeCtxWithServices(services: Record<string, unknown>, toolNames: readonly string[]): Context {
@@ -49,6 +54,96 @@ function fakeCliSubprocessSeam(recordedArgvs: string[][], exitCode = 0, stderrTe
   }
 }
 
+const codex: AcpAgentConfig = { name: 'Codex', runtime: 'codex', command: 'codex-acp', args: [], env: {} }
+const agy: AcpAgentConfig = { name: 'AGY', runtime: 'antigravity', command: 'agy', args: ['acp'], env: {} }
+function binding(profileId: string, profile: AcpAgentConfig, agentSessionId: string): AcpBindingRecord {
+  return {
+    profileId,
+    provider: 'acp-' + profileId,
+    agentSessionId,
+    canonicalCwd: realpathSync.native(process.cwd()),
+    executionHost: 'local',
+    launchFingerprint: acpLaunchFingerprint({ profileId, config: profile, localExecution: true }),
+    agent: { name: profile.runtime === 'codex' ? 'codex-acp' : 'Antigravity ACP Server' },
+    protocolVersion: 1,
+    time: 1,
+    generation: 1,
+    bindingEpoch: 1,
+    committedPromptOrdinal: 1,
+    establishedAt: 1,
+    historyBaseSeq: 0,
+    dshCommittedSeq: 3,
+    configHash: '1234567890123456',
+    capabilityHash: '1234567890123456',
+  }
+}
+const success: ArchiveCleanupAdapterLike['archiveAndDeleteSession'] = async (_s, _b, _sig, claim) =>
+  claim() ? 'deleted' : 'blocked'
+function rig(
+  options: {
+    profile?: AcpAgentConfig
+    target?: AcpBindingRecord
+    seam?: SubprocessSeam
+    workspace?: string | null
+    receipt?: 'confirmed' | 'pending'
+    live?: ArchiveCleanupAdapterLike['archiveAndDeleteSession']
+  } = {},
+) {
+  const ctx = new Context(),
+    purged = vi.fn(async () => ({ deletedRows: 1, reclaimedBytes: 0 })),
+    confirmed = vi.fn(),
+    claimed = vi.fn(() => 'dispatch' as const)
+  const target = options.target ?? binding('codex', codex, 'external')
+  const archived = ['first', 'second'] as SessionId[]
+  if (options.workspace !== undefined)
+    ctx.provide(
+      'workspaceRegistry' as never,
+      {
+        archivedSessionIds: archived,
+        list: () => (options.workspace ? [{ id: options.workspace, sessionIds: archived }] : []),
+      } as never,
+    )
+  const live = vi.fn(options.live ?? success)
+  const adapter = { archiveAndDeleteSession: live, allowsColdArchive: () => true }
+  let enabled = true
+  const handle = installArchiveSessionCleanup(ctx, {
+    sidecar: {
+      readLatestBinding: async (id) => ({ status: 'ok', binding: { ...target, agentSessionId: id } }),
+      archiveDeletionStatus: () => options.receipt,
+      claimArchiveDeletion: claimed,
+      confirmArchiveDeletion: confirmed,
+      purgeSession: purged,
+      listStoredSessionIds: async () => archived,
+      vacuum: async () => 0,
+    },
+    isEnabled: () => enabled,
+    getProfile: () => options.profile ?? codex,
+    getAdapter: () => adapter,
+    readArchivedSessionIds: () => archived,
+    ownsProvider: () => true,
+    subprocess: { ok: true, seam: options.seam ?? fakeCliSubprocessSeam([]) },
+  })
+  const emit = (id: string, undo = false) =>
+    ctx.parallel(undo ? 'workspace/session-unarchiving' : 'workspace/session-archived', { sessionId: id as SessionId })
+  return {
+    live,
+    handle,
+    emit,
+    purged,
+    claimed,
+    confirmed,
+    disable: () => {
+      enabled = false
+      handle.cancel()
+    },
+    settle: async () => {
+      await new Promise((r) => setTimeout(r, 15))
+      await handle.stop()
+      await ctx.fiber.dispose()
+    },
+  }
+}
+
 describe('host-linked capability reader and archive-linked session cleanup', () => {
   it('reads live Computer Use, External MCP, Forge, and Worktree activation state from DSH Context', () => {
     const defaultDesktop = readHostLinkedCapabilities(
@@ -81,6 +176,60 @@ describe('host-linked capability reader and archive-linked session cleanup', () 
     })
   })
 
+  it.each(['confirmed', 'pending'] as const)(
+    'restarts with a %s deletion without calling the peer again',
+    async (receipt) => {
+      const r = rig({ receipt })
+      await r.emit('first')
+      await r.settle()
+      expect(r.live).not.toHaveBeenCalled()
+      expect(r.claimed).not.toHaveBeenCalled()
+      expect(r.purged).toHaveBeenCalledTimes(receipt === 'confirmed' ? 1 : 0)
+    },
+  )
+
+  it('requires the loaded DSH owner, directory and workspace even without a runtime', async () => {
+    const id = 'cold'
+    const owner = {}
+    const target = binding('codex', codex, 'old')
+    const view = withSessionFacts({ identity: owner, workingDirectory: target.canonicalCwd, snapshotEvents: () => [] })
+    const adapter = new AcpProfileAdapter(
+      'codex',
+      () => codex,
+      { ok: true, seam: fakeCliSubprocessSeam([]) },
+      () => view,
+      {} as never,
+    )
+    const signal = new AbortController().signal
+    const session = { id, identity: owner }
+    const claim = vi.fn(() => true)
+    expect(adapter.allowsColdArchive(session, target, signal)).toBe(true)
+    expect(adapter.allowsColdArchive({ id, identity: {} }, target, signal)).toBe(false)
+    expect(await adapter.archiveAndDeleteSession(session, { ...target, canonicalCwd: '/' }, signal, claim)).toBe(
+      'blocked',
+    )
+    expect(claim).not.toHaveBeenCalled()
+  })
+  it.each([
+    ['project', 'project', 1],
+    [null, null, 1],
+    ['project', 'moved', 0],
+    ['project', null, 0],
+  ] as const)('checks archive membership %s against current %s', async (workspaceId, workspace, count) => {
+    const r = rig({ workspace, target: { ...binding('codex', codex, 'first'), workspaceId } })
+    await r.emit('first')
+    await r.settle()
+    expect(r.claimed).toHaveBeenCalledTimes(count)
+    expect(r.purged).toHaveBeenCalledTimes(count)
+  })
+  it('checks the active scoped CUA provider, ignoring a dormant host setting', () => {
+    expect(
+      readHostLinkedCapabilities(fakeCtxWithServices({ computerUse: { providerName: 'dsh-cua' } }, [])).computerUse,
+    ).toBe(true)
+    expect(readHostLinkedCapabilities(fakeCtxWithServices({ computerUse: {}, cuaEnabled: true }, [])).computerUse).toBe(
+      false,
+    )
+  })
   it('rejects unsafe external CLI session IDs before constructing CLI arguments', () => {
     expect(isSafeExternalSessionId('780994f4-99f3-40f6-9e77-a9a2379a3ab4')).toBe(true)
     expect(isSafeExternalSessionId('ses_abc123.v1')).toBe(true)
@@ -89,137 +238,91 @@ describe('host-linked capability reader and archive-linked session cleanup', () 
     }
   })
 
-  it('invokes official agy conversations clean --yes <id> when Antigravity does not advertise ACP session/delete', async () => {
-    const spawned: string[][] = []
-    const seam = fakeCliSubprocessSeam(spawned)
-    const agyProfile: AcpAgentConfig = {
-      name: 'Google Antigravity',
-      command: 'agy',
-      args: ['acp'],
-      env: {},
-      runtime: 'antigravity',
+  it('requires an exact, locally verified binding including installation identity', async () => {
+    const good = binding('codex', codex, 'ext')
+    const replaced = { ...codex, [ACP_PROFILE_INSTANCE]: 'new' }
+    for (const target of [
+      { ...good, executionHost: 'unidentified' as const },
+      { ...good, provider: 'acp-other' },
+      { ...good, launchFingerprint: acpLaunchFingerprint({ profileId: 'codex', config: replaced }) },
+      { ...good, canonicalCwd: 'nonexistent-path' },
+    ]) {
+      const f = rig({ target })
+      await f.emit('first')
+      await f.settle()
+      expect(f.live).not.toHaveBeenCalled()
+      expect(f.purged).not.toHaveBeenCalled()
     }
-    const outcome = await deleteExternalAgentSession({
-      profileId: 'antigravity',
-      profile: agyProfile,
-      acpSessionId: '780994f4-99f3-40f6-9e77-a9a2379a3ab4',
-      liveOutcome: 'not-advertised',
-      subprocess: { ok: true, seam },
-      signal: new AbortController().signal,
-      platform: 'darwin',
-      hostEnv: {},
-    })
-    expect(outcome).toBe('deleted-cli')
-    expect(spawned).toEqual([['agy', 'conversations', 'clean', '--yes', '780994f4-99f3-40f6-9e77-a9a2379a3ab4']])
-
-    // Already-deleted conversation ("not found", exit 1) is treated idempotently as deleted-cli
-    const alreadyGone = await deleteExternalAgentSession({
-      profileId: 'antigravity',
-      profile: agyProfile,
-      acpSessionId: '00000000-0000-4000-8000-000000000000',
-      liveOutcome: 'not-advertised',
-      subprocess: {
-        ok: true,
-        seam: fakeCliSubprocessSeam([], 1, 'Error: conversation "00000000-0000-4000-8000-000000000000" not found\n'),
-      },
-      signal: new AbortController().signal,
-      platform: 'darwin',
-      hostEnv: {},
-    })
-    expect(alreadyGone).toBe('deleted-cli')
+    const f = rig()
+    await f.emit('first')
+    await f.settle()
+    expect(f.confirmed).toHaveBeenCalledOnce()
+    expect(f.purged).toHaveBeenCalledOnce()
   })
-
-  it('respects cleanOnArchive toggle, deletes Codex/Antigravity external sessions, purges sidecar, and cancels on unarchive', async () => {
-    const ctx = new Context()
-    let enabled = false
-    const spawned: string[][] = []
-    const seam = fakeCliSubprocessSeam(spawned)
-    const codexProfile: AcpAgentConfig = {
-      name: 'Codex',
-      command: 'codex-acp',
-      args: [],
-      env: {},
-      runtime: 'codex',
-    }
-    const agyProfile: AcpAgentConfig = {
-      name: 'Google Antigravity',
-      command: 'agy',
-      args: ['acp'],
-      env: {},
-      runtime: 'antigravity',
-    }
-    const profiles: Record<string, AcpAgentConfig> = {
-      codex: codexProfile,
-      antigravity: agyProfile,
-    }
-    const purgeSession = vi.fn(async () => ({ deletedRows: 10, reclaimedBytes: 4096 }))
-    let holdDelete: PromiseWithResolvers<'deleted'> | undefined
-    const codexAdapter = {
-      archiveAndDeleteSession: vi.fn(async () => (holdDelete ? await holdDelete.promise : ('deleted' as const))),
-    }
-    const agyAdapter = {
-      archiveAndDeleteSession: vi.fn(async () => 'unavailable' as const),
-      probeSnapshot: () => ({
-        key: acpProbeConfigKey(agyProfile),
-        result: { kind: 'ok' as const, agentCapabilities: { sessionCapabilities: {} } },
-      }),
-    }
-    const targets = new Map([
-      [
-        'session-codex',
-        { provider: 'acp-codex', profileId: 'codex', acpSessionId: 'codex-uuid-1', canonicalCwd: '/tmp' },
-      ],
-      [
-        'session-agy',
-        { provider: 'acp-antigravity', profileId: 'antigravity', acpSessionId: 'agy-uuid-2', canonicalCwd: '/tmp' },
-      ],
-    ])
-    const handle = installArchiveSessionCleanup(ctx, {
-      sidecar: {
-        readArchiveTarget: async (id) => targets.get(id),
-        purgeSession,
+  it('does not purge on a busy peer, lost receipt, disabled setting or withdrawal', async () => {
+    for (const live of [
+      async () => 'blocked' as const,
+      async () => {
+        throw Error('unknown')
       },
-      isEnabled: () => enabled,
-      getProfile: (id) => profiles[id],
-      listProfiles: () => profiles,
-      getAdapter: (id) => (id === 'codex' ? codexAdapter : id === 'antigravity' ? agyAdapter : undefined),
-      ownsProvider: (provider) => provider === 'acp-codex' || provider === 'acp-antigravity',
-      subprocess: { ok: true, seam },
-      platform: 'darwin',
-      hostEnv: {},
-    })
-
-    try {
-      // 1. Disabled by default: archiving does nothing
-      await ctx.parallel('workspace/session-archived', { sessionId: 'session-codex' as SessionId })
-      await new Promise((resolve) => setTimeout(resolve, 20))
-      expect(codexAdapter.archiveAndDeleteSession).not.toHaveBeenCalled()
-      expect(purgeSession).not.toHaveBeenCalled()
-
-      // 2. Enabled: archiving Codex session deletes over live ACP runtime and purges sidecar
-      enabled = true
-      await ctx.parallel('workspace/session-archived', { sessionId: 'session-codex' as SessionId })
-      await vi.waitFor(() => expect(purgeSession).toHaveBeenCalledWith('session-codex', undefined))
-      expect(codexAdapter.archiveAndDeleteSession).toHaveBeenCalledTimes(1)
-      expect(spawned).toEqual([])
-
-      // 3. Enabled: archiving cold Antigravity session with cached non-delete probe skips ACP spawn and uses agy conversations clean
-      await ctx.parallel('workspace/session-archived', { sessionId: 'session-agy' as SessionId })
-      await vi.waitFor(() => expect(purgeSession).toHaveBeenCalledWith('session-agy', undefined))
-      expect(spawned).toEqual([['agy', 'conversations', 'clean', '--yes', 'agy-uuid-2']])
-
-      // 4. Unarchiving while external delete is still in flight cancels sidecar purge
-      purgeSession.mockClear()
-      holdDelete = Promise.withResolvers<'deleted'>()
-      await ctx.parallel('workspace/session-archived', { sessionId: 'session-codex' as SessionId })
-      await vi.waitFor(() => expect(codexAdapter.archiveAndDeleteSession).toHaveBeenCalledTimes(2))
-      const unarchiving = ctx.parallel('workspace/session-unarchiving', { sessionId: 'session-codex' as SessionId })
-      holdDelete.resolve('deleted')
-      await unarchiving
-      expect(purgeSession).not.toHaveBeenCalled()
-    } finally {
-      await handle.stop()
+    ]) {
+      const f = rig({ live })
+      await f.emit('first')
+      await f.settle()
+      expect(f.purged).not.toHaveBeenCalled()
     }
+    const f = rig()
+    f.disable()
+    await f.emit('first')
+    await f.settle()
+    expect(f.live).not.toHaveBeenCalled()
+    const pending = Promise.withResolvers<'deleted'>()
+    const g = rig({
+      live: async (_s, _b, _sig, claim) => {
+        claim()
+        return pending.promise
+      },
+    })
+    await g.emit('first')
+    await vi.waitFor(() => expect(g.claimed).toHaveBeenCalledOnce())
+    const undo = g.emit('first', true)
+    pending.resolve('deleted')
+    await undo
+    await g.settle()
+    expect(g.purged).not.toHaveBeenCalled()
+  })
+  it('blocks sweep admission during the stale archive list window until a fresh archived event', async () => {
+    const first = Promise.withResolvers<'deleted'>()
+    const f = rig({
+      live: async (s, _b, _signal, claim) => {
+        claim()
+        return s.id === 'first' ? first.promise : 'deleted'
+      },
+    })
+    f.handle.requestSweep()
+    await vi.waitFor(() => expect(f.live).toHaveBeenCalledOnce())
+    await f.emit('second', true)
+    first.resolve('deleted')
+    await vi.waitFor(() => expect(f.purged).toHaveBeenCalledOnce())
+    expect(f.live).toHaveBeenCalledOnce()
+    await f.emit('second')
+    await f.settle()
+    expect(f.purged).toHaveBeenCalledTimes(2)
+  })
+  it.each([
+    ['Error: config file not found', false],
+    ['Error: conversation "other" not found', false],
+    ['Error: conversation "first" not found', true],
+  ])('only accepts absence for the requested CLI target %s', async (error, deleted) => {
+    const f = rig({
+      live: async () => 'not-advertised',
+      target: binding('antigravity', agy, 'first'),
+      profile: agy,
+      seam: fakeCliSubprocessSeam([], 1, error),
+    })
+    await f.emit('first')
+    await f.settle()
+    expect(f.purged).toHaveBeenCalledTimes(deleted ? 1 : 0)
   })
 
   it('retroactively sweeps previously archived sessions in one shared ACP connection + one final VACUUM while leaving active sessions untouched', async () => {
@@ -323,12 +426,9 @@ describe('host-linked capability reader and archive-linked session cleanup', () 
       'codex-acp': codexProfile,
       'antigravity-acp': agyProfile,
     }
-    const agyAdapter = {
-      archiveAndDeleteSession: vi.fn(async () => 'unavailable' as const),
-      probeSnapshot: () => ({
-        key: acpProbeConfigKey(agyProfile),
-        result: { kind: 'ok' as const, agentCapabilities: { sessionCapabilities: {} } },
-      }),
+    const agyAdapter: ArchiveCleanupAdapterLike = {
+      allowsColdArchive: () => true,
+      archiveAndDeleteSession: async () => 'not-advertised',
     }
     const stored = new Set<SessionId>([
       'session-old-codex-1' as SessionId,
@@ -337,7 +437,7 @@ describe('host-linked capability reader and archive-linked session cleanup', () 
       'session-active-keep' as SessionId,
     ])
     const targets = new Map([
-      // Note legacy profileId 'codex' resolved to active 'codex-acp' via singleton runtime fallback
+      // A removed profile must not be substituted by the current Codex installation.
       [
         'session-old-codex-1',
         { provider: 'acp-codex', profileId: 'codex', acpSessionId: 'codex-old-1', canonicalCwd: '/tmp' },
@@ -365,13 +465,28 @@ describe('host-linked capability reader and archive-linked session cleanup', () 
         },
       ],
     ])
+    stored.add('session-old-codex-3' as SessionId)
+    targets.set('session-old-codex-3', {
+      provider: 'acp-codex-acp',
+      profileId: 'codex-acp',
+      acpSessionId: 'codex-old-3',
+      canonicalCwd: '/tmp',
+    })
     const purgeCalls: Array<{ id: string; vacuum?: boolean }> = []
     const vacuum = vi.fn(async () => 16_384)
     const handle = installArchiveSessionCleanup(ctx, {
       sidecar: {
         listStoredSessionIds: async () => [...stored],
-        readArchiveTarget: async (id) => targets.get(id),
-        purgeSession: async (id, options) => {
+        readLatestBinding: async (id) => {
+          const t = targets.get(id)
+          return t
+            ? { status: 'ok', binding: binding(t.profileId, profiles[t.profileId] ?? codexProfile, t.acpSessionId) }
+            : undefined
+        },
+        archiveDeletionStatus: () => undefined,
+        claimArchiveDeletion: () => 'dispatch',
+        confirmArchiveDeletion: () => {},
+        purgeSession: async (id, _expected, options) => {
           purgeCalls.push({ id, ...(options?.vacuum === undefined ? {} : { vacuum: options.vacuum }) })
           stored.delete(id)
           return { deletedRows: 25, reclaimedBytes: 0 }
@@ -380,17 +495,16 @@ describe('host-linked capability reader and archive-linked session cleanup', () 
       },
       isEnabled: () => true,
       getProfile: (id) => profiles[id],
-      listProfiles: () => profiles,
+
       getAdapter: (id) => (id === 'antigravity-acp' ? agyAdapter : undefined),
       readArchivedSessionIds: () => [
         'session-old-codex-1' as SessionId,
         'session-old-codex-2' as SessionId,
         'session-old-agy-1' as SessionId,
+        'session-old-codex-3' as SessionId,
       ],
       ownsProvider: (provider) => provider.startsWith('acp-'),
       subprocess: { ok: true, seam },
-      platform: 'darwin',
-      hostEnv: {},
     })
 
     try {
@@ -399,16 +513,16 @@ describe('host-linked capability reader and archive-linked session cleanup', () 
 
       // Both historical Codex sessions were deleted over a SINGLE spawned codex-acp server process!
       expect(spawnedAcpServers).toEqual([['codex-acp']])
-      expect(deletedOverAcp).toEqual(['codex-old-1', 'codex-old-2'])
+      expect(deletedOverAcp).toEqual(['codex-old-2', 'codex-old-3'])
       // Historical Antigravity session was deleted via official CLI
       expect(spawnedCliCleanups).toEqual([['agy', 'conversations', 'clean', '--yes', 'agy-old-1']])
-      // All 3 archived sessions were purged with deferred vacuum, and active session was left untouched
+      // All 3 verified archived sessions were purged with deferred vacuum, and active session was left untouched
       expect(purgeCalls).toEqual([
-        { id: 'session-old-codex-1', vacuum: false },
         { id: 'session-old-codex-2', vacuum: false },
         { id: 'session-old-agy-1', vacuum: false },
+        { id: 'session-old-codex-3', vacuum: false },
       ])
-      expect([...stored]).toEqual(['session-active-keep'])
+      expect([...stored]).toEqual(['session-old-codex-1', 'session-active-keep'])
     } finally {
       await handle.stop()
     }

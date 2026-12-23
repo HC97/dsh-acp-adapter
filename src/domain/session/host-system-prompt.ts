@@ -58,13 +58,13 @@ export function shouldKeepHostSystemSection(
     name === 'deployment:persona-suffix' ||
     name === 'behavior:progress-updates' ||
     name === 'context:file-reference' ||
-    name === 'sidechat:policy' ||
-    name.startsWith('mcp:')
+    name === 'sidechat:policy'
   ) {
     return true
   }
 
-  if (name === 'tools:ptc-only' || name === 'tools:sdk') return allowedTools.has('run_code')
+  if (name.startsWith('mcp:')) return hasToolPrefix(allowedTools, 'mcp__')
+  if (name === 'tools:ptc-only' || name === 'tools:sdk') return false
   if (name === 'plan:policy' || name === 'plan:status') return allowedTools.has('exit_plan_mode')
   if (name === 'team:policy') return hasToolPrefix(allowedTools, 'team_task_') || allowedTools.has('send_message')
   if (name === 'computer-use:dsh-cua' || name === 'computer-use:cua-driver-native') {
@@ -89,7 +89,7 @@ export function shouldKeepHostSystemSection(
         return hasToolPrefix(allowedTools, 'schedule_')
       case 'document':
       case 'office':
-        return hasToolPrefix(allowedTools, 'document_') || allowedTools.has('load_workspace_dependencies')
+        return false
       case 'worktree':
         return hasAnyTool(allowedTools, ['enter_worktree', 'exit_worktree'])
       case 'forge':

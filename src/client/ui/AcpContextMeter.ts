@@ -10,7 +10,6 @@ import type { AcpOwnedRoutesView } from '../../contract/remote.ts'
 import type { AcpAgentSessionSnapshotView, AcpRemoteLike } from '../data/acp-remote.ts'
 import { agentSessionStream } from '../data/agent-session-stream.ts'
 import { includesRoute, type UseRouteOwnership } from '../data/managed-routes.ts'
-import type { AgentControlTranslate } from './agent-session-controls.ts'
 import { composerSelection, useComposerDefault, type ComposerDefaultProvider } from './composer-provider.ts'
 import css from './AcpContextMeter.module.css'
 
@@ -22,7 +21,10 @@ const CIRCUMFERENCE = 2 * Math.PI * RADIUS
 const READING_SLOT = '\u0000'
 
 /** Format a token count compactly using localized K/M templates. */
-export function formatCompactContextTokens(value: number, t: AgentControlTranslate): string {
+export function formatCompactContextTokens(
+  value: number,
+  t: (key: 'contextMeterNumberThousand' | 'contextMeterNumberMillion', params: { value: string }) => string,
+): string {
   const scaled = (candidate: number): string =>
     candidate >= 100 ? String(Math.round(candidate)) : String(Math.round(candidate * 10) / 10)
   if (value < 1_000) return String(value)

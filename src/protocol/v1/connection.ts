@@ -816,20 +816,30 @@ export class AcpClientConnection {
   }
 
   /** 删除 ACP 会话（agent 须广告 sessionCapabilities.delete；删除后不再出现在 session/list）。 */
-  async deleteSession(sessionId: string, options: AcpRpcOptions = {}): Promise<acp.DeleteSessionResponse> {
+  async deleteSession(
+    sessionId: string,
+    options: AcpRpcOptions & { beforeDispatch?: () => boolean } = {},
+  ): Promise<acp.DeleteSessionResponse> {
     await this.terminalHandlers?.releaseSession?.(sessionId)
+    let dispatched = false
     try {
       return await this.rpc(
         'session/delete',
-        (agent) => agent.request('session/delete', { sessionId }),
+        (agent) => {
+          if (options.beforeDispatch && !options.beforeDispatch()) throw new Error('ACP archive target changed')
+          dispatched = true
+          return agent.request('session/delete', { sessionId })
+        },
         options,
         DEFAULT_SESSION_CLEANUP_TIMEOUT_MS,
       )
     } finally {
-      this.activeSessionIds.delete(sessionId)
-      this.stagingSessionIds.delete(sessionId)
-      this.terminalPromptSessionIds.delete(sessionId)
-      await this.terminalHandlers?.releaseSession?.(sessionId)
+      if (dispatched) {
+        this.activeSessionIds.delete(sessionId)
+        this.stagingSessionIds.delete(sessionId)
+        this.terminalPromptSessionIds.delete(sessionId)
+        await this.terminalHandlers?.releaseSession?.(sessionId)
+      }
     }
   }
 

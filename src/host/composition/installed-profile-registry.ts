@@ -349,6 +349,7 @@ export async function installInstalledProfileRegistry(
   installSessionReferenceGuard(ctx, ownsProvider)
   installSessionQueryGuard(ctx, ownsProvider)
   installAcpSkillInvocationGuard(ctx, {
+    nativeSkillNames: (profileId, id) => profileAdapters.get(profileId)?.nativeSkillNames(id),
     ownsProvider,
     readSupplements: () => config.acpSupplements?.get(),
     getProfile: (id) => activeAgents[id],
@@ -563,6 +564,7 @@ export async function installInstalledProfileRegistry(
       return undefined
     }
   }
+  const retainedArchives = new Set<SessionId>()
   const archiveCleanup =
     sidecar === undefined
       ? undefined
@@ -570,10 +572,13 @@ export async function installInstalledProfileRegistry(
           sidecar,
           isEnabled: () => config.cleanOnArchive?.get() === true,
           getProfile: (id) => activeAgents[id],
-          listProfiles: () => activeAgents,
           getAdapter: (id) => profileAdapters.get(id),
           getSession: (sessionId) => sessionStore?.get(sessionId),
           readArchivedSessionIds,
+          report(id, result) {
+            if (result === 'failed') retainedArchives.add(id)
+            else if (result === 'deleted') retainedArchives.delete(id)
+          },
           ownsProvider,
           subprocess,
           log,
@@ -721,7 +726,7 @@ export async function installInstalledProfileRegistry(
       // with executable=false/version=null in the Settings panel.
       subprocess,
       hostVersion: currentHostVersionMismatch,
-      hostCapabilities: () => readHostLinkedCapabilities(ctx),
+      hostCapabilities: () => ({ ...readHostLinkedCapabilities(ctx), archiveNeedsReview: retainedArchives.size > 0 }),
       // Header/audit facts are read-only host facts.  Keeping them here makes
       // the additive provider composition useful to the stock header utility
       // without creating a second Agent lifecycle in the provider bridge.
@@ -925,9 +930,11 @@ export async function installInstalledProfileRegistry(
             const supportsSessionFork = runtime === 'antigravity' ? false : supportsFork(effectiveCapabilities)
             const supplements = resolveAcpSupplements(config.acpSupplements?.get())
             const nativeMcpHandshake = hasNativeWorkspaceInstructions(id, profile)
+            let nativeAgentsSkills: ReadonlySet<string> | undefined
             let hasHostSkills: boolean | undefined
             if (sessionId !== undefined) {
               const cachedSkills = profileAdapters.get(id)?.cachedSessionSkills(sessionId)
+              if (hasNativeAgentsSkills(id, profile)) nativeAgentsSkills = cachedSkills?.nativeAgentsSkills
               let catalogSkillNames: readonly string[] | undefined
               try {
                 const session = sessionStore?.get(sessionId)
@@ -961,6 +968,7 @@ export async function installInstalledProfileRegistry(
               supportsSessionFork,
               supplements,
               createAgentSessionEnabled: config.createAgentSessionTool?.get() === true,
+              ...(nativeAgentsSkills ? { nativeAgentsSkills } : {}),
               ...(hasHostSkills === undefined ? {} : { hasHostSkills }),
               ...(nativeMcpHandshake ? { nativeMcpHandshake: true } : {}),
             }
@@ -1191,6 +1199,7 @@ export async function installInstalledProfileRegistry(
     agents = snapshot
     onSettingsChange()
     const nextCleanOnArchive = config.cleanOnArchive?.get() === true
+    if (!nextCleanOnArchive) archiveCleanup?.cancel()
     if (nextCleanOnArchive && !cleanOnArchiveEnabled) {
       archiveCleanup?.requestSweep()
     }

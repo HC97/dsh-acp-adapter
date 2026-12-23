@@ -579,19 +579,21 @@ describe('ACP permission & mode overhaul', () => {
 
     const actionSupplements = [
       'cua_run_code',
-      'document_convert',
       'schedule_create',
       'create_agent_session',
       'enter_worktree',
       'forge_review',
     ] as const
-    const readOnlySupplements = [
-      'cordis_inspect',
-      'web_fetch',
+    for (const name of [
       'read_image',
-      'schedule_list',
-      'read_mcp_resource',
-    ] as const
+      'document_convert',
+      'document_recalculate',
+      'document_render',
+      'load_workspace_dependencies',
+    ]) {
+      expect(resolveVerifiedHostToolAutoApproval(name, 'agent')).toBe(false)
+    }
+    const readOnlySupplements = ['cordis_inspect', 'web_fetch', 'schedule_list', 'read_mcp_resource'] as const
 
     // 1. In `auto` / `agent` / `agent-full-access`, action supplements auto-approve with `once` (never `always` / `session`)
     for (const mode of ['auto', 'agent', 'agent-full-access'] as const) {

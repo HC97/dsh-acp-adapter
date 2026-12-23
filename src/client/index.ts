@@ -143,6 +143,15 @@ async function registerUi(ctx: ClientContext): Promise<void> {
   const navigation = new ConversationNavigation(ctx)
   const acpRemote: AcpRemoteLike = ctx.remote.dshAcp
   const settingsScope = ctx.configForms.get<AcpSettings>(ACP_SETTINGS_NS)
+  ctx.on('workspace/archive-notice', async (id, next) => {
+    const fallback = await next()
+    if (!settingsScope.getSnapshot().value?.cleanOnArchive) return fallback
+    const execution = sessions.binding(id)?.session.projections.faceOf('acpExecution').getSnapshot() as
+      { ownModelRequest?: string } | undefined
+    if (execution?.ownModelRequest !== 'acp') return fallback
+    const warning = ctx.locale.bind('settings.acp')('archiveWarning')
+    return { text: fallback ? fallback.text + ' ' + warning : warning, tone: 'warning' as const }
+  })
   const sessionAccessSource: SessionAccessSource = (sessionId, action) => {
     // Host and Client merge different RemoteAccess faces into Cordis Context.
     // This UI reads only the published Client source, and never grants on absence.

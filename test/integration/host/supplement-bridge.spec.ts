@@ -34,6 +34,16 @@ describe('ACP supplement MCP bridge enforcement', () => {
     await ctx.plugin(AgentRegistry)
     await ctx.plugin(AgentLoop)
 
+    let nativeSource = false
+    ctx.provide(
+      'skills' as never,
+      {
+        list: async () => [
+          { name: 'dsh-doc', source: 'builtin' },
+          { name: 'custom-host-skill', source: nativeSource ? 'project-agents' : 'builtin' },
+        ],
+      } as never,
+    )
     const skillExecute = vi.fn(async (args: { name: string }) => `loaded:${args.name}`)
     ctx.tools.register(
       defineTool({
@@ -44,7 +54,14 @@ describe('ACP supplement MCP bridge enforcement', () => {
         execute: (args) => skillExecute(args as { name: string }),
       }),
     )
-    for (const name of ['present', 'bash', 'document_convert', 'enter_worktree', 'mcp__playwright__open']) {
+    for (const name of [
+      'present',
+      'bash',
+      'cordis_inspect',
+      'document_convert',
+      'enter_worktree',
+      'mcp__playwright__open',
+    ]) {
       ctx.tools.register(
         defineTool({
           name,
@@ -56,6 +73,15 @@ describe('ACP supplement MCP bridge enforcement', () => {
       )
     }
 
+    const revokeCua = ctx.tools.register(
+      defineTool({
+        name: 'cua_run_code',
+        description: 'Scoped test tool',
+        parameters: {},
+        output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+        execute: async () => 'unused',
+      }),
+    )
     const { agent } = await ctx.agents.create({
       sessionId: SessionId('supplement-mcp-bridge'),
       agentOptions: { provider: 'acp-antigravity', model: 'default' },
@@ -76,7 +102,7 @@ describe('ACP supplement MCP bridge enforcement', () => {
     let policy: AcpSupplementPolicyState = {
       runtime: 'antigravity',
       supportsSessionFork: false,
-      supplements: resolveAcpSupplements({ office: false }),
+      supplements: resolveAcpSupplements(),
       createAgentSessionEnabled: false,
     }
     const readPolicy = () => policy
@@ -104,13 +130,16 @@ describe('ACP supplement MCP bridge enforcement', () => {
     // 1. Default AGY lease: bash/document_convert/enter_worktree hidden; skill("office") blocked
     const first = await openClient()
     const listed1 = (await first.client.listTools()).tools.map((tool) => tool.name).sort()
-    expect(listed1).toEqual(['mcp__playwright__open', 'present', 'skill'])
+    expect(listed1).toEqual(['cua_run_code', 'mcp__playwright__open', 'present', 'skill'])
 
     const blockedOffice = await first.client.callTool({ name: 'skill', arguments: { name: 'office' } })
     expect(blockedOffice.isError).toBe(true)
     expect(JSON.stringify(blockedOffice.content)).toMatch(/office/i)
     expect(skillExecute).not.toHaveBeenCalled()
 
+    expect((await first.client.listTools()).tools.map((t) => t.name)).toContain('cua_run_code')
+    await revokeCua()
+    expect((await first.client.listTools()).tools.map((t) => t.name)).not.toContain('cua_run_code')
     const blockedCua = await first.client.callTool({ name: 'skill', arguments: { name: 'computer-use' } })
     expect(blockedCua.isError).toBe(true)
     expect(JSON.stringify(blockedCua.content)).toMatch(/cua_run_code/i)
@@ -120,27 +149,36 @@ describe('ACP supplement MCP bridge enforcement', () => {
     expect(allowedSkill.isError).not.toBe(true)
     expect(skillExecute).toHaveBeenCalledWith({ name: 'custom-host-skill' })
 
-    // 2. Enabling office supplement marks existing lease for refresh
-    policy = { ...policy, supplements: resolveAcpSupplements({ office: true }) }
+    expect((await first.client.callTool({ name: 'document_convert', arguments: {} })).isError).toBe(true)
+    nativeSource = true
+    expect((await first.client.callTool({ name: 'skill', arguments: { name: 'custom-host-skill' } })).isError).toBe(
+      true,
+    )
+    nativeSource = false
+    policy = { ...policy, nativeAgentsSkills: new Set(['native-only']) }
+    expect((await first.client.callTool({ name: 'skill', arguments: { name: 'native-only' } })).isError).toBe(true)
+    expect(skillExecute).toHaveBeenCalledTimes(1)
+    // 2. Enabling Cordis supplement marks existing lease for refresh
+    policy = { ...policy, supplements: resolveAcpSupplements({ cordisInspect: true }) }
     expect(first.lease.needsRefresh?.()).toBe(true)
     first.lease.endPrompt()
     await first.lease.drainPrompt?.()
 
-    // 3. Refreshed lease exposes document_convert and permits skill("office")
+    // 3. Refreshed lease exposes cordis_inspect and permits skill("dsh-doc")
     const second = await openClient()
     const listed2 = (await second.client.listTools()).tools.map((tool) => tool.name).sort()
-    expect(listed2).toEqual(['document_convert', 'mcp__playwright__open', 'present', 'skill'])
+    expect(listed2).toEqual(['cordis_inspect', 'mcp__playwright__open', 'present', 'skill'])
 
-    const okOffice = await second.client.callTool({ name: 'skill', arguments: { name: 'office' } })
-    expect(okOffice.isError).not.toBe(true)
-    expect(skillExecute).toHaveBeenCalledWith({ name: 'office' })
+    const okDoc = await second.client.callTool({ name: 'skill', arguments: { name: 'dsh-doc' } })
+    expect(okDoc.isError).not.toBe(true)
+    expect(skillExecute).toHaveBeenCalledWith({ name: 'dsh-doc' })
 
-    // 4. Turning office back OFF revokes document_convert live on the running lease
-    policy = { ...policy, supplements: resolveAcpSupplements({ office: false }) }
+    // 4. Turning dsh-doc back OFF revokes cordis_inspect live on the running lease
+    policy = { ...policy, supplements: resolveAcpSupplements() }
     expect(second.lease.needsRefresh?.()).toBe(true)
     const listedAfterDisable = (await second.client.listTools()).tools.map((tool) => tool.name).sort()
     expect(listedAfterDisable).toEqual(['mcp__playwright__open', 'present', 'skill'])
-    const rejectedDoc = await second.client.callTool({ name: 'document_convert', arguments: {} })
+    const rejectedDoc = await second.client.callTool({ name: 'cordis_inspect', arguments: {} })
     expect(rejectedDoc.isError).toBe(true)
   })
 

@@ -123,6 +123,7 @@ export function composeStockSlot(
     | 'conversation.input.permission'
     | 'conversation.input.overlay'
     | 'conversation.input.dock'
+    | 'conversation.composer.dock'
     | 'conversation.input.model.options'
     | 'sidebar.right.pane.tab',
   module: string,

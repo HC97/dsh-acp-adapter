@@ -622,7 +622,8 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
           /* drain */
         }
         expect(JSON.stringify(sent)).toContain('Current DSH mode: read-only.')
-        expect(JSON.stringify(sent)).toContain('office-docx')
+        if (mode === 'native') expect(JSON.stringify(sent)).toContain('office-docx')
+        else expect(JSON.stringify(sent)).not.toMatch(/office-docx|ToolArgsMap|tools\.skill/)
         expect(JSON.stringify(sent)).not.toContain('older native question')
         // The real transport may drop only the generated prefix when the
         // complete projection has already been confirmed on its connection.

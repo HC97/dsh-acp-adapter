@@ -114,7 +114,7 @@ import {
   startHistoryContinuation,
   historyControlKey,
 } from './history-continuation.ts'
-import { effectiveRuntimeOf, retiredAgentReason } from '../../contract/agent-config.ts'
+import { acpRouteId, effectiveRuntimeOf, retiredAgentReason } from '../../contract/agent-config.ts'
 import {
   hasConfirmedPerTurnPromptUsage,
   sameSwitchableAgent,
@@ -210,8 +210,9 @@ export interface AcpProfileRuntime {
   /** Delete an ACP session over an open idle connection when the peer advertises sessionCapabilities.delete. */
   deleteBoundSessionIfAdvertised?(
     acpSessionId: string,
-    signal?: AbortSignal,
-  ): Promise<'deleted' | 'not-advertised' | 'unavailable'>
+    signal: AbortSignal,
+    claim: () => boolean,
+  ): Promise<'deleted' | 'not-advertised' | 'blocked'>
   start(signal?: AbortSignal): Promise<void>
   /**
    * Fork a parent ACP session; absent means the Agent cannot fork.
@@ -486,6 +487,27 @@ export class AcpProfileAdapter extends LlmAdapter {
     return { id: provider, name: `${this.readConfig()?.name ?? this.profileId} · ACP` }
   }
 
+  /** Apply the same native-first rule to /name, Codex $name and the host loader. */
+  async nativeSkillNames(sessionId: string): Promise<ReadonlySet<string>> {
+    const profile = this.readConfig()
+    const runtime = effectiveRuntimeOf(this.profileId, profile)
+    if (!profile || (runtime !== 'antigravity' && runtime !== 'codex') || this.closing) return new Set()
+    // Reuse the menu's validated cold snapshot after restart. Reading the
+    // controls never starts a new process.
+    const session = this.sessionOf(sessionId)
+    const cwd = session?.workingDirectory ?? session?.header?.cwd
+    const directory =
+      this.nativeCommandView(sessionId).nativeCommands ??
+      this.commandsForDirectory(session ? await this.sessionControls.compatibleCommands(sessionId) : undefined, cwd) ??
+      this.probeCommandView(acpRouteId(this.profileId), cwd).nativeCommands
+    const names = new Set<string>()
+    for (const entry of directory?.commands ?? []) {
+      if (entry.kind !== 'skill') continue
+      names.add(entry.name.replace(/^\$/, ''))
+    }
+    return names
+  }
+
   /** Latest host-probed skill summary for a live session, consumed by the MCP bridge policy reader. */
   cachedSessionSkills(sessionId: string): SessionSkillsCacheEntry | undefined {
     return this.sessionSkillsCache.get(sessionId)
@@ -758,6 +780,17 @@ export class AcpProfileAdapter extends LlmAdapter {
     if (!feedback.possiblyDelivered) return acpDeclaredModelRoute(intent.target)
   }
 
+  private commandsForDirectory(directory: AgentSessionSnapshotView['nativeCommands'], cwd: string | undefined) {
+    if (!directory) return undefined
+    return normalizeAcpNativeCommandDirectory({
+      profileId: this.profileId,
+      profile: this.readConfig(),
+      directory,
+      cwd,
+      enrichFromFilesystem: true,
+    })
+  }
+
   /** The actual command list lives on the committed runtime, falling back to verified probe discovery when cold. */
   private nativeCommandView(sessionId: string): Pick<AgentSessionSnapshotView, 'nativeCommands'> {
     const profile = this.readConfig()
@@ -767,14 +800,11 @@ export class AcpProfileAdapter extends LlmAdapter {
     const runtime = this.runtimes.get(`${sessionId}:${this.launchIdentity(profile)}`)
     if (!runtime || this.runtimeOwners.get(runtime) !== owner || this.retiringRecoveryOwners.has(owner)) return {}
     const binding = this.runtimeBindings.get(runtime)
-    if (!binding || runtime.acpSessionId !== binding.agentSessionId) return {}
-    const normalized = normalizeAcpNativeCommandDirectory({
-      profileId: this.profileId,
-      profile,
-      directory: runtime.nativeCommands,
-      cwd: session.workingDirectory ?? session.header?.cwd,
-      enrichFromFilesystem: false,
-    })
+    if (!binding || runtime.acpSessionId !== binding.agentSessionId || !runtime.nativeCommands) return {}
+    const normalized = this.commandsForDirectory(
+      runtime.nativeCommands,
+      session.workingDirectory ?? session.header?.cwd,
+    )
     return normalized === undefined ? {} : { nativeCommands: normalized }
   }
 
@@ -785,14 +815,16 @@ export class AcpProfileAdapter extends LlmAdapter {
     const profile = this.readConfig()
     if (this.closing || !profile) return {}
     const discovered = this.models.availableCommands(provider)
-    if (discovered === undefined) return {}
     const normalized = normalizeAcpNativeCommandDirectory({
       profileId: this.profileId,
       profile,
-      directory: {
-        connectionId: `probe:${provider}`,
-        commands: discovered,
-      },
+      directory:
+        discovered === undefined
+          ? undefined
+          : {
+              connectionId: `probe:${provider}`,
+              commands: discovered,
+            },
       cwd: sessionCwd,
       enrichFromFilesystem: true,
     })
@@ -905,16 +937,13 @@ export class AcpProfileAdapter extends LlmAdapter {
     }
     const liveCommands = this.nativeCommandView(sessionId)
     const sessionCwd = session?.workingDirectory ?? session?.header?.cwd
-    const coldSnapshotCommands =
-      liveCommands.nativeCommands !== undefined || view.nativeCommands === undefined
-        ? undefined
-        : normalizeAcpNativeCommandDirectory({
-            profileId: this.profileId,
-            profile: this.readConfig(),
-            directory: view.nativeCommands,
-            cwd: sessionCwd,
-            enrichFromFilesystem: false,
-          })
+    const coldSnapshotCommands = liveCommands.nativeCommands
+      ? undefined
+      : this.commandsForDirectory(
+          view.nativeCommands ??
+            (view.freshness === 'live' ? await this.sessionControls.compatibleCommands(sessionId) : undefined),
+          sessionCwd,
+        )
     return {
       ...view,
       ...(liveCommands.nativeCommands !== undefined
@@ -4812,35 +4841,80 @@ export class AcpProfileAdapter extends LlmAdapter {
     await runtime.close().catch(() => undefined)
   }
 
-  /** Attempt ACP session/delete on any live idle runtime for this DSH session, then tear down its runtime resources. */
+  /** A busy, changed or unverified owner never authorizes a second, cold deletion. */
+  private archiveRoute(
+    session: { readonly id: string; readonly identity?: object },
+    binding: AcpBindingData,
+    signal: AbortSignal,
+  ): AcpProfileRuntime | 'unavailable' | 'blocked' {
+    const id = session.id
+    const profile = this.readConfig()
+    const view = this.sessionOf(id)
+    if (
+      !profile ||
+      this.closing ||
+      signal.aborted ||
+      view?.facts.turnOpen ||
+      this.handoffs.has(id) ||
+      this.continuity.settlements.status(id) ||
+      this.recoveryStateFallback(id) ||
+      binding.profileId !== this.profileId ||
+      !acpLaunchFingerprintsCompatible(binding.launchFingerprint, this.launchFingerprint(profile))
+    )
+      return 'blocked'
+    const owner = session.identity
+    if (
+      (view?.identity ?? view) !== owner ||
+      (owner && this.retiringRecoveryOwners.has(owner)) ||
+      (view && this.canonicalCwd(view.workingDirectory) !== binding.canonicalCwd)
+    )
+      return 'blocked'
+    const matches = [...this.runtimes.keys()].filter((k) => k.startsWith(id + ':'))
+    if (!matches.length) return 'unavailable'
+    const runtime = this.runtimes.get(id + ':' + this.launchIdentity(profile))
+    if (
+      !runtime ||
+      matches.length !== 1 ||
+      !owner ||
+      this.runtimeOwners.get(runtime) !== owner ||
+      runtime.isBusy ||
+      runtime.hostSettlementPending ||
+      runtime.cancelledSessionRefreshPending ||
+      runtime.acpSessionId !== binding.agentSessionId ||
+      runtime.protocolVersion !== binding.protocolVersion ||
+      runtime.agentInfo?.name !== binding.agent.name ||
+      !runtime.deleteBoundSessionIfAdvertised
+    )
+      return 'blocked'
+    const live = this.runtimeBindings.get(runtime)
+    if (!live || modeIntentBindingKey(live) !== modeIntentBindingKey(binding)) return 'blocked'
+    return runtime
+  }
+
+  allowsColdArchive(
+    session: { readonly id: string; readonly identity?: object },
+    binding: AcpBindingData,
+    signal: AbortSignal,
+  ): boolean {
+    return this.archiveRoute(session, binding, signal) === 'unavailable'
+  }
+
   async archiveAndDeleteSession(
     session: { readonly id: string; readonly identity?: object },
-    acpSessionId: string | undefined,
-    signal?: AbortSignal,
-  ): Promise<'deleted' | 'not-advertised' | 'unavailable'> {
-    let outcome: 'deleted' | 'not-advertised' | 'unavailable' = 'unavailable'
-    try {
-      if (acpSessionId !== undefined && acpSessionId.length > 0 && !this.closing) {
-        const expectedOwner = session.identity
-        const keys = [...this.runtimes.keys()].filter((key) => key.startsWith(`${session.id}:`))
-        for (const key of keys) {
-          const runtime = this.runtimes.get(key)
-          if (runtime === undefined) continue
-          if (expectedOwner !== undefined && this.runtimeOwners.get(runtime) !== expectedOwner) continue
-          const result = await runtime
-            .deleteBoundSessionIfAdvertised?.(acpSessionId, signal)
-            .catch(() => 'unavailable' as const)
-          if (result === 'deleted') {
-            outcome = 'deleted'
-            break
-          }
-          if (result === 'not-advertised') outcome = 'not-advertised'
-        }
-      }
-    } finally {
-      await this.disposeSession(session)
-    }
-    return outcome
+    binding: AcpBindingData,
+    signal: AbortSignal,
+    claim: () => boolean,
+  ): Promise<'deleted' | 'not-advertised' | 'unavailable' | 'blocked'> {
+    const runtime = this.archiveRoute(session, binding, signal)
+    if (typeof runtime === 'string') return runtime
+    if (!runtime.deleteBoundSessionIfAdvertised) return 'blocked'
+    const result = await runtime.deleteBoundSessionIfAdvertised(
+      binding.agentSessionId,
+      signal,
+      () => this.archiveRoute(session, binding, signal) === runtime && claim(),
+    )
+    if (result === 'deleted' || result === 'not-advertised') await this.disposeSession(session)
+    return result
   }
 
   /** Release only the disposed host session's runtimes; keep its durable history. */
@@ -4978,7 +5052,13 @@ export class AcpProfileAdapter extends LlmAdapter {
       cwd,
       signal,
     })
-    if (probed !== undefined) this.sessionSkillsCache.set(sessionId, probed)
+    if (probed) {
+      const names = await this.nativeSkillNames(sessionId)
+      this.sessionSkillsCache.set(
+        sessionId,
+        names.size ? { ...probed, nativeAgentsSkills: new Set([...probed.nativeAgentsSkills, ...names]) } : probed,
+      )
+    } else this.sessionSkillsCache.delete(sessionId)
   }
 
   private resolveHostPromptFilters(

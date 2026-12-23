@@ -196,17 +196,45 @@ export class SessionControls<Runtime extends SessionControlRuntime> {
     }
   }
 
+  private async compatibleBinding(sessionId: string, binding: AcpBindingLookup | undefined) {
+    const recovery = await this.access.recovery(sessionId)
+    if (
+      binding?.status !== 'ok' ||
+      binding.binding.provider !== `acp-${this.profileId}` ||
+      !(await this.access.bindingCompatible(binding.binding)) ||
+      (recovery !== undefined && recovery.kind !== 'healthy')
+    )
+      return undefined
+    return binding.binding
+  }
+
+  /** A newly allocated runtime has no catalog yet. Read only the stored
+   * directory, without applying any fallback mode or launching an Agent. */
+  async compatibleCommands(sessionId: string): Promise<AgentSessionSnapshotView['nativeCommands']> {
+    const storage = this.access.storage
+    if (!storage) return
+    const owner = this.access.sessionOwner(sessionId)
+    const runtime = this.access.runtime(sessionId)
+    if (!owner || (runtime && this.access.owner(runtime) !== owner)) return
+    const binding = await storage.readLatestBinding(sessionId)
+    if (!(await this.compatibleBinding(sessionId, binding))) return
+    const snapshot = await storage.readOptionSnapshot(sessionId)
+    if (
+      !snapshot?.commands ||
+      this.access.sessionOwner(sessionId) !== owner ||
+      this.access.runtime(sessionId) !== runtime
+    )
+      return
+    return { connectionId: 'snapshot:' + snapshot.fingerprint, commands: snapshot.commands }
+  }
+
   private async readAgentSessionSnapshotView(sessionId: string): Promise<AgentSessionSnapshotView> {
     const snapshot = await this.readAgentSessionSnapshot(sessionId)
     const binding = await this.access.storage?.readLatestBinding(sessionId)
     const intent = await this.access.storage?.readModeIntent(sessionId)
-    const recovery = await this.access.recovery(sessionId)
-    const compatible =
-      binding?.status === 'ok' &&
-      binding.binding.provider === `acp-${this.profileId}` &&
-      (await this.access.bindingCompatible(binding.binding)) &&
-      (recovery === undefined || recovery.kind === 'healthy')
-    const pending = compatible && intent?.bindingKey === modeIntentBindingKey(binding.binding) ? intent.modeId : null
+    const verified = await this.compatibleBinding(sessionId, binding)
+    const compatible = !!verified
+    const pending = verified && intent?.bindingKey === modeIntentBindingKey(verified) ? intent.modeId : null
     const { nativeCommands: _staleCommands, ...withoutStaleCommands } = snapshot
     const baseSnapshot = !compatible && snapshot.freshness === 'stale' ? withoutStaleCommands : snapshot
     return {

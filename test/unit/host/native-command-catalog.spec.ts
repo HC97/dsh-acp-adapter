@@ -30,6 +30,39 @@ describe('normalizeAcpNativeCommandDirectory', () => {
     }
   })
 
+  it.each([
+    ['codex', '$local-sample'],
+    ['antigravity', 'local-sample'],
+  ])('keeps native syntax for %s without an advertised directory and after connection', (profileId, name) => {
+    const cwd = makeTempDir('dsh-workspace-')
+    const homedir = makeTempDir('dsh-test-home-')
+    fs.mkdirSync(path.join(cwd, '.git'))
+    writeSkill(
+      path.join(cwd, '.agents', 'skills'),
+      'local-sample',
+      ['---', 'name: local-sample', 'description: Workspace sample', '---', 'private body'].join('\n'),
+    )
+    for (const directory of [undefined, { connectionId: 'live', commands: [] }]) {
+      const normalized = normalizeAcpNativeCommandDirectory({
+        profileId,
+        profile: {
+          runtime: profileId === 'codex' ? 'codex' : 'antigravity',
+          name: profileId,
+          command: profileId,
+          args: [],
+          env: {},
+        },
+        cwd,
+        homedir,
+        directory,
+        enrichFromFilesystem: true,
+      })
+      expect(normalized?.commands).toEqual([
+        { name, kind: 'skill', origin: 'workspace', description: 'Workspace sample' },
+      ])
+      expect(normalized?.connectionId).toBe(directory?.connectionId ?? 'local:' + profileId)
+    }
+  })
   it('splits Antigravity built-in slash commands from unprefixed skills and enriches blank /tmp probes with workspace .agents/skills', () => {
     const home = makeTempDir('dsh-acp-home-')
     const workspace = makeTempDir('dsh-acp-ws-')

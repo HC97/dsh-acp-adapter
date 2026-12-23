@@ -29,10 +29,8 @@ function basePolicy(overrides: Partial<AcpSupplementPolicyState> = {}): AcpSuppl
     supportsSessionFork: false,
     createAgentSessionEnabled: false,
     supplements: {
-      office: false,
       schedule: false,
       cordisInspect: false,
-      agyReadImageFallback: false,
     },
     ...overrides,
   }
@@ -301,7 +299,7 @@ describe('resolveAcpHostPromptFilters', () => {
     expect(keptFromProbed.excludedSkills?.has('user-dsh-skill')).toBe(false)
   })
 
-  it('links office, cordisInspect, schedule, agyReadImageFallback, and CUA toggles to tools, skills, and time context', () => {
+  it('links cordisInspect, schedule and CUA toggles to tools, skills, and time context', () => {
     const toolsWithCua = [...standardTools, tool('cua_run_code')]
     const resolved = resolveAcpHostPromptFilters({
       profileId: 'agy',
@@ -309,10 +307,8 @@ describe('resolveAcpHostPromptFilters', () => {
       policy: basePolicy({
         runtime: 'antigravity',
         supplements: {
-          office: true,
           schedule: true,
           cordisInspect: true,
-          agyReadImageFallback: true,
         },
       }),
       cachedSkills: {
@@ -329,15 +325,12 @@ describe('resolveAcpHostPromptFilters', () => {
       'present',
       'ask_user_question',
       'todo_write',
-      'skill',
-      'read_image',
-      'document_convert',
       'cordis_inspect',
       'schedule_create',
       'mcp__linear__list_issues',
       'cua_run_code',
     ])
-    expect([...(resolved.excludedSkills ?? [])]).toEqual(['dsh-upgrade-plugin'])
+    expect([...(resolved.excludedSkills ?? [])]).toEqual(['dsh-upgrade-plugin', 'office'])
   })
 
   it('strips subagent context when policy is active and tools are absent or withheld, and stays inert without policy', () => {
@@ -350,10 +343,10 @@ describe('resolveAcpHostPromptFilters', () => {
       messages: [],
       modelContextSnapshots: undefined,
     })
-    expect(noTools.allowedTools).toBeUndefined()
+    expect(noTools.allowedTools).toEqual(new Set())
     expect(noTools.effectiveTools).toBeUndefined()
     expect(noTools.stripSubagentContext).toBe(true)
-    expect(noTools.hostSystemPromptFilter).toEqual({ minimalNativeCli: true })
+    expect(noTools.hostSystemPromptFilter).toEqual({ minimalNativeCli: true, allowedTools: new Set() })
     expect(noTools.excludedSkills?.has('computer-use')).toBe(true)
 
     const noPolicy = resolveAcpHostPromptFilters({

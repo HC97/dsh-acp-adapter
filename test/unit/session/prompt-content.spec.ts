@@ -122,6 +122,21 @@ describe('blank rebind instruction context', () => {
 })
 
 describe('prompt content conversion', () => {
+  it('retains an explicit user-only skill without a model loader and removes excluded skill bodies', async () => {
+    const message = (name: string, body: string) =>
+      asContextUserMessage({ ...text(body), source: { kind: 'skill-invocation', name } })
+    const prompt = await toAcpPrompt(
+      [text('/manual'), message('manual', 'USER_ONLY_BODY'), message('office', 'OFFICE_BODY')],
+      {
+        imageEnabled: false,
+        signal: new AbortController().signal,
+        skillRoute: 'disabled',
+        excludedSkills: new Set(['office']),
+      },
+    )
+    expect(JSON.stringify(prompt)).toContain('USER_ONLY_BODY')
+    expect(JSON.stringify(prompt)).not.toContain('OFFICE_BODY')
+  })
   it('forwards the native child closing answer without turning its reasoning into prompt text', async () => {
     const message = createUserMessage({
       source: {

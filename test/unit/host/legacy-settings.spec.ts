@@ -62,8 +62,8 @@ it('publishes a rehydratable form while keeping host-only Agent validation', asy
       ...value,
       acpSupplements: { office: true, schedule: true, cordisInspect: false, agyReadImageFallback: true },
     }).acpSupplements?.get(),
-  ).toEqual({ office: true, schedule: true, cordisInspect: false, agyReadImageFallback: true })
-  expect(() => Config({ ...value, acpSupplements: { office: 'yes' } })).toThrow('must be a boolean')
+  ).toEqual({ schedule: true, cordisInspect: false })
+  expect(() => Config({ ...value, acpSupplements: { schedule: 'yes' } })).toThrow('must be a boolean')
   // Legacy settings fields are silently stripped/ignored for backward compatibility.
   const migrated = Config({
     handoffHistoryTool: true,

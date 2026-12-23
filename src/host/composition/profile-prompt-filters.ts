@@ -73,8 +73,9 @@ export async function probeAcpSessionSkills(
   const agent = input.hostRoot.get('agents', false)?.get(input.sessionId as never)
   const deduplicateNative = hasNativeAgentsSkills(input.profileId, input.profile)
   try {
+    const host = agent ? input.hostRoot.get('workingDirectory', false)?.host?.(agent.session) : undefined
     const summaries = await skillsService.list({
-      ...(input.cwd ? { cwd: input.cwd } : {}),
+      ...(host ? { cwd: host.cwd, host: host.id } : input.cwd ? { cwd: input.cwd } : {}),
       ...(agent ? { scope: agent } : {}),
       signal: input.signal,
     })
@@ -118,9 +119,9 @@ export function resolveAcpHostPromptFilters(input: ResolveAcpHostPromptFiltersIn
           ...(effectiveHasHostSkills === undefined ? {} : { hasHostSkills: effectiveHasHostSkills }),
         }
   const allowedTools =
-    effectivePolicy !== undefined && tools !== undefined
+    effectivePolicy !== undefined
       ? resolveAcpSupplementTools(
-          tools.map((tool) => tool.name),
+          (tools ?? []).map((tool) => tool.name),
           effectivePolicy,
         )
       : undefined

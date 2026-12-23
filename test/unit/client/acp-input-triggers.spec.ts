@@ -85,6 +85,7 @@ const BUILTIN_DSH_SKILL_ROWS: readonly TriggerCandidateLike[] = [
 async function createTriggerHarness(options?: {
   provider?: string
   defaultProvider?: string
+  preset?: string
   computerUse?: boolean
   settings?: Partial<AcpSettings>
   dshSkills?: readonly TriggerCandidateLike[]
@@ -155,11 +156,13 @@ async function createTriggerHarness(options?: {
       projections: {
         faceOf: (key: string) => ({
           getSnapshot: () =>
-            key === 'modelSelection'
-              ? currentProvider === undefined
-                ? {}
-                : { next: { provider: currentProvider, model: 'm1' } }
-              : undefined,
+            key === 'agentPreset'
+              ? options?.preset
+              : key === 'modelSelection'
+                ? currentProvider === undefined
+                  ? {}
+                  : { next: { provider: currentProvider, model: 'm1' } }
+                : undefined,
           subscribe: (cb: () => void) => {
             if (key === 'modelSelection') modelListeners.add(cb)
             return () => modelListeners.delete(cb)
@@ -198,10 +201,8 @@ async function createTriggerHarness(options?: {
       },
     },
     acpSupplements: {
-      office: false,
       schedule: false,
       cordisInspect: false,
-      agyReadImageFallback: true,
     },
     ...options?.settings,
   } as AcpSettings
@@ -274,6 +275,7 @@ async function createTriggerHarness(options?: {
     ctx,
     service,
     fakeController,
+    remote,
     commandStore,
     followFrames,
     origCommandPick,
@@ -313,6 +315,52 @@ describe('installAcpInputTriggers', () => {
     signal: new AbortController().signal,
   })
 
+  it('notifies a live menu when only kind or skill origin changes on the same connection', () => {
+    const store = new AcpSessionCommandStore()
+    const changed = vi.fn()
+    store.subscribe(changed)
+    const entry = { name: 'shadow', description: 'unchanged' }
+    const publish = (cmd: AcpNativeCommandEntry) =>
+      store.publish('s', 'acp-antigravity', { connectionId: 'one', commands: [cmd] })
+    publish({ ...entry, kind: 'command' })
+    publish({ ...entry, kind: 'skill', origin: 'user' })
+    publish({ ...entry, kind: 'skill', origin: 'workspace' })
+    publish({ ...entry, kind: 'skill', origin: 'workspace' })
+    expect(changed).toHaveBeenCalledTimes(3)
+    expect(store.get('s', 'acp-antigravity').directory?.commands[0]).toMatchObject({
+      kind: 'skill',
+      origin: 'workspace',
+    })
+  })
+  it('recovers a scoped CUA row when the native menu still holds its pre-activation catalog', async () => {
+    const h = await createTriggerHarness({ provider: 'acp-codex', computerUse: true, dshSkills: [] })
+    const list = vi.fn(async () => ({
+      ok: true,
+      value: { skills: [{ name: 'computer-use', description: 'Enabled now' }] },
+    }))
+    h.ctx.provide('remote.skills' as never, { list } as never)
+    const rows = await h.getSkillSource().candidates(session, baseReq())
+    expect(rows.map((r) => r.name)).toEqual(['computer-use'])
+    expect(list).toHaveBeenCalledWith(session, expect.any(AbortSignal))
+  })
+  it('drops host skills for PTC and refreshes live Computer Use on menu reopen', async () => {
+    const h = await createTriggerHarness({ provider: 'acp-codex', computerUse: true })
+    const names = async () => (await h.getSkillSource().candidates(session, baseReq())).map((r) => r.name)
+    expect(await names()).toContain('computer-use')
+    expect(h.remote.health).toHaveBeenCalledWith(undefined)
+    const previous = await h.remote.health()
+    h.remote.health.mockResolvedValue({
+      ...previous,
+      value: { ...previous.value, hostCapabilities: { ...previous.value.hostCapabilities, computerUse: false } },
+    })
+    expect(await names()).not.toContain('computer-use')
+    const p = await createTriggerHarness({ provider: 'acp-codex', preset: 'ptc', computerUse: true })
+    p.commandStore.publish('s-1', 'acp-codex', {
+      connectionId: 'local:codex',
+      commands: [{ name: '$native', description: 'native', kind: 'skill', origin: 'workspace' }],
+    })
+    expect((await p.getSkillSource().candidates(session, baseReq())).map((r) => r.name)).toEqual(['$native'])
+  })
   it('separates + launcher vs / menu on Antigravity and surfaces unprefixed AGY skills under Google Antigravity 技能', async () => {
     const h = await createTriggerHarness({ provider: 'acp-antigravity' })
     h.commandStore.publish('s-1', 'acp-antigravity', {
@@ -474,10 +522,8 @@ describe('installAcpInputTriggers', () => {
       dshSkills: dshSkillsWithDuplicates,
       settings: {
         acpSupplements: {
-          office: false,
           schedule: false,
           cordisInspect: false,
-          agyReadImageFallback: true,
         },
       },
     })
@@ -498,13 +544,12 @@ describe('installAcpInputTriggers', () => {
       { name: 'computer-use', section: 'DSH 宿主技能' },
     ])
 
-    // Enabling office + cordisInspect immediately exposes office and dsh-doc under "DSH 宿主技能"
-    h.setSupplements({ office: true, cordisInspect: true })
+    // Enabling cordisInspect exposes only dsh-doc under "DSH 宿主技能"
+    h.setSupplements({ cordisInspect: true })
     const updatedSkills = await skillSource.candidates(session, baseReq())
     expect(updatedSkills.filter((r) => r.section === 'DSH 宿主技能').map((r) => r.name)).toEqual([
       'computer-use',
       'dsh-doc',
-      'office',
     ])
 
     // Switching back to native DSH route restores the full unfiltered DSH command and skill lists

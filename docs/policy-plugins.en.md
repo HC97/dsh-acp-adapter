@@ -2,7 +2,7 @@
 
 [简体中文](policy-plugins.md)
 
-For Agent modes, project grants, background teams and independent AI review, see [session permissions](permission-policy.en.md).
+For Agent modes and project grants, see [session permissions](permission-policy.en.md).
 
 Select a Host-local event by request type. Each `session/request_permission` enters at most one of the first two chains. A rule can subscribe to both.
 
@@ -122,8 +122,8 @@ ctx.on('dsh-acp/pre-tool-policy', async (request, next) => {
 Cordis evaluates handlers in order. An earlier allow can prevent a later deny from running. Check registration order when deploying.
 
 1. Handlers normally run in registration order. `{ prepend: true }` puts a listener first. Scope filtering follows the original Agent and its ancestors, keeping siblings separate.
-2. **`return next()`** delegates to the next handler. If all defer, the chain returns `not-applicable` at its end. With AI approval enabled, eligible requests may then reach the reviewer. Do not rewrite downstream decisions after calling `next()`.
-3. **Returning `not-applicable` directly** ends the external chain and skips the adapter’s AI review. Other native DSH handlers can still answer ordinary binary requests. If human confirmation is required, check DSH and Agent settings too.
+2. **`return next()`** delegates to the next handler. If all defer, the chain returns `not-applicable` at its end. Do not rewrite downstream decisions after calling `next()`.
+3. **Returning `not-applicable` directly** ends the external chain. Other native DSH handlers can still answer ordinary binary requests. If human confirmation is required, check DSH and Agent settings too.
 
 Unregistering a rule stops new requests. The provider still owns cleanup of accepted work. When the service unloads, it cancels pending requests and waits for callbacks. An in-process callback that ignores cancellation can block unloading.
 

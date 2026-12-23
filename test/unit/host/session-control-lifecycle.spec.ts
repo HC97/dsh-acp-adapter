@@ -16,7 +16,7 @@ import {
   readFirstTurnIntent,
 } from '../../../src/client/data/first-turn-intent.ts'
 
-async function fixture(cold = false) {
+async function fixture(cold = false, runtimeKind?: 'codex' | 'antigravity') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-control-owner-'))
   const sidecar = createAcpSidecar({ root })
   const message = createUserMessage({ content: [{ type: 'text', text: 'hello' }], source: { kind: 'user' } })
@@ -45,7 +45,12 @@ async function fixture(cold = false) {
   const runtime: AcpProfileRuntime = {
     acpSessionId: 'remote-controls',
     get nativeCommands() {
-      return { connectionId: 'this-connection', commands: [{ name: 'plan', description: 'Native plan' }] }
+      return {
+        connectionId: 'this-connection',
+        commands: [
+          { name: runtimeKind ? (runtimeKind === 'codex' ? '$shadow' : 'shadow') : 'plan', description: 'Native plan' },
+        ],
+      }
     },
     get configOptions() {
       return [{ type: 'boolean' as const, id: 'auto_compact', name: 'Auto compact', currentValue: value }]
@@ -70,7 +75,13 @@ async function fixture(cold = false) {
   const makeAdapter = () =>
     new AcpProfileAdapter(
       'test',
-      () => ({ name: 'Test', command: 'agent', args: [], env: {} }),
+      () => ({
+        name: 'Test',
+        command: 'agent',
+        args: [],
+        env: runtimeKind ? { HOME: root } : {},
+        ...(runtimeKind ? { runtime: runtimeKind } : {}),
+      }),
       { ok: true, seam: undefined as never },
       () => session,
       {
@@ -130,6 +141,36 @@ async function fixture(cold = false) {
 }
 
 describe('session control owner lifecycle', () => {
+  it.each(['codex', 'antigravity'] as const)(
+    'keeps %s cold menu and skill ownership in sync without a live probe',
+    async (kind) => {
+      const f = await fixture(true, kind)
+      try {
+        expect(await f.adapter.nativeSkillNames('blank')).not.toContain('shadow')
+        const menu = await f.adapter.agentSessionSnapshot('controls')
+        expect(menu.nativeCommands?.commands).toContainEqual(
+          expect.objectContaining({ name: kind === 'codex' ? '$shadow' : 'shadow', kind: 'skill' }),
+        )
+        expect(await f.adapter.nativeSkillNames('controls')).toContain('shadow')
+      } finally {
+        await f.cleanup()
+      }
+    },
+  )
+  it.each(['codex', 'antigravity'] as const)(
+    'retains %s skill ownership while the new runtime lacks commands',
+    async (kind) => {
+      const f = await fixture(false, kind)
+      try {
+        Object.defineProperty(f.runtime, 'nativeCommands', { value: undefined })
+        const menu = await f.adapter.agentSessionSnapshot('controls')
+        expect(menu.nativeCommands?.connectionId).toMatch(/^snapshot:/)
+        expect(await f.adapter.nativeSkillNames('controls')).toContain('shadow')
+      } finally {
+        await f.cleanup()
+      }
+    },
+  )
   it('withholds live runtime commands from a foreign owner while restoring persisted commands once cold', async () => {
     const f = await fixture()
     try {

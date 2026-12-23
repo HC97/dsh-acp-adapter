@@ -69,6 +69,14 @@ CREATE TABLE IF NOT EXISTS bindings (
   acp_session_id TEXT,
   payload TEXT NOT NULL
 ) STRICT;
+CREATE INDEX IF NOT EXISTS archive_external_id ON bindings(acp_session_id);
+CREATE TABLE IF NOT EXISTS archive_deletions (
+  dsh_session_id TEXT NOT NULL,
+  external_id TEXT NOT NULL,
+  binding TEXT NOT NULL,
+  confirmed INTEGER NOT NULL CHECK (confirmed IN (0, 1)),
+  PRIMARY KEY(dsh_session_id, external_id)
+) STRICT;
 CREATE TABLE IF NOT EXISTS managed_model_intents (
   dsh_session_id TEXT PRIMARY KEY,
   binding_key TEXT NOT NULL,

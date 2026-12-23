@@ -368,7 +368,7 @@ export interface NormalizeAcpNativeCommandsOptions {
   readonly directory: AcpNativeCommandDirectory | undefined
   readonly cwd?: string | undefined
   /**
-   * When true (used for `/tmp` probe snapshots on blank conversations before the first turn),
+   * When true (for the selected workspace, both before and after the first turn),
    * merges workspace `.agents/skills` and user `~/.agents/skills` discovered on the local host.
    */
   readonly enrichFromFilesystem?: boolean | undefined
@@ -390,14 +390,15 @@ export function normalizeAcpNativeCommandDirectory(
   options: NormalizeAcpNativeCommandsOptions,
 ): AcpNativeCommandDirectory | undefined {
   const { directory } = options
-  if (directory === undefined) return undefined
 
   const runtime = effectiveRuntimeOf(options.profileId, options.profile)
+  if (!directory && (!options.enrichFromFilesystem || (runtime !== 'codex' && runtime !== 'antigravity')))
+    return undefined
   const fsSnapshot = loadFilesystemSkillSnapshot({
     runtime,
     cwd: options.cwd,
-    homedir: options.homedir ?? os.homedir(),
-    env: options.env ?? process.env,
+    homedir: options.homedir ?? (options.profile?.env?.HOME?.trim() || os.homedir()),
+    env: options.env ?? { ...process.env, ...options.profile?.env },
     bypassCache: options.bypassFilesystemCache === true,
   })
 
@@ -411,7 +412,7 @@ export function normalizeAcpNativeCommandDirectory(
     return fallback ?? 'agent'
   }
 
-  for (const raw of directory.commands) {
+  for (const raw of directory?.commands ?? []) {
     const name = raw.name.trim()
     if (name.length === 0) continue
 
@@ -488,8 +489,9 @@ export function normalizeAcpNativeCommandDirectory(
     .sort((left, right) => left.rank - right.rank || left.index - right.index)
     .map((item) => item.entry)
 
+  if (!directory && !orderedSkills.length) return undefined
   return {
-    connectionId: directory.connectionId,
+    connectionId: directory?.connectionId ?? 'local:' + options.profileId,
     commands: [...commandEntries, ...orderedSkills],
   }
 }

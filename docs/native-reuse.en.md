@@ -6,27 +6,27 @@ DSH handles input, conversations and Host tools. The external Agent manages its 
 
 ## Sessions and input
 
-| Goal                      | Steps                                                                                                                                                                                                                                                                                                              |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Select a model and mode   | Choose the Agent in the DSH model menu. If a successful probe returns no named models, select the Agent’s current configuration. Use the Agent menu in the composer for modes, speed and other model-specific options. Check the confirmed values after connection.                                                |
-| Find an Agent command     | Open the menu showing the current mode or **Session**. Select **Agent commands** and search by name, description or argument. The list is read-only. DSH may handle a command with the same name in the composer.                                                                                                  |
-| Add instructions mid-turn | Enter queues a message by default. If **Send behavior while busy** is **Steer**, use Cmd/Ctrl+Enter to queue. Steering may interrupt a request if the Agent cannot accept input mid-turn.                                                                                                                          |
-| Switch providers          | Changing Agents or returning to a native model defaults to **Start blank**. Choose **Hand off session** to edit the summary and review [history access](permission-policy.en.md#session-tools). CodeBuddy and OpenCode main chats can switch models in the same profile after identity, model and recovery checks. |
-| Branch from history       | Select a completed reply, or use `/side` in an idle chat with the side chat extension. The Agent must support `session/fork` at a verifiable position. If the result is unknown, check the session list before creating another branch.                                                                            |
-| Resume an imported chat   | Import DeepSeek chats under **Settings → General → Data management**. A native model can continue with the history. Choosing ACP opens an independent session and keeps the original chat and draft.                                                                                                               |
+| Goal                      | Steps                                                                                                                                                                                                                                                                    |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Select a model and mode   | Choose the Agent in the DSH model menu. If a successful probe returns no named models, select the Agent’s current configuration. Use the Agent menu in the composer for modes, speed and other model-specific options. Check the confirmed values after connection.      |
+| Commands and skills       | Select `+` for session tools and Agent commands. Type `/` to search commands and skills. Check the inserted text before sending. Workspace skills use `$name` in Codex and `/name` in Antigravity. A native skill takes precedence over a host skill with the same name. |
+| Add instructions mid-turn | Enter queues a message by default. If **Send behavior while busy** is **Steer**, use Cmd/Ctrl+Enter to queue. Steering may interrupt a request if the Agent cannot accept input mid-turn.                                                                                |
+| Switch providers          | Changing Agents or returning to a native model defaults to a blank conversation. Choose a handoff to edit the summary. Review the content and attachments before sending. [Handoff scope](permission-policy.en.md#session-tools)                                         |
+| Branch from history       | Select a completed reply, or use `/side` in an idle chat with the side chat extension. The Agent must support `session/fork` at a verifiable position. If the result is unknown, check the session list before creating another branch.                                  |
+| Resume an imported chat   | Import DeepSeek chats under **Settings → General → Data management**. A native model can continue with the history. Choosing ACP opens an independent session and keeps the original chat and draft.                                                                     |
 
 Choosing a model explicitly in a main chat can update the DSH global default and affect blank chats that inherit it. Changing a member’s model affects only that member.
 
 Drag a chat into the composer to insert a reference or onto the sidebar to open it. Check the recipient before referencing another workspace. If read access or sharing scope cannot be verified, remove the reference or adjust sharing before sending.
 
-The lead’s **Session panel** shows members, shared tasks and background jobs. Click a member to enter the chat or use the button at the end of the row to open it in the sidebar. **Select model → Subagents** controls [human input](permission-policy.en.md#team-scoped-rules-and-background-runs) and can interrupt running members you have permission to stop. An acknowledgment means the interrupt request was accepted.
+The session panel displays sessions and tasks known to DSH. Agents manage their own subtasks. DSH can show activity the Agent reports.
 
 <details>
 <summary>How session bindings, forks and history are verified</summary>
 
 - On first binding, only ordinary chats that always used the same ACP route and have no execution record can reuse history and instructions admitted by DSH. Mid-turn injection requires explicit support from the active connection. If cancellation is necessary, the adapter waits for outstanding results and approvals to settle.
 - Forking requires a verified parent binding, an idle parent and a completed fork point. For earlier replies the adapter checks an Agent cursor, or compares Codex history through the selected message with the complete child replay, before sending the first input. Registration recovery reuses a known child ID.
-- Member control depends on the live DSH session tree, permissions, binding and active instance. Independent forks and vendor-internal tasks do not automatically become managed members. The default under **Plugins → Subagent** applies to new members without a model. Specialized delegation tools keep their own presets.
+- Independent forks and vendor subtasks do not automatically become managed DSH members. External Agents use their own subagents.
 - DSH owns history. For unloaded, unarchived JSONL chats with ACP bindings, the adapter can repair an incorrect empty-list marker after verifying history, related records and the cache. This leaves history intact and sends no input.
 - The plugin database stores bindings, dispatch, audit and settlement. During a plugin reload in the same Host, `acpHostContinuity` retains work in progress and local results awaiting persistence. Confirmed remote results only need a local write. Hosts have separate memory queues.
 
@@ -34,34 +34,34 @@ The lead’s **Session panel** shows members, shared tasks and background jobs. 
 
 ## Tools and results
 
-| In the chat              | What to check                                                                                                                                                                                                                                                                                                                                                                                  |
-| ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Reasoning and replies    | DSH can display only content the Agent reports. Reasoning translation sends expanded text to the selected translation service.                                                                                                                                                                                                                                                                 |
-| Tool calls and terminals | DSH exposes tools through MCP. A program call can show up to 64 subcalls recorded by DSH. Large entries can shorten the list. DSH background jobs carry streamed terminal output. Wait for a final status.                                                                                                                                                                                     |
-| Diffs and file summaries | A diff covers one call. Verified DSH writes and edits can show changed lines from the tool’s response. With **Coding Tools** enabled, DSH `workspace/changes` takes precedence for the turn. Otherwise the adapter can list up to 32 files confirmed as written or edited by DSH tools. Changes by Agent tools and some PTC creations may be missing. Check version control before committing. |
-| Files and references     | Open files delivered through DSH’s `present` tool from their file cards. Resource references from the Agent identify a source and cannot be opened directly.                                                                                                                                                                                                                                   |
-| Plans and tasks          | Plans are tracked by ID. A verified Codex session with plan storage can finish a turn with a plan alone. With **Replace Todo** on and an active Timeline tree, the tree appears above the composer and the plan stays in the conversation.                                                                                                                                                     |
-| Approvals                | The Agent controls its own tools. DSH checks its tools, arguments and sandbox separately. A parent may display a member’s request. Execution and audit stay with that member. See [permissions](permission-policy.en.md).                                                                                                                                                                      |
+| In the chat              | What to check                                                                                                                                                                                                                              |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Reasoning and replies    | DSH can display only content the Agent reports. Reasoning translation sends expanded text to the selected translation service.                                                                                                             |
+| Tools and terminal       | Standard mode offers eligible DSH tools through `dsh_host`. Details for native Agent tools depend on what the Agent reports.                                                                                                               |
+| Diffs and file summaries | Each diff refers to a single call. Check version control before committing because Agent edits may be missing from the host summary.                                                                                                       |
+| Files and references     | Open files delivered through `present` from their file cards. Check the path before following local file links.                                                                                                                            |
+| Plans and tasks          | Plans are tracked by ID. A verified Codex session with plan storage can finish a turn with a plan alone. With **Replace Todo** on and an active Timeline tree, the tree appears above the composer and the plan stays in the conversation. |
+| Approvals                | The Agent controls its own tools. DSH checks its tools, arguments and sandbox separately. A parent may display a member’s request. Execution and audit stay with that member. See [permissions](permission-policy.en.md).                  |
 
 <details>
 <summary>Host tool execution boundaries</summary>
 
-- The bridge uses the active `ToolStep` and `tools.execute`. Removing or replacing a tool cancels pending approvals for the old definition. PTC exposes only `run_code` directly. The Host still checks the underlying tools.
-- DSH Bash declares `description` as required to the model. Execution accepts omission but rejects blank descriptions. Sandbox and approval rules still apply.
-- ACP file writes preserve bytes, final symlinks, hash rechecks after staging and new-file conflict checks. Switching worktrees requires a connection with fork support. Otherwise start a chat in the target worktree. The adapter waits for ongoing operations to settle and registers the new directory.
+- The bridge only exposes allowlisted tools admitted by the current `ToolStep`. Removal or replacement revokes the old definition. When PTC offers only `run_code`, the Agent uses its own capabilities. Choose Standard mode for DSH tools and skills.
+- The adapter withholds the DSH Office skill, document tools, workspace dependency loader and `read_image`. File previews and native Agent tools work independently.
+- Computer Use follows the host settings and session tools. Worktree changes also require protocol support and directory continuity. Antigravity currently omits `enter_worktree` and `exit_worktree`. Start a chat in the target worktree instead.
 - Remote execution affects supported DSH tools. The Agent process, login and built-in tools stay where configured. If all operations need DSH auditing, also restrict built-in tools at the Agent.
 
 </details>
 
 ## Account and usage
 
-With account query and settings update access, select the quota bar or gauge to check your plan, limits, update time and resets. Plugin details query usage when you expand the account section. Connection checks do not fetch balances.
+Open **Settings → External Agent Quotas** or refresh that page to query current limits. Connection checks and chats do not poll for quotas. Results depend on permissions, CLI sign-in and provider support.
 
-The bar shows the shortest applicable limit for the model. An exhausted personal seat takes precedence. A gauge means no percentage could be verified. Times use your local time zone. Context occupancy and session costs cannot establish a subscription balance.
+Context usage, speed and token totals are separate from subscription limits. Totals include reported usage only. Missing cache reads show **Cache unknown**. Mixed reporting shows **Partial cache data**. An explicit zero with positive input can yield a 0% hit rate.
 
-- **Devin and Codex**. With verified local file-based sign-in and a visible composer, usage refreshes every five minutes or at an earlier reset. Hidden pages pause updates and check only overdue data on return. A previous result for the same login can stay visible while updating, for up to ten minutes or until any window resets.
+- **Devin and Codex** use verified local sign-ins. Check the active account and usage window.
 - **Claude Agent and Antigravity**. The adapter shows verified first-party CLI limits. For third-party services or API keys, check with the provider.
-- **OpenCode**. Check Go limits for your local Console login in plugin details, or in the composer when using a Go model. For other models check the provider.
+- **OpenCode** Go quotas require a local Console sign-in. Check other models with their providers.
 - **CodeBuddy and GitHub Copilot**. Eligible profiles link to a plan page or usage guide. Check the browser’s signed-in account. Private deployments may use an organization-specific portal.
 
 <details>

@@ -26,7 +26,7 @@ import {
   validateAgentDraft,
 } from './logic.ts'
 import type { AcpProviderHealth, AcpScopeSnapshot, AgentDraft } from './logic.ts'
-import type { AcpSupplementKey } from '../../contract/supplements.ts'
+import { ACP_SUPPLEMENT_KEYS, type AcpSupplementKey } from '../../contract/supplements.ts'
 import { acpProbeConfigKey } from '../../contract/agent-config.ts'
 import type { AcpRemoteLike } from './acp-remote.ts'
 import type { AcpPanelSnapshot, AcpPanelStoreActions, HealthState } from './stores/panel-store.ts'
@@ -296,10 +296,9 @@ export class AcpPanelController {
 
   async setSupplement(key: AcpSupplementKey, enabled: boolean): Promise<string | undefined> {
     const current = this.scopeSnapshot.value?.acpSupplements ?? {}
-    const next: Record<string, boolean> = { ...current, [key]: enabled }
-    if (key === 'office' && !enabled && current.agyReadImageFallback) {
-      next['agyReadImageFallback'] = false
-    }
+    const next: Record<string, boolean> = { [key]: enabled }
+    for (const other of ACP_SUPPLEMENT_KEYS)
+      if (other !== key && current[other] !== undefined) next[other] = current[other]
     return this.mutate([{ op: 'set', path: ['acpSupplements'], value: next }])
   }
 

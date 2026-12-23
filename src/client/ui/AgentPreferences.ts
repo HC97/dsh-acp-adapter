@@ -63,18 +63,14 @@ export function AgentPreferences({
     labelKey: AcpLocaleKey,
     hintKey: AcpLocaleKey,
     checked: boolean,
-    nested = false,
-    extraDisabled = false,
   ) =>
     h(
       'div',
       {
         key: supplementKey,
-        className: nested
-          ? `${css.supplementItem} ${css.supplementNested}${extraDisabled ? ` ${css.supplementDisabled}` : ''}`
-          : css.supplementItem,
+        className: css.supplementItem,
       },
-      toggle(labelKey, checked, (enabled) => panel.setSupplement(supplementKey, enabled), extraDisabled),
+      toggle(labelKey, checked, (enabled) => panel.setSupplement(supplementKey, enabled)),
       h('p', { className: css.hint }, t(hintKey)),
     )
   const group = (title: AcpLocaleKey, summary: string, content: ReactNode, onOpen?: (open: boolean) => void) =>
@@ -134,13 +130,9 @@ export function AgentPreferences({
         : hostCaps.mcpResources
           ? t('hostLinkedMcpResources')
           : t('hostLinkedMcpEmpty')
-  const enabledSupplementsCount = [
-    supplements.office,
-    supplements.schedule,
-    supplements.cordisInspect,
-    supplements.agyReadImageFallback,
-    createAgentSessionTool,
-  ].filter(Boolean).length
+  const enabledSupplementsCount = [supplements.schedule, supplements.cordisInspect, createAgentSessionTool].filter(
+    Boolean,
+  ).length
   const supplementsSummary =
     enabledSupplementsCount === 0
       ? t('supplementsSummaryDefault')
@@ -194,15 +186,6 @@ export function AgentPreferences({
           ),
         ),
         h('h3', { className: css.preferencesTitle }, t('supplementsOptionalTitle')),
-        supplementItem('office', 'supplementOffice', 'supplementOfficeHint', supplements.office),
-        supplementItem(
-          'agyReadImageFallback',
-          'supplementAgyReadImageFallback',
-          'supplementAgyReadImageFallbackHint',
-          supplements.agyReadImageFallback,
-          true,
-          !supplements.office,
-        ),
         supplementItem('schedule', 'supplementSchedule', 'supplementScheduleHint', supplements.schedule),
         supplementItem(
           'cordisInspect',
@@ -234,6 +217,7 @@ export function AgentPreferences({
               panel.setCleanOnArchive ? panel.setCleanOnArchive(enabled) : Promise.resolve(undefined),
             ),
             h('p', { className: css.hint }, t('cleanOnArchiveHint')),
+            hostCaps?.archiveNeedsReview && h('p', { role: 'status' }, t('archiveNeedsReview')),
           ),
           maintenanceOpen ? h(StoragePreferenceSection, { t, panel, maySchedule }) : null,
         ),

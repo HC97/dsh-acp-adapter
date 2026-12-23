@@ -531,7 +531,14 @@ export function decodeHostLinkedCapabilities(body: unknown): AcpHostLinkedCapabi
   ) {
     return undefined
   }
-  return { computerUse, forge, worktree, externalMcpToolCount, mcpResources }
+  return {
+    computerUse,
+    forge,
+    worktree,
+    externalMcpToolCount,
+    mcpResources,
+    ...(raw['archiveNeedsReview'] === true ? { archiveNeedsReview: true } : {}),
+  }
 }
 
 export function decodeHealthResponse(body: unknown): readonly AcpProviderHealth[] | undefined {

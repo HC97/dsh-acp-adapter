@@ -1,3 +1,5 @@
+import { UncommittedWithdrawals } from '../../../src/persistence/uncommitted-withdrawals.ts'
+import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -39,6 +41,96 @@ function sampleBinding(profileId: string, agentSessionId: string): AcpBindingDat
 }
 
 describe('sidecar session purge and online SQLite space reclamation', () => {
+  it.each(['claim', 'purge'])('requires outstanding permission withdrawals to settle before %s', async (phase) => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-archive-audit-'))
+    const memory = new UncommittedWithdrawals()
+    const db = createAcpSidecar({ root, uncommittedWithdrawals: memory })
+    const id = 'archive-audit' as SessionId
+    try {
+      await db.append(id, { kind: 'binding', time: 1000, data: sampleBinding('codex', 'old') })
+      const row = await db.readLatestBinding(id)
+      if (row?.status !== 'ok') throw Error('binding')
+      if (phase === 'purge') {
+        expect(db.claimArchiveDeletion(id, row.binding)).toBe('dispatch')
+        db.confirmArchiveDeletion(id, row.binding)
+      }
+      memory.retain(
+        join(root, ACP_SIDECAR_DB_FILENAME),
+        id,
+        1001,
+        {
+          phase: 'decision-withdrawn',
+          requestId: 'req',
+          agentSessionId: 'old',
+          toolCallId: 'call',
+          outcome: 'cancelled',
+        },
+        () => db.dispose(),
+      )
+      if (phase === 'claim') expect(db.claimArchiveDeletion(id, row.binding)).toBe('changed')
+      else expect((await db.purgeSession(id, row.binding)).deletedRows).toBe(0)
+      expect(await db.readLatestBinding(id)).toEqual(row)
+    } finally {
+      await db.dispose()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+  it('keeps shared handoff drafts and independent requests across cleanup and refuses stale or ambiguous bindings', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-archive-cas-'))
+    const db = createAcpSidecar({ root })
+    const source = 'session-source' as SessionId
+    const receipt = db.independentSessions!.reserve(source, 'key', 'codex', 'model', 'identity')
+    const dest = receipt.sessionId as SessionId
+    try {
+      db.writeHandoff({
+        id: randomUUID(),
+        sourceSessionId: source,
+        destinationSessionId: dest,
+        requestedDestinationId: dest,
+        sourceProvider: 'acp-codex',
+        sourceModel: 'm',
+        target: { provider: 'deepseek-account', model: 'n' },
+        sourceIdentity: null,
+        targetIdentity: null,
+        workspaceId: null,
+        sourceCwd: root,
+        throughSeq: 1,
+        phase: 'draft',
+        document: 'unsent',
+        instruction: 'keep',
+        allowHistory: false,
+        locale: 'zh',
+        revision: 0,
+      })
+      expect(await db.listStoredSessionIds()).toEqual(expect.arrayContaining([source, dest]))
+      expect(await db.readLatestBinding(dest)).toBeUndefined()
+      const data = sampleBinding('codex', 'old')
+      await db.append(dest, { kind: 'binding', time: 1000, data })
+      const current = await db.readLatestBinding(dest)
+      if (current?.status !== 'ok') throw Error('binding')
+      expect(db.claimArchiveDeletion(dest, current.binding)).toBe('dispatch')
+      await db.dispose()
+      expect(db.claimArchiveDeletion(dest, current.binding)).toBe('pending')
+      db.confirmArchiveDeletion(dest, current.binding)
+      await db.append(source, { kind: 'binding', time: 1001, data })
+      expect(db.claimArchiveDeletion(dest, current.binding)).toBe('changed')
+      expect((await db.purgeSession(dest, current.binding)).deletedRows).toBe(0)
+      await db.append(dest, {
+        kind: 'binding',
+        time: 1002,
+        data: { ...data, agentSessionId: 'new', historyBaseSeq: data.dshCommittedSeq, generation: 2, bindingEpoch: 2 },
+      })
+      expect((await db.purgeSession(dest, current.binding)).deletedRows).toBe(0)
+      const next = await db.readLatestBinding(dest)
+      if (next?.status !== 'ok') throw Error('new binding')
+      expect(db.claimArchiveDeletion(dest, next.binding)).toBe('dispatch')
+      expect(db.archiveDeletionStatus(dest, current.binding)).toBe('confirmed')
+      expect(db.readHandoff(source)?.document).toBe('unsent')
+    } finally {
+      await db.dispose()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
   it('purges all session tables (including owned projected child activities) and shrinks sidecar.sqlite via VACUUM', async () => {
     const root = mkdtempSync(join(tmpdir(), 'dsh-acp-sidecar-purge-'))
     const sidecar = createAcpSidecar({ root })
@@ -128,11 +220,35 @@ describe('sidecar session purge and online SQLite space reclamation', () => {
       sidecar.independentSessions?.reserve(targetSession, 'req-1', 'codex', 'gpt-5', 'id-hash-1')
       await sidecar.flush()
 
-      expect(await sidecar.readArchiveTarget(targetSession)).toEqual({
-        provider: 'acp-codex',
-        profileId: 'codex',
-        acpSessionId: 'ext-codex-session-1',
-        canonicalCwd: '/tmp/workspace',
+      const record = await sidecar.readLatestBinding(targetSession)
+      if (record?.status !== 'ok') throw Error('missing test binding')
+      const binding = record.binding
+      expect((await sidecar.purgeSession(targetSession, binding)).deletedRows).toBe(0)
+      expect(sidecar.claimArchiveDeletion(targetSession, { ...binding, generation: 3 })).toBe('changed')
+      expect(sidecar.claimArchiveDeletion(targetSession, binding)).toBe('dispatch')
+      expect(sidecar.claimArchiveDeletion(targetSession, binding)).toBe('pending')
+      expect((await sidecar.purgeSession(targetSession, binding)).deletedRows).toBe(0)
+      sidecar.confirmArchiveDeletion(targetSession, binding)
+      expect(sidecar.claimArchiveDeletion(targetSession, binding)).toBe('confirmed')
+      sidecar.writeHandoff({
+        id: randomUUID(),
+        sourceSessionId: keepSession,
+        destinationSessionId: targetSession,
+        requestedDestinationId: targetSession,
+        sourceProvider: 'acp-antigravity',
+        sourceModel: 'm',
+        target: { provider: 'acp-codex', model: 'n' },
+        sourceIdentity: null,
+        targetIdentity: null,
+        workspaceId: null,
+        sourceCwd: root,
+        throughSeq: 1,
+        phase: 'draft',
+        document: 'private edit',
+        instruction: 'verify',
+        allowHistory: false,
+        locale: 'zh',
+        revision: 0,
       })
       const storedBefore = await sidecar.listStoredSessionIds()
       expect(storedBefore).toContain(targetSession)
@@ -142,20 +258,20 @@ describe('sidecar session purge and online SQLite space reclamation', () => {
       expect(sizeBefore).toBeGreaterThan(80_000)
 
       // Purging an unrelated non-ACP session is a fast no-op
-      expect(await sidecar.purgeSession('session-native-deepseek' as SessionId)).toEqual({
+      expect(await sidecar.purgeSession('session-native-deepseek' as SessionId, binding)).toEqual({
         deletedRows: 0,
         reclaimedBytes: 0,
       })
 
       // Deferred-vacuum batch purge deletes all rows first, then vacuum() reclaims physical pages once
-      const purged = await sidecar.purgeSession(targetSession, { vacuum: false })
+      const purged = await sidecar.purgeSession(targetSession, binding, { vacuum: false })
       expect(purged.deletedRows).toBeGreaterThan(40)
       const reclaimed = await sidecar.vacuum()
       expect(reclaimed).toBeGreaterThan(0)
       expect(diskSize(root)).toBeLessThan(sizeBefore)
 
       // Target session & projected child session records are completely removed
-      expect(await sidecar.readArchiveTarget(targetSession)).toBeUndefined()
+
       expect(await sidecar.readLatestBinding(targetSession)).toBeUndefined()
       expect(await sidecar.hasDurableActivityOwner(targetSession)).toBe(false)
       expect(await sidecar.list(targetSession)).toEqual([])
@@ -168,6 +284,10 @@ describe('sidecar session purge and online SQLite space reclamation', () => {
       expect(await sidecar.readRecoveryState(targetSession)).toBeUndefined()
       expect(sidecar.independentSessions?.list(targetSession)).toEqual([])
 
+      expect(sidecar.readHandoff(keepSession)?.document).toBe('private edit')
+      expect(sidecar.independentSessions?.reserve(targetSession, 'req-1', 'codex', 'gpt-5', 'id-hash-1').fresh).toBe(
+        false,
+      )
       // Unrelated session remains intact
       expect((await sidecar.readLatestBinding(keepSession))?.status).toBe('ok')
     } finally {

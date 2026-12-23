@@ -253,6 +253,34 @@ afterAll(async () => {
 })
 
 describe('握手（happy / minimal-caps / no-config-options）', () => {
+  it('checks the final deletion authority after asynchronous terminal release, before writing to the peer', async () => {
+    const gate = Promise.withResolvers<void>()
+    const terminals = createAcpTerminalHandlers({
+      subprocess,
+      profileId: 'terminal-profile',
+      dshSessionId: 'dsh-terminal',
+      cwd: logDir,
+      env: {},
+    })
+    const { conn, logPath } = connectMock('happy', {
+      conn: { terminalHandlers: { ...terminals, releaseSession: async () => gate.promise } },
+    })
+    await conn.initialize()
+    const { sessionId } = await conn.newSession()
+    let valid = true
+    const observed: boolean[] = []
+    const attempt = conn.deleteSession(sessionId, {
+      beforeDispatch: () => {
+        observed.push(valid)
+        return valid
+      },
+    })
+    valid = false
+    gate.resolve()
+    await expect(attempt).rejects.toThrow()
+    expect(observed).toEqual([false])
+    expect(requestMethods(logPath)).not.toContain('session/delete')
+  })
   it('terminal capability is advertised and dispatches all five methods through the real JSON-RPC connection', async () => {
     const command = JSON.stringify(process.execPath)
     const normalScript = JSON.stringify("process.stdout.write('normal-out');process.stderr.write('normal-err')")

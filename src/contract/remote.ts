@@ -278,6 +278,7 @@ export interface AcpHostLinkedCapabilitiesView {
   readonly worktree: boolean
   readonly externalMcpToolCount: number
   readonly mcpResources: boolean
+  readonly archiveNeedsReview?: boolean
 }
 
 /** `health()` 的整包视图。 */

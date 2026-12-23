@@ -4,6 +4,33 @@
 
 This log also covers release candidates. Check [GitHub Releases](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter/releases) for published installation commands, dates and package checksums.
 
+## 0.3.0-rc.4.14
+
+### 中文
+
+- 归档清理只处理可核实的原始绑定。外部删除未获确认时保留本地记录和共享草稿。撤销归档会阻止尚未派发的删除。结果未知的请求不会自动重发。
+- ACP 停止提供宿主 Office、读图兜底和 PTC 的通用程序入口。修正工作区技能、电脑操作开关、实时目录和恢复后的来源检查。缓存数据缺失时保留用量与速度，隐藏无法核实的命中率。
+
+### English
+
+- Archive cleanup verifies the original binding and retains records until external deletion is confirmed. Shared drafts survive cleanup. Undo blocks pending dispatches. Uncertain deletions are never retried automatically.
+- Withheld host Office, image fallback and the general PTC program from ACP. Fixed skill ownership, Computer Use availability and command discovery across reconnects. Missing cache samples no longer produce a percentage.
+
+## 0.3.0-rc.4.11 – 0.3.0-rc.4.13
+
+- rc.4.11 增加历史归档扫描与批量空间回收。rc.4.12 将外部命令接入输入菜单。rc.4.13 区分命令与技能，并补充工作区技能和 Codex 的 `$` 语法。
+- rc.4.11 added an archive sweep and batched storage reclamation. rc.4.12 connected Agent commands to the composer. rc.4.13 separated commands and skills, added workspace discovery and supported Codex `$` syntax.
+
+## 0.3.0-rc.4.7 – 0.3.0-rc.4.10
+
+- 修正额度页、Codex 模式翻译、用量显示和模型图标。调整 Agent 目录，展示跟随宿主的能力，增加可选归档清理。
+- Fixed quota navigation, Codex mode labels, usage and model icons. Updated the Agent catalog and added host capability indicators and opt-in archive cleanup.
+
+## 0.3.0-rc.4.4 – 0.3.0-rc.4.6
+
+- 统一 MCP 桥标识与授权卡片，调整输入控件、活动展示和额度页，移除插件的 AI 审批与团队委派设置。
+- Unified MCP identity and approval cards. Updated composer controls, activity and quotas. Removed the adapter’s AI approval and team delegation settings.
+
 ## 0.3.0-rc.4.3
 
 ### 中文
