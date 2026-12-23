@@ -53,7 +53,7 @@ import { installAcpSidecar } from '../../persistence/sidecar.ts'
 import { StoragePreference } from '../../persistence/storage-preference.ts'
 import type { AcpSidecar } from '../../persistence/sidecar.ts'
 import type { AcpNativeUserQuestionService } from '../../domain/policy/elicitation.ts'
-import type { AcpNativeQuestionBinding } from './profile-adapter.ts'
+import type { AcpNativeQuestionBinding } from './profile-permissions.ts'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { AcpSessionFacts, acpSessionView, sessionFactsReader } from './session-facts.ts'
 import type { DispatchLedgerStore } from '../../runtime/session/dispatch-ledger.ts'
@@ -974,45 +974,44 @@ export async function installInstalledProfileRegistry(
               ...(nativeMcpHandshake ? { nativeMcpHandshake: true } : {}),
             }
           }
-          routeAdapter = new AcpProfileAdapter(
-            id,
-            () => activeAgents[id],
+          routeAdapter = new AcpProfileAdapter({
+            profileId: id,
+            readConfig: () => activeAgents[id],
             subprocess,
-            (sessionId) => acpSessionView(ctx, sessionStore?.get(sessionId), readFacts),
+            sessionOf: (sessionId) => acpSessionView(ctx, sessionStore?.get(sessionId), readFacts),
             ledgerStore,
-            undefined,
-            undefined,
             sidecar,
             attachments,
-            resolveNativeQuestions,
-            sidecar === undefined
-              ? undefined
-              : async (operation) => {
-                  const projector = externalSubagentProjector
-                  if (projector === undefined) throw new Error('ACP_SUBAGENT_PERSISTENCE_UNAVAILABLE')
-                  await projector.withProjection(async (project) => {
-                    await operation(async (observation, context) => {
-                      const store = sessionStore
-                      if (store === undefined) throw new Error('ACP_SUBAGENT_PARENT_UNAVAILABLE')
-                      const parent = store.get(context.parentDshSessionId)
-                      if (parent === undefined) throw new Error('ACP_SUBAGENT_PARENT_UNAVAILABLE')
-                      const result = await project(observation, {
-                        ...context,
-                        flushParent: async () =>
-                          await flushClosedParent(
-                            store,
-                            context.parentDshSessionId,
-                            parent,
-                            () => readFacts(parent).turnOpen,
-                          ),
+            resolveQuestions: resolveNativeQuestions,
+            projectExternalDelegation:
+              sidecar === undefined
+                ? undefined
+                : async (operation) => {
+                    const projector = externalSubagentProjector
+                    if (projector === undefined) throw new Error('ACP_SUBAGENT_PERSISTENCE_UNAVAILABLE')
+                    await projector.withProjection(async (project) => {
+                      await operation(async (observation, context) => {
+                        const store = sessionStore
+                        if (store === undefined) throw new Error('ACP_SUBAGENT_PARENT_UNAVAILABLE')
+                        const parent = store.get(context.parentDshSessionId)
+                        if (parent === undefined) throw new Error('ACP_SUBAGENT_PARENT_UNAVAILABLE')
+                        const result = await project(observation, {
+                          ...context,
+                          flushParent: async () =>
+                            await flushClosedParent(
+                              store,
+                              context.parentDshSessionId,
+                              parent,
+                              () => readFacts(parent).turnOpen,
+                            ),
+                        })
+                        return result?.childSessionId
                       })
-                      return result?.childSessionId
                     })
-                  })
-                },
-            (message, fields) => log.warn(message, fields ?? { operation: 'claude-draft-subagent-capability' }),
-            (sessionId) => resolveTerminalJobs(ctx, sessionId),
-            (sessionId, capabilities, wireProfile, schemas) =>
+                  },
+            log: (message, fields) => log.warn(message, fields ?? { operation: 'claude-draft-subagent-capability' }),
+            terminalJobs: (sessionId) => resolveTerminalJobs(ctx, sessionId),
+            createMcpLease: (sessionId, capabilities, wireProfile, schemas) =>
               createDshToolBridge(
                 ctx,
                 sessionId,
@@ -1023,7 +1022,7 @@ export async function installInstalledProfileRegistry(
                 () => readSupplementPolicy(capabilities, sessionId, schemas),
                 () => projectTools(sessionId),
               ),
-            (sessionId, schemas, capabilities) =>
+            mcpKey: (sessionId, schemas, capabilities) =>
               toolBridgeKey(
                 ctx,
                 sessionId,
@@ -1032,11 +1031,11 @@ export async function installInstalledProfileRegistry(
                 () => projectTools(sessionId),
               ),
             controlsChanged,
-            ctx[Context.root],
+            hostRoot: ctx[Context.root],
             continuity,
             namedSteps,
             readSupplementPolicy,
-          )
+          })
           profileAdapters.set(id, routeAdapter)
           created.push(id)
         }

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { IDENTIFIED_PLAN_PREFIX } from '../../contract/identified-plan.ts'
 import { redactSecretText } from '../../domain/observability/redaction.ts'
 import { identifiedPlanEntries, boundedActivityPresentation } from '../../domain/policy/activity-presentation.ts'
-import type { AcpSidecar, AcpBindingData } from '../../persistence/sidecar.ts'
+import type { AcpActivityStore, AcpBindingData } from '../../persistence/sidecar.ts'
 import type { SessionLike } from '../../domain/session/session-facts.ts'
 import type { AcpActivityInput } from '../../persistence/activity-journal.ts'
 import type { AcpSessionNotification } from '../../protocol/v1/types.ts'
@@ -59,7 +59,7 @@ export function identifiedPlanActivity(
 export function stagePlanReplay(
   sessionId: string,
   binding: Pick<AcpBindingData, 'agentSessionId' | 'profileId'>,
-  storage: AcpSidecar | undefined,
+  storage: Pick<AcpActivityStore, 'applyPlanActivity'> | undefined,
   session: SessionLike | undefined,
 ) {
   const latest = new Map<string, AcpActivityInput>()

@@ -359,7 +359,7 @@ export function validImageLimits(limits: ImageAttachmentLimits): boolean {
   )
 }
 
-interface PromptContentOptions {
+export interface PromptContentOptions {
   /** ACP has no system role. Supply the host's current instructions as
    * explicitly labelled request context, including an empty replacement. */
   readonly system?: string

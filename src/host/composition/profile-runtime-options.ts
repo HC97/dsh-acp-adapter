@@ -25,7 +25,7 @@ import { agyPreToolPolicy } from './agy-pre-tool-policy.ts'
 import { createCodeBuddyReviewRecorder } from './codebuddy-review.ts'
 import type { AcpProbeCacheEntry } from './llm-stub.ts'
 import { openCodeProjectToolSelection } from './opencode-project-selection.ts'
-import type { AcpProfileRuntime } from './profile-adapter.ts'
+import type { AcpProfileRuntime } from './profile-runtime.ts'
 import { profilePermissionHandlers, type AcpNativeQuestionBinding } from './profile-permissions.ts'
 import type { HostTerminalOutcomes } from './terminal-outcomes.ts'
 

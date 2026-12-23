@@ -101,18 +101,18 @@ async function harness(settings: { routeModel?: string; exposeModelConfig?: bool
     writeRecoveryState: async () => undefined,
     writeOptionSnapshot: async () => undefined,
   } as unknown as AcpSidecar
-  const adapter = new AcpProfileAdapter(
-    'images',
-    () => ({ name: 'Image fixture', command, args: [], env: {} }),
-    { ok: true, seam: undefined as never },
-    (id) => views.get(id),
-    new Ledger(),
-    () => ({
+  const adapter = new AcpProfileAdapter({
+    profileId: 'images',
+    readConfig: () => ({ name: 'Image fixture', command, args: [], env: {} }),
+    subprocess: { ok: true, seam: undefined as never },
+    sessionOf: (id) => views.get(id),
+    ledgerStore: new Ledger(),
+    probeFactory: () => ({
       // A standalone discovery process is deliberately not sufficient proof.
       listModels: async () =>
         ['model-a', 'model-b'].map((id) => ({ provider, id, name: id, inputModalities: ['text', 'image'] as const })),
     }),
-    (options) => {
+    runtimeFactory: (options) => {
       const state = states.get(options.diagnosticDshSessionId!)!
       const configOptions = () => [
         {
@@ -157,15 +157,8 @@ async function harness(settings: { routeModel?: string; exposeModelConfig?: bool
     },
     sidecar,
     attachments,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    ctx,
-  )
+    hostRoot: ctx,
+  })
   ctx.llm.registerAdapter([provider], adapter)
   cleanup.push(() => adapter.close())
 

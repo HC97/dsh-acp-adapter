@@ -113,12 +113,12 @@ async function run(options: {
       return { stopReason: options.stopReason ?? 'end_turn' }
     },
   }
-  const adapter = new AcpProfileAdapter(
-    options.profileId ?? 'test',
-    () => ({ name: 'Test', command: 'fixture', args: [], env: {} }),
-    { ok: true, seam: undefined as never },
-    () => current,
-    {
+  const adapter = new AcpProfileAdapter({
+    profileId: options.profileId ?? 'test',
+    readConfig: () => ({ name: 'Test', command: 'fixture', args: [], env: {} }),
+    subprocess: { ok: true, seam: undefined as never },
+    sessionOf: () => current,
+    ledgerStore: {
       begin: async (record) => {
         dispatch = record
       },
@@ -127,15 +127,13 @@ async function run(options: {
         if (dispatch !== undefined) dispatch = { ...dispatch, state: 'settled' }
       },
     },
-    undefined,
-    () => runtime,
+    runtimeFactory: () => runtime,
     sidecar,
-    undefined,
-    () => {
+    resolveQuestions: () => {
       if (options.localeFails) throw new Error('locale unavailable')
       return { locale: options.locale, getAgent: () => ({}) } as never
     },
-  )
+  })
   adapters.push(adapter)
   const chunks: StreamChunk[] = []
   const request = (messages = [message]) =>

@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
-import { AcpProfileAdapter } from '../../../src/host/composition/profile-adapter.ts'
+import { type AcpProfileDependencies, AcpProfileAdapter } from '../../../src/host/composition/profile-adapter.ts'
 import type { AcpProfileRuntime } from '../../../src/host/composition/profile-adapter.ts'
 import type { AcpAgentConfig } from '../../../src/domain/session/agent-config.ts'
 import type { SessionLike } from '../../../src/domain/session/current-step-admission.ts'
@@ -72,30 +72,23 @@ function adapter(
   sidecar: AcpSidecar,
   sessions: Map<string, SessionLike>,
   hostRoot: Context | undefined,
-  runtimeFactory: NonNullable<ConstructorParameters<typeof AcpProfileAdapter>[6]>,
+  runtimeFactory: NonNullable<AcpProfileDependencies['runtimeFactory']>,
   failSettles?: { remaining: number; calls: number },
   controlsChanged?: (sessionId: string) => void,
-  log?: ConstructorParameters<typeof AcpProfileAdapter>[11],
+  log?: AcpProfileDependencies['log'],
 ) {
-  return new AcpProfileAdapter(
-    'settlement',
-    profile,
-    seam(),
-    (id) => sessions.get(id),
-    ledgerFor(sidecar, failSettles),
-    undefined,
+  return new AcpProfileAdapter({
+    profileId: 'settlement',
+    readConfig: profile,
+    subprocess: seam(),
+    sessionOf: (id) => sessions.get(id),
+    ledgerStore: ledgerFor(sidecar, failSettles),
     runtimeFactory,
     sidecar,
-    undefined,
-    undefined,
-    undefined,
     log,
-    undefined,
-    undefined,
-    undefined,
     controlsChanged,
     hostRoot,
-  )
+  })
 }
 
 function scriptedRuntime(
@@ -680,14 +673,13 @@ describe('ACP adapter local terminal settlement', () => {
     const responseGate = new Promise<void>((resolve) => {
       releaseResponse = resolve
     })
-    const instance = new AcpProfileAdapter(
-      'settlement',
-      () => currentProfile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
-      () => ({
+    const instance = new AcpProfileAdapter({
+      profileId: 'settlement',
+      readConfig: () => currentProfile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
+      runtimeFactory: () => ({
         acpSessionId: 'agent-local-settlement',
         start: async () => undefined,
         prompt: async (_content, onUpdate) => {
@@ -706,16 +698,8 @@ describe('ACP adapter local terminal settlement', () => {
         close: async () => undefined,
       }),
       sidecar,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
       hostRoot,
-    )
+    })
 
     const response = collect(instance, request('local-session', first))
     await promptStarted
@@ -834,16 +818,15 @@ describe('ACP adapter local terminal settlement', () => {
         },
       }
     }
-    const instance = new AcpProfileAdapter(
-      'review',
-      () => ({ ...profile(), runtime: 'codebuddy' }),
-      seam(),
-      () => live,
-      ledgerFor(sidecar),
-      undefined,
+    const instance = new AcpProfileAdapter({
+      profileId: 'review',
+      readConfig: () => ({ ...profile(), runtime: 'codebuddy' }),
+      subprocess: seam(),
+      sessionOf: () => live,
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     const makeRequest = (index: number, signal?: AbortSignal) =>
       markAgentLoopRequest({
         sessionId: sessionId as never,

@@ -75,32 +75,23 @@ async function harness(lateCleanup = false, readSupplementPolicy?: () => AcpSupp
       return { stopReason: 'end_turn' }
     },
   }
-  const adapter = new AcpProfileAdapter(
-    'scripted-host',
-    () => ({ name: 'Scripted host fixture', command: 'scripted', args: [], env: {} }),
-    { ok: true, seam: undefined as never },
-    (id) => acpSessionView(ctx, ctx.sessions.get(id as never)),
-    {
+  const adapter = new AcpProfileAdapter({
+    profileId: 'scripted-host',
+    readConfig: () => ({ name: 'Scripted host fixture', command: 'scripted', args: [], env: {} }),
+    subprocess: { ok: true, seam: undefined as never },
+    sessionOf: (id) => acpSessionView(ctx, ctx.sessions.get(id as never)),
+    ledgerStore: {
       begin: (record) => sidecar.beginDispatch(record),
       settle: (id, key) => sidecar.settleDispatch(id as never, key),
       read: (id, key) => sidecar.readDispatch(id as never, key),
     },
-    () => ({ listModels: async () => [{ id: 'scripted', name: 'Scripted', provider: 'acp-scripted-host' }] }),
-    () => runtime,
+    probeFactory: () => ({
+      listModels: async () => [{ id: 'scripted', name: 'Scripted', provider: 'acp-scripted-host' }],
+    }),
+    runtimeFactory: () => runtime,
     sidecar,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
     readSupplementPolicy,
-  )
+  })
   ctx.llm.registerAdapter(['acp-scripted-host'], adapter)
   let disposeRuntimeCleanup!: () => Promise<void>
   const installCleanup = () => {

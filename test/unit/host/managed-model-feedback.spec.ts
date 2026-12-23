@@ -115,14 +115,13 @@ it.each(['same confirmation', 'still pending', 'changed choice', 'reselected'] a
       option.currentValue = String(value)
     })
     const subprocess = await sharedTestSubprocess()
-    const adapter = new AcpProfileAdapter(
-      'local',
-      () => config,
-      { ok: true, seam: { ...subprocess.seam, localExecution: true } },
-      () => session,
-      {} as never,
-      undefined,
-      () => ({
+    const adapter = new AcpProfileAdapter({
+      profileId: 'local',
+      readConfig: () => config,
+      subprocess: { ok: true, seam: { ...subprocess.seam, localExecution: true } },
+      sessionOf: () => session,
+      ledgerStore: {} as never,
+      runtimeFactory: () => ({
         acpSessionId: binding.agentSessionId,
         agentInfo: { name: 'OpenCode', version: '1' },
         configOptions: [option],
@@ -134,8 +133,8 @@ it.each(['same confirmation', 'still pending', 'changed choice', 'reselected'] a
         },
         close: async () => undefined,
       }),
-      store,
-    )
+      sidecar: store,
+    })
     const select = (value: string, retry?: AcpManagedModelIntent) =>
       adapter.setAgentSessionOption(id, { kind: 'config', id: option.id, value }, () => true, undefined, retry)
     try {
@@ -268,16 +267,14 @@ it.each(['original', 'pre-upgrade'])('recovers the picker label only for its %s 
     throw new Error('Restoring a picker label must not spawn an Agent')
   })
   const adapterFor = (local: boolean) =>
-    new AcpProfileAdapter(
-      'local',
-      () => profile,
-      { ok: true, seam: { ...subprocess.seam, ...(local && { localExecution: true as const }), spawn } },
-      () => ({ workingDirectory, transferLocation: { cwd: workingDirectory, workspaceId } }) as never,
-      {} as never,
-      undefined,
-      undefined,
-      store,
-    )
+    new AcpProfileAdapter({
+      profileId: 'local',
+      readConfig: () => profile,
+      subprocess: { ok: true, seam: { ...subprocess.seam, ...(local && { localExecution: true as const }), spawn } },
+      sessionOf: () => ({ workingDirectory, transferLocation: { cwd: workingDirectory, workspaceId } }) as never,
+      ledgerStore: {} as never,
+      sidecar: store,
+    })
   const adapter = adapterFor(true)
   const otherHost = adapterFor(false)
   try {

@@ -1,3 +1,4 @@
+import { skillRouteForTools, type PromptContentOptions } from '../../domain/session/prompt-content.ts'
 /** Host supplement prompt filtering and best-effort session skill probing for ACP profiles. */
 
 import type { Context } from '@deepseek-ai/cordis'
@@ -161,5 +162,54 @@ export function resolveAcpHostPromptFilters(input: ResolveAcpHostPromptFiltersIn
     suppressRedundantSnapshotWrapper: effectivePolicy !== undefined,
     annotateHostSkillLoader: effectivePolicy !== undefined,
     ...(excluded.size > 0 ? { excludedSkills: excluded } : {}),
+  }
+}
+
+/** A steering injection may replace system/context blocks but never replays history. */
+export function profilePromptOptions({
+  promptFilters,
+  deliveredSystem,
+  promptSystem,
+  modelContextSnapshots,
+  priorDeliveredContextKinds,
+  imageEnabled,
+  attachments,
+  signal,
+  replay,
+}: {
+  readonly promptFilters: AcpHostPromptFilterResolution
+  readonly deliveredSystem: string | undefined
+  readonly promptSystem: string | undefined
+  readonly modelContextSnapshots: PromptContentOptions['modelContextSnapshots']
+  readonly priorDeliveredContextKinds: PromptContentOptions['priorDeliveredContextKinds']
+  readonly imageEnabled: boolean
+  readonly attachments: PromptContentOptions['attachments']
+  readonly signal: AbortSignal
+  readonly replay?: {
+    readonly kind: 'instructions' | 'history'
+    readonly messages: NonNullable<PromptContentOptions['undeliveredHistory']>
+  }
+}): PromptContentOptions {
+  return {
+    ...(deliveredSystem === promptSystem || promptSystem === undefined ? {} : { system: promptSystem }),
+    ...(modelContextSnapshots === undefined ? {} : { modelContextSnapshots }),
+    ...(promptFilters.omitAgentInstructions ? { omitAgentInstructions: true } : {}),
+    ...(promptFilters.stripHarnessDevContext ? { stripHarnessDevContext: true } : {}),
+    ...(promptFilters.stripWorkingDirectoryContext ? { stripWorkingDirectoryContext: true } : {}),
+    ...(promptFilters.stripSubagentContext ? { stripSubagentContext: true } : {}),
+    ...(promptFilters.omitTimeContext ? { omitTimeContext: true } : {}),
+    ...(promptFilters.suppressEmptySkillCatalog ? { suppressEmptySkillCatalog: true } : {}),
+    ...(promptFilters.suppressRedundantSnapshotWrapper ? { suppressRedundantSnapshotWrapper: true } : {}),
+    ...(promptFilters.annotateHostSkillLoader ? { annotateHostSkillLoader: true } : {}),
+    ...(priorDeliveredContextKinds === undefined ? {} : { priorDeliveredContextKinds }),
+    ...(promptFilters.excludedSkills === undefined ? {} : { excludedSkills: promptFilters.excludedSkills }),
+    ...(!promptFilters.omitAgentInstructions && replay !== undefined
+      ? { reboundAgentInstructions: replay.messages }
+      : {}),
+    ...(replay?.kind === 'history' ? { undeliveredHistory: replay.messages } : {}),
+    skillRoute: skillRouteForTools(promptFilters.effectiveTools),
+    imageEnabled,
+    ...(attachments === undefined ? {} : { attachments }),
+    signal,
   }
 }

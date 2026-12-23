@@ -6,6 +6,7 @@ import type { AcpSupplementPolicyState } from '../../../src/host/tools/supplemen
 import {
   probeAcpSessionSkills,
   resolveAcpHostPromptFilters,
+  profilePromptOptions,
   type SessionSkillsCacheEntry,
 } from '../../../src/host/composition/profile-prompt-filters.ts'
 
@@ -374,4 +375,52 @@ describe('resolveAcpHostPromptFilters', () => {
     expect(noPolicy.annotateHostSkillLoader).toBe(false)
     expect([...(noPolicy.excludedSkills ?? [])]).toEqual(['proj-native'])
   })
+})
+
+it('shares context filters across steering and rebinds without resending history on steering', () => {
+  const messages = [skillCatalogMessage(['review'])]
+  const promptFilters = resolveAcpHostPromptFilters({
+    profileId: 'test',
+    profile: profile(),
+    policy: basePolicy(),
+    cachedSkills: undefined,
+    tools: [],
+    messages,
+    modelContextSnapshots: undefined,
+  })
+  const input = {
+    promptFilters: { ...promptFilters, omitAgentInstructions: false, stripSubagentContext: true },
+    deliveredSystem: 'original',
+    promptSystem: 'original',
+    priorDeliveredContextKinds: new Set(['skill-catalog'] as const),
+    modelContextSnapshots: [],
+    attachments: undefined,
+    imageEnabled: false,
+    signal: new AbortController().signal,
+  }
+  const normal = profilePromptOptions(input)
+  expect(normal).toMatchObject({
+    stripSubagentContext: true,
+    priorDeliveredContextKinds: input.priorDeliveredContextKinds,
+  })
+  expect(normal).not.toHaveProperty('system')
+  expect(normal).not.toHaveProperty('reboundAgentInstructions')
+  expect(normal).not.toHaveProperty('undeliveredHistory')
+  expect(profilePromptOptions({ ...input, promptSystem: '' })).toEqual({ ...normal, system: '' })
+  expect(profilePromptOptions({ ...input, replay: { kind: 'instructions', messages } })).toEqual({
+    ...normal,
+    reboundAgentInstructions: messages,
+  })
+  expect(profilePromptOptions({ ...input, replay: { kind: 'history', messages } })).toEqual({
+    ...normal,
+    reboundAgentInstructions: messages,
+    undeliveredHistory: messages,
+  })
+  expect(
+    profilePromptOptions({
+      ...input,
+      promptFilters: { ...input.promptFilters, omitAgentInstructions: true },
+      replay: { kind: 'history', messages },
+    }),
+  ).toEqual({ ...normal, omitAgentInstructions: true, undeliveredHistory: messages })
 })

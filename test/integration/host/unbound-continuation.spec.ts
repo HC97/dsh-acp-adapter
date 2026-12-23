@@ -66,24 +66,24 @@ async function harness(
   const sessionId = SessionId('unbound-continuation')
   const prompts: string[] = []
   let starts = 0
-  const adapter = new AcpProfileAdapter(
+  const adapter = new AcpProfileAdapter({
     profileId,
-    () => ({
+    readConfig: () => ({
       name: 'Unbound',
       command: 'scripted-acp',
       args: [],
       env: {},
       ...(options.runtime === undefined ? {} : { runtime: options.runtime }),
     }),
-    { ok: true, seam: undefined as never },
-    (id) => acpSessionView(ctx, ctx.sessions.get(id as never)),
-    {
+    subprocess: { ok: true, seam: undefined as never },
+    sessionOf: (id) => acpSessionView(ctx, ctx.sessions.get(id as never)),
+    ledgerStore: {
       begin: (record) => sidecar.beginDispatch(record),
       settle: (id, key) => sidecar.settleDispatch(id as never, key),
       read: (id, key) => sidecar.readDispatch(id as never, key),
     },
-    () => ({ listModels: async () => [{ id: 'scripted', name: 'Scripted', provider: routeId }] }),
-    () => ({
+    probeFactory: () => ({ listModels: async () => [{ id: 'scripted', name: 'Scripted', provider: routeId }] }),
+    runtimeFactory: () => ({
       acpSessionId: 'remote-session',
       ...(options.agentName === undefined ? {} : { agentInfo: { name: options.agentName, version: '1.0.0' } }),
       start: async () => {
@@ -108,7 +108,7 @@ async function harness(
       },
     }),
     sidecar,
-  )
+  })
   ctx.llm.registerAdapter([routeId], adapter)
   const agent = await ctx.agentLoop.create(sessionId, { provider: routeId, model: 'scripted' }, { cwd: root })
   cleanup.push(() => adapter.disposeSession({ id: agent.session.id, identity: agent.session }))

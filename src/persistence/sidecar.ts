@@ -51,7 +51,8 @@ export {
 export { acpCanonicalHash16 } from './sidecar-values.ts'
 import { AuditReader, type ACP_SIDECAR_SCHEMA_VERSION } from './audit-reader.ts'
 export { ACP_SIDECAR_SCHEMA_VERSION } from './audit-reader.ts'
-import { migrateSidecarSchema, purgeActivitySql } from './sidecar-schema.ts'
+import { purgeArchiveRecords } from './archive-records.ts'
+import { migrateSidecarSchema } from './sidecar-schema.ts'
 import {
   acpCanonicalHash16,
   assertSafeSessionId,
@@ -224,7 +225,8 @@ export interface AcpPurgeSessionResult {
   readonly reclaimedBytes: number
 }
 
-export interface AcpSidecar {
+export interface AcpSidecar
+  extends AcpBindingStore, AcpDispatchStore, AcpManagedModelStore, AcpModeStore, AcpArchiveStore, AcpActivityStore {
   syncProfileInstances(profileIds: readonly string[]): ReadonlyMap<string, string>
   readonly independentSessions?: IndependentSessionRequests
   /** 存储根目录（`<dshHome>/dsh-acp`）。 */
@@ -237,6 +239,44 @@ export interface AcpSidecar {
   recordNativeFork(source: AcpNativeForkSource): Promise<void>
   /** Durable explicit source; absence never licenses guessing from copied events. */
   readNativeFork(sessionId: SessionId): Promise<AcpNativeForkSource | undefined>
+  /** 该 sessionId 全量合法 entry（按 seq 升序；行级校验失败者跳过并 warn）；库不存在 → 空数组。 */
+  list(sessionId: SessionId): Promise<readonly AcpSidecarEntry[]>
+  /** Cursor-paged audit read. Only the requested bounded window is decoded. */
+  listPage(
+    sessionId: SessionId,
+    afterSeq: number,
+    limit: number,
+    throughSeq?: number,
+  ): Promise<readonly AcpSidecarEntry[]>
+  /** Snapshot-only physical page; advances across malformed stored rows. */
+  listPageScan(
+    sessionId: SessionId,
+    afterSeq: number,
+    limit: number,
+    throughSeq: number,
+    newestFirst?: boolean,
+  ): Promise<{
+    readonly entries: readonly AcpSidecarEntry[]
+    readonly scannedThrough: number
+    readonly scannedRecords: number
+    readonly unreadableRecords: number
+    readonly hasMore: boolean
+  }>
+  /** Exclusive lower cursor of the most recent bounded support snapshot. */
+  supportSnapshotStart(sessionId: SessionId, ledger: 'audit' | 'activity', head: number, limit: number): number
+  /** Flush queued audit records and return the fixed durable high-water mark. */
+  auditHead(sessionId: SessionId): Promise<number>
+  /**
+   * 落齐非审批审计队列：排队记录批量事务落库后做一轮 WAL checkpoint
+   * （PASSIVE）并复 chmod wal/shm。生产接线：AcpAgent turn 收束与 dispose 前调用；
+   * 读路径内部同样先落齐。队列空 → no-op。
+   */
+  flush(): Promise<void>
+  /** 关闭存储：落齐队列 + WAL checkpoint（TRUNCATE）+ 关闭连接。幂等；之后的方法调用会按需重开库。 */
+  dispose(): Promise<void>
+}
+
+export interface AcpBindingStore {
   /**
    * 追加一条记录。`binding`/`permission` 同步落库 commit 后才 resolve（durable
    * 语义）；其余 kind 进有界内存队列、入队即 resolve（绝不阻塞 turn，flush 落齐，
@@ -272,6 +312,28 @@ export interface AcpSidecar {
     method?: 'loaded' | 'resumed',
     disconnectedDispatchKey?: string,
   ): Promise<AcpBindingData>
+  /**
+   * 最新一条 binding 的判定（语义门槛）：bindings 索引行的 payload 全字段
+   * 语义校验通过 → `{status:'ok', binding}`；不通过 → `{status:'outdated'}`
+   * （**不回退**——索引表只保留最新一条，最新即权威）；无 binding 行/库不存在
+   * → `undefined`（resume 回退 request/header 窥测的信号）。
+   */
+  readLatestBinding(sessionId: SessionId): Promise<AcpBindingLookup | undefined>
+  /** Read the durable recovery state; missing rows mean healthy/never degraded. */
+  readRecoveryState(sessionId: SessionId): Promise<AcpRecoveryState | undefined>
+  /** Atomically replace the current recovery state for a DSH session. */
+  writeRecoveryState(state: AcpRecoveryState, options?: { readonly clearDispatch?: true }): Promise<void>
+  /**
+   * 全量 binding 索引（双绑守卫的唯一消费点 = host composition 的
+   * resume 路由）：查 bindings 表全部行，仅语义校验通过（`{status:'ok'}`）者计入
+   * （畸形行跳过并 warn；库不存在 → 空数组）。
+   */
+  listBindings(): Promise<readonly AcpBoundSessionBinding[]>
+  /** Historical route hints only. Validate the specific session with readLatestBinding before use. */
+  listBoundProviders(): Promise<readonly string[]>
+}
+
+export interface AcpDispatchStore {
   /** Persist the dispatch uncertainty before crossing the ACP process boundary. */
   beginDispatch(record: AcpDispatchRecord, interruptedDispatchKey?: string): Promise<void>
   /** Mark a previously durable dispatch complete; idempotent for settled rows. */
@@ -284,6 +346,9 @@ export interface AcpSidecar {
   readUncertainDispatchKey(sessionId: SessionId): Promise<string | undefined>
   /** Clear a user-reviewed dispatch, or an exact key proven not to have crossed the RPC boundary. */
   clearDispatch(sessionId: SessionId, key?: string): Promise<void>
+}
+
+export interface AcpManagedModelStore {
   recordManagedModelTurn(sessionId: SessionId, bindingKey: string, turn: AcpManagedModelTurn): Promise<void>
   recordManagedModelInterruption(
     sessionId: SessionId,
@@ -294,6 +359,53 @@ export interface AcpSidecar {
   ): Promise<void>
   clearManagedModelFailures(sessionId: SessionId, bindingKey: string, throughOrdinal: number): Promise<void>
   readManagedModelTurns(sessionId: SessionId, bindingKey: string): Promise<AcpManagedModelTurn[]>
+  /** Pending user selection, scoped to an exact ACP binding. */
+  readManagedModelIntent(sessionId: SessionId): Promise<AcpManagedModelIntent | undefined>
+  changeManagedModelIntent(
+    sessionId: SessionId,
+    next: Omit<AcpManagedModelIntent, 'revision'>,
+    previous?: AcpManagedModelIntent,
+  ): Promise<AcpManagedModelIntent>
+}
+
+export interface AcpModeStore {
+  /**
+   * 写入（upsert）该会话的 last-known option 快照（输入须先经
+   * `acpOptionsSnapshotOf` 标准化）。同步 durable；写失败 reject
+   * （调用方按「last-known 展示面」纪律降级为 warn，不翻转主链路）。
+   */
+  writeOptionSnapshot(sessionId: SessionId, snapshot: AcpOptionsSnapshotRecord): Promise<void>
+  readModeIntent(sessionId: SessionId): Promise<AcpModeIntent | undefined>
+  writeModeIntent(sessionId: SessionId, intent: AcpModeIntent): Promise<void>
+  clearModeIntent(sessionId: SessionId, intent: AcpModeIntent): Promise<void>
+  readConfirmedMode(sessionId: SessionId): Promise<AcpConfirmedMode | undefined>
+  writeConfirmedMode(sessionId: SessionId, mode: AcpConfirmedMode): Promise<void>
+  clearConfirmedMode(sessionId: SessionId, bindingKey?: string): Promise<void>
+  /** 读该会话的 last-known option 快照；无行/畸形 → `undefined`（畸形行 warn 一次）。 */
+  readOptionSnapshot(sessionId: SessionId): Promise<AcpOptionsSnapshotRecord | undefined>
+}
+
+export interface AcpArchiveStore {
+  archiveDeletionStatus(sessionId: SessionId, expected: AcpBindingRecord): 'confirmed' | 'pending' | undefined
+  /** Reserve the exact binding atomically before any external deletion. Never repeat an ambiguous dispatch. */
+  claimArchiveDeletion(
+    sessionId: SessionId,
+    expected: AcpBindingRecord,
+  ): 'dispatch' | 'confirmed' | 'pending' | 'changed'
+  confirmArchiveDeletion(sessionId: SessionId, expected: AcpBindingRecord): void
+  /** List all top-level DSH session IDs that currently occupy any per-session table in sidecar.sqlite. */
+  listStoredSessionIds(): Promise<readonly SessionId[]>
+  /** Purge an acknowledged archived binding and its exclusively owned records and optionally reclaim SQLite disk pages. */
+  purgeSession(
+    sessionId: SessionId,
+    expected: AcpBindingRecord,
+    options?: { readonly vacuum?: boolean },
+  ): Promise<AcpPurgeSessionResult>
+  /** Checkpoint WAL and VACUUM sidecar.sqlite online to reclaim free pages after a batch purge. */
+  vacuum(): Promise<number>
+}
+
+export interface AcpActivityStore {
   /** Upsert one external ACP activity, preserving its first-seen sequence. */
   upsertActivity(record: AcpActivityInput): Promise<AcpActivityRecord>
   applyPlanActivity(record: AcpActivityInput, onlyExisting?: boolean): ReturnType<ActivityJournal['applyPlanActivity']>
@@ -343,98 +455,6 @@ export interface AcpSidecar {
   listProjectedSubagentActivities(): Promise<readonly AcpActivityRecord[]>
   /** Subscribe to committed revisions. The returned disposer is idempotent. */
   subscribeActivity(sessionId: SessionId, filter: AcpActivityFilter, subscriber: AcpActivitySubscriber): () => void
-  /**
-   * 最新一条 binding 的判定（语义门槛）：bindings 索引行的 payload 全字段
-   * 语义校验通过 → `{status:'ok', binding}`；不通过 → `{status:'outdated'}`
-   * （**不回退**——索引表只保留最新一条，最新即权威）；无 binding 行/库不存在
-   * → `undefined`（resume 回退 request/header 窥测的信号）。
-   */
-  readLatestBinding(sessionId: SessionId): Promise<AcpBindingLookup | undefined>
-  /** Read the durable recovery state; missing rows mean healthy/never degraded. */
-  readRecoveryState(sessionId: SessionId): Promise<AcpRecoveryState | undefined>
-  /** Atomically replace the current recovery state for a DSH session. */
-  writeRecoveryState(state: AcpRecoveryState, options?: { readonly clearDispatch?: true }): Promise<void>
-  /**
-   * 全量 binding 索引（双绑守卫的唯一消费点 = host composition 的
-   * resume 路由）：查 bindings 表全部行，仅语义校验通过（`{status:'ok'}`）者计入
-   * （畸形行跳过并 warn；库不存在 → 空数组）。
-   */
-  listBindings(): Promise<readonly AcpBoundSessionBinding[]>
-  /** Historical route hints only. Validate the specific session with readLatestBinding before use. */
-  listBoundProviders(): Promise<readonly string[]>
-  /** 该 sessionId 全量合法 entry（按 seq 升序；行级校验失败者跳过并 warn）；库不存在 → 空数组。 */
-  list(sessionId: SessionId): Promise<readonly AcpSidecarEntry[]>
-  /** Cursor-paged audit read. Only the requested bounded window is decoded. */
-  listPage(
-    sessionId: SessionId,
-    afterSeq: number,
-    limit: number,
-    throughSeq?: number,
-  ): Promise<readonly AcpSidecarEntry[]>
-  /** Snapshot-only physical page; advances across malformed stored rows. */
-  listPageScan(
-    sessionId: SessionId,
-    afterSeq: number,
-    limit: number,
-    throughSeq: number,
-    newestFirst?: boolean,
-  ): Promise<{
-    readonly entries: readonly AcpSidecarEntry[]
-    readonly scannedThrough: number
-    readonly scannedRecords: number
-    readonly unreadableRecords: number
-    readonly hasMore: boolean
-  }>
-  /** Exclusive lower cursor of the most recent bounded support snapshot. */
-  supportSnapshotStart(sessionId: SessionId, ledger: 'audit' | 'activity', head: number, limit: number): number
-  /** Flush queued audit records and return the fixed durable high-water mark. */
-  auditHead(sessionId: SessionId): Promise<number>
-  /**
-   * 写入（upsert）该会话的 last-known option 快照（输入须先经
-   * `acpOptionsSnapshotOf` 标准化）。同步 durable；写失败 reject
-   * （调用方按「last-known 展示面」纪律降级为 warn，不翻转主链路）。
-   */
-  writeOptionSnapshot(sessionId: SessionId, snapshot: AcpOptionsSnapshotRecord): Promise<void>
-  /** Pending user selection, scoped to an exact ACP binding. */
-  readManagedModelIntent(sessionId: SessionId): Promise<AcpManagedModelIntent | undefined>
-  changeManagedModelIntent(
-    sessionId: SessionId,
-    next: Omit<AcpManagedModelIntent, 'revision'>,
-    previous?: AcpManagedModelIntent,
-  ): Promise<AcpManagedModelIntent>
-  readModeIntent(sessionId: SessionId): Promise<AcpModeIntent | undefined>
-  writeModeIntent(sessionId: SessionId, intent: AcpModeIntent): Promise<void>
-  clearModeIntent(sessionId: SessionId, intent: AcpModeIntent): Promise<void>
-  readConfirmedMode(sessionId: SessionId): Promise<AcpConfirmedMode | undefined>
-  writeConfirmedMode(sessionId: SessionId, mode: AcpConfirmedMode): Promise<void>
-  clearConfirmedMode(sessionId: SessionId, bindingKey?: string): Promise<void>
-  /** 读该会话的 last-known option 快照；无行/畸形 → `undefined`（畸形行 warn 一次）。 */
-  readOptionSnapshot(sessionId: SessionId): Promise<AcpOptionsSnapshotRecord | undefined>
-  /**
-   * 落齐非审批审计队列：排队记录批量事务落库后做一轮 WAL checkpoint
-   * （PASSIVE）并复 chmod wal/shm。生产接线：AcpAgent turn 收束与 dispose 前调用；
-   * 读路径内部同样先落齐。队列空 → no-op。
-   */
-  flush(): Promise<void>
-  archiveDeletionStatus(sessionId: SessionId, expected: AcpBindingRecord): 'confirmed' | 'pending' | undefined
-  /** Reserve the exact binding atomically before any external deletion. Never repeat an ambiguous dispatch. */
-  claimArchiveDeletion(
-    sessionId: SessionId,
-    expected: AcpBindingRecord,
-  ): 'dispatch' | 'confirmed' | 'pending' | 'changed'
-  confirmArchiveDeletion(sessionId: SessionId, expected: AcpBindingRecord): void
-  /** List all top-level DSH session IDs that currently occupy any per-session table in sidecar.sqlite. */
-  listStoredSessionIds(): Promise<readonly SessionId[]>
-  /** Purge an acknowledged archived binding and its exclusively owned records and optionally reclaim SQLite disk pages. */
-  purgeSession(
-    sessionId: SessionId,
-    expected: AcpBindingRecord,
-    options?: { readonly vacuum?: boolean },
-  ): Promise<AcpPurgeSessionResult>
-  /** Checkpoint WAL and VACUUM sidecar.sqlite online to reclaim free pages after a batch purge. */
-  vacuum(): Promise<number>
-  /** 关闭存储：落齐队列 + WAL checkpoint（TRUNCATE）+ 关闭连接。幂等；之后的方法调用会按需重开库。 */
-  dispose(): Promise<void>
 }
 
 /** {@link createAcpSidecar} 的构造项。 */
@@ -1961,65 +1981,9 @@ class SidecarStore implements AcpSidecar {
       const db = this.openIfExists()
       if (db === undefined) return Promise.resolve({ deletedRows: 0, reclaimedBytes: 0 })
       const beforeBytes = this.databaseBytes()
-      const hasTable = (name: string): boolean =>
-        db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(name) !== undefined
-      const hasColumn = (table: string, column: string): boolean =>
-        (db.prepare(`PRAGMA table_xinfo(${table})`).all() as Array<{ name?: unknown }>).some(
-          (row) => row.name === column,
-        )
-      const hasLegacyActivity = hasTable('activity_journal_legacy')
-      const hasLegacyMemberSelections =
-        hasTable('member_model_selections') && hasColumn('member_model_selections', 'dsh_session_id')
-      const deletedRows = this.transaction(() => {
-        const receipt = db
-          .prepare('SELECT 1 FROM archive_deletions WHERE dsh_session_id=? AND binding=? AND confirmed=1')
-          .get(sessionId, stableStringify(expected))
-        if (!receipt || !this.canArchive(sessionId, expected)) return 0
-        const id = sessionId
-        let count = 0
-        const addChanges = (changes: number | bigint): void => {
-          count += Number(changes)
-        }
-        addChanges(db.prepare(purgeActivitySql).run(id, id).changes)
-        if (hasLegacyActivity) {
-          addChanges(
-            db
-              .prepare('DELETE FROM activity_journal_legacy WHERE dsh_session_id = ? OR owner_dsh_session_id = ?')
-              .run(id, id).changes,
-          )
-        }
-        if (hasLegacyMemberSelections) {
-          addChanges(db.prepare('DELETE FROM member_model_selections WHERE dsh_session_id = ?').run(id).changes)
-        }
-        addChanges(db.prepare('DELETE FROM audit WHERE dsh_session_id = ?').run(id).changes)
-        addChanges(db.prepare('DELETE FROM pending_permission_withdrawals WHERE dsh_session_id = ?').run(id).changes)
-        addChanges(db.prepare('DELETE FROM managed_model_turns WHERE dsh_session_id = ?').run(id).changes)
-        addChanges(
-          db.prepare('DELETE FROM managed_model_failure_acknowledgements WHERE dsh_session_id = ?').run(id).changes,
-        )
-        addChanges(db.prepare('DELETE FROM managed_model_intents WHERE dsh_session_id = ?').run(id).changes)
-        addChanges(db.prepare('DELETE FROM mode_intents WHERE dsh_session_id = ?').run(id).changes)
-        addChanges(db.prepare('DELETE FROM confirmed_modes WHERE dsh_session_id = ?').run(id).changes)
-        addChanges(db.prepare('DELETE FROM option_snapshots WHERE dsh_session_id = ?').run(id).changes)
-        addChanges(db.prepare('DELETE FROM recovery_states WHERE dsh_session_id = ?').run(id).changes)
-        addChanges(db.prepare('DELETE FROM native_fork_sources WHERE dsh_session_id = ?').run(id).changes)
-        addChanges(db.prepare('DELETE FROM dispatch_ledger WHERE dsh_session_id = ?').run(id).changes)
-        // Incoming drafts and independent session receipts are shared with their still-live source.
-        addChanges(
-          db
-            .prepare(
-              "DELETE FROM session_handoffs WHERE source=? AND destination IS NULL AND json_extract(payload,'$.phase') IN ('completed','cancelled')",
-            )
-            .run(id).changes,
-        )
-        addChanges(
-          db
-            .prepare('DELETE FROM archive_deletions WHERE dsh_session_id=? AND binding=?')
-            .run(id, stableStringify(expected)).changes,
-        )
-        addChanges(db.prepare('DELETE FROM bindings WHERE dsh_session_id = ?').run(id).changes)
-        return count
-      })
+      const deletedRows = this.transaction(() =>
+        purgeArchiveRecords(db, sessionId, stableStringify(expected), () => this.canArchive(sessionId, expected)),
+      )
       if (deletedRows > 0) {
         this.activity.dropSessionSubscribers(sessionId)
       }

@@ -64,29 +64,26 @@ it('delivers finish before the parent projection barrier and drains its final Ac
     }
     return await upsert(row)
   })
-  const adapter = new AcpProfileAdapter(
-    'claude',
-    () => ({ name: 'Claude', command: 'fixture', args: [], env: {}, runtime: 'claude' }),
-    { ok: true, seam: undefined as never },
-    () => session,
-    {
+  const adapter = new AcpProfileAdapter({
+    profileId: 'claude',
+    readConfig: () => ({ name: 'Claude', command: 'fixture', args: [], env: {}, runtime: 'claude' }),
+    subprocess: { ok: true, seam: undefined as never },
+    sessionOf: () => session,
+    ledgerStore: {
       begin: (row) => sidecar.beginDispatch(row),
       settle: (id, key) => sidecar.settleDispatch(id as never, key),
       read: (id, key) => sidecar.readDispatch(id as never, key),
     },
-    undefined,
-    () => runtime,
+    runtimeFactory: () => runtime,
     sidecar,
-    undefined,
-    undefined,
-    async (operation) => {
+    projectExternalDelegation: async (operation) => {
       await operation(async () => {
         projected.resolve()
         await releaseProjection.promise
         return 'child-session'
       })
     },
-  )
+  })
   let closing: Promise<void> | undefined
   try {
     const chunks = []

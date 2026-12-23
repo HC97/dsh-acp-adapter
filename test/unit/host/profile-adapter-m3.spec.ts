@@ -108,16 +108,15 @@ describe('M3a binding-first ACP provider', () => {
       content: [{ type: 'text', text: 'The user approved this handoff document.' }],
     })
     const live = Object.assign(session(message), { transferLocation: location })
-    const adapter = new AcpProfileAdapter(
-      'test',
-      profile,
-      seam(),
-      () => live,
-      ledgerFor(sidecar),
-      undefined,
-      runtimeFactory({ starts: 0, restores: 0, prompts: 0 }),
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: () => live,
+      ledgerStore: ledgerFor(sidecar),
+      runtimeFactory: runtimeFactory({ starts: 0, restores: 0, prompts: 0 }),
       sidecar,
-    )
+    })
     try {
       const stream = new AssistantStreamAccumulator()
       let received = false
@@ -154,16 +153,15 @@ describe('M3a binding-first ACP provider', () => {
     })
     const records = { starts: 0, prompts: 0, restores: 0 }
     const factory = vi.fn(runtimeFactory(records))
-    const adapter = new AcpProfileAdapter(
-      'test',
-      profile,
-      { ok: true, seam: { localExecution: true } as never },
-      () => live,
-      ledgerFor(sidecar),
-      undefined,
-      factory,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: profile,
+      subprocess: { ok: true, seam: { localExecution: true } as never },
+      sessionOf: () => live,
+      ledgerStore: ledgerFor(sidecar),
+      runtimeFactory: factory,
       sidecar,
-    )
+    })
     try {
       await drain(adapter.stream(request('directory-binding', message)))
       expect(factory.mock.calls[0]?.[0]).toMatchObject({ cwd: fs.realpathSync.native(work) })
@@ -212,16 +210,15 @@ describe('M3a binding-first ACP provider', () => {
     const message = user('hello')
     const live = withSessionFacts({ ...session(message), workingDirectory: undefined })
     const factory = vi.fn(runtimeFactory({ starts: 0, prompts: 0, restores: 0 }))
-    const adapter = new AcpProfileAdapter(
-      'test',
-      profile,
-      seam(),
-      () => live,
-      ledgerFor(sidecar),
-      undefined,
-      factory,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: () => live,
+      ledgerStore: ledgerFor(sidecar),
+      runtimeFactory: factory,
       sidecar,
-    )
+    })
     try {
       await expect(drain(adapter.stream(request('directory-missing', message)))).rejects.toMatchObject({
         code: 'ACP_SESSION_CWD_UNAVAILABLE',
@@ -247,14 +244,13 @@ describe('M3a binding-first ACP provider', () => {
     })
     const start = vi.fn(async () => undefined)
     const prompt = vi.fn(async () => ({ stopReason: 'end_turn' }) as never)
-    const adapter = new AcpProfileAdapter(
-      'test',
-      profile,
-      seam(),
-      () => live,
-      ledgerFor(sidecar),
-      undefined,
-      () => ({
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: () => live,
+      ledgerStore: ledgerFor(sidecar),
+      runtimeFactory: () => ({
         initialize: async () => {
           effective = root
         },
@@ -263,7 +259,7 @@ describe('M3a binding-first ACP provider', () => {
         close: async () => undefined,
       }),
       sidecar,
-    )
+    })
     try {
       await expect(drain(adapter.stream(request('directory-race', message)))).rejects.toMatchObject({
         code: 'ACP_RECONCILIATION_REQUIRED',
@@ -287,7 +283,14 @@ describe('M3a binding-first ACP provider', () => {
   ] as const)('rejects %s before touching a conversation', async (purpose, guidance) => {
     const lookup = vi.fn(() => undefined)
     const startRuntime = vi.fn(runtimeFactory({ starts: 0, prompts: 0, restores: 0 }))
-    const adapter = new AcpProfileAdapter('test', profile, seam(), lookup, new Ledger(), undefined, startRuntime)
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: lookup,
+      ledgerStore: new Ledger(),
+      runtimeFactory: startRuntime,
+    })
     try {
       // Optional DSH plugins extend the purpose map in their own packages.
       const options = { ...request('unrelated-session', user('hello')), purpose } as GenerateOptions
@@ -306,15 +309,14 @@ describe('M3a binding-first ACP provider', () => {
     const records = { starts: 0, prompts: 0, restores: 0 }
     const message = user('hello')
     const live = session(message)
-    const adapter = new AcpProfileAdapter(
-      'test',
-      profile,
-      seam(),
-      () => live,
-      new Ledger(),
-      undefined,
-      runtimeFactory(records),
-    )
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: () => live,
+      ledgerStore: new Ledger(),
+      runtimeFactory: runtimeFactory(records),
+    })
     await expect(drain(adapter.stream(request('no-sidecar', message)))).rejects.toMatchObject({
       code: 'ACP_BINDING_UNAVAILABLE',
     })
@@ -335,16 +337,15 @@ describe('M3a binding-first ACP provider', () => {
       writeRecoveryState: async () => undefined,
     } as unknown as AcpSidecar
     const message = user('hello')
-    const adapter = new AcpProfileAdapter(
-      'test',
-      profile,
-      seam(),
-      () => session(message),
-      new Ledger(),
-      undefined,
-      runtimeFactory(records),
-      broken,
-    )
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: () => session(message),
+      ledgerStore: new Ledger(),
+      runtimeFactory: runtimeFactory(records),
+      sidecar: broken,
+    })
     await expect(drain(adapter.stream(request('binding-failure', message)))).rejects.toMatchObject({
       code: 'ACP_BINDING_PERSIST_FAILED',
     })
@@ -369,16 +370,15 @@ describe('M3a binding-first ACP provider', () => {
           return event
         },
       })
-      const adapter = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        () => liveSession,
-        ledgerFor(sidecar),
-        undefined,
-        runtimeFactory(records),
+      const adapter = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: () => liveSession,
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: runtimeFactory(records),
         sidecar,
-      )
+      })
       await drain(adapter.stream(request('custom-permission', message)))
       expect(events.slice(0, 2)).toEqual(session(message).events)
       expect(events.slice(2)).toEqual([])
@@ -406,16 +406,15 @@ describe('M3a binding-first ACP provider', () => {
       const { sidecar, root } = sidecarAt()
       const config = () => ({ ...profile(), ...(runtime === undefined ? {} : { runtime }) })
       const message = user('first')
-      const initial = new AcpProfileAdapter(
-        'test',
-        config,
-        seam(),
-        () => session(message),
-        ledgerFor(sidecar),
-        undefined,
-        runtimeFactory({ starts: 0, prompts: 0, restores: 0 }),
+      const initial = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: config,
+        subprocess: seam(),
+        sessionOf: () => session(message),
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: runtimeFactory({ starts: 0, prompts: 0, restores: 0 }),
         sidecar,
-      )
+      })
       let restarted: AcpProfileAdapter | undefined
       try {
         await drain(initial.stream(request('upgrade', message)))
@@ -434,16 +433,15 @@ describe('M3a binding-first ACP provider', () => {
           expect(binding.agentSessionId).toBe(legacy.agentSessionId)
           return 'resumed' as const
         })
-        restarted = new AcpProfileAdapter(
-          'test',
-          config,
-          seam(),
-          () => session(next),
-          ledgerFor(sidecar),
-          undefined,
-          () => ({ ...runtimeFactory(records)({}), restore }),
+        restarted = new AcpProfileAdapter({
+          profileId: 'test',
+          readConfig: config,
+          subprocess: seam(),
+          sessionOf: () => session(next),
+          ledgerStore: ledgerFor(sidecar),
+          runtimeFactory: () => ({ ...runtimeFactory(records)({}), restore }),
           sidecar,
-        )
+        })
         await drain(restarted.stream(request('upgrade', next)))
         expect(records).toEqual({ starts: 0, prompts: 1, restores: 1 })
         const after = await sidecar.readLatestBinding('upgrade' as never)
@@ -464,21 +462,20 @@ describe('M3a binding-first ACP provider', () => {
       const message = user('hello')
       const continuation = user('continue')
       let events: Array<{ type: string; seq: number; data: unknown }> = [...session(message).events]
-      const initial = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        () =>
+      const initial = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: () =>
           withSessionFacts({
             header: { cwd: os.tmpdir() },
             inheritedEventCount: 0,
             snapshotEvents: () => [...events],
           }),
-        ledgerFor(sidecar),
-        undefined,
-        runtimeFactory(first),
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: runtimeFactory(first),
         sidecar,
-      )
+      })
       await drain(initial.stream(request('restart-session', message)))
       expect(first.prompts).toBe(1)
       const initialBinding = await sidecar.readLatestBinding('restart-session' as never)
@@ -500,16 +497,15 @@ describe('M3a binding-first ACP provider', () => {
           return event
         },
       })
-      const restarted = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        () => liveSession,
-        ledgerFor(sidecar),
-        undefined,
-        runtimeFactory(second),
+      const restarted = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: () => liveSession,
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: runtimeFactory(second),
         sidecar,
-      )
+      })
       await drain(restarted.stream(request('restart-session', continuation)))
       expect(second.restores).toBe(1)
       expect(second.starts).toBe(0)
@@ -527,28 +523,26 @@ describe('M3a binding-first ACP provider', () => {
     try {
       const message = user('same step')
       const first = { starts: 0, prompts: 0, restores: 0 }
-      const initial = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        () => session(message),
-        ledgerFor(sidecar),
-        undefined,
-        runtimeFactory(first),
+      const initial = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: () => session(message),
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: runtimeFactory(first),
         sidecar,
-      )
+      })
       await drain(initial.stream(request('same-step', message)))
       const second = { starts: 0, prompts: 0, restores: 0 }
-      const restarted = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        () => session(message),
-        ledgerFor(sidecar),
-        undefined,
-        runtimeFactory(second),
+      const restarted = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: () => session(message),
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: runtimeFactory(second),
         sidecar,
-      )
+      })
       await expect(drain(restarted.stream(request('same-step', message)))).rejects.toMatchObject({
         code: 'ACP_RECOVERY_REQUIRED',
       })
@@ -568,21 +562,20 @@ describe('M3a binding-first ACP provider', () => {
       const secondMessage = user('second')
       let events = session(firstMessage).events
       const first = { starts: 0, prompts: 0, restores: 0 }
-      const initial = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        () =>
+      const initial = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: () =>
           withSessionFacts({
             header: { cwd: os.tmpdir() },
             inheritedEventCount: 0,
             snapshotEvents: () => [...events],
           }),
-        ledgerFor(sidecar),
-        undefined,
-        runtimeFactory(first),
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: runtimeFactory(first),
         sidecar,
-      )
+      })
       await drain(initial.stream(request('continuation', firstMessage)))
       events = [
         ...events,
@@ -590,21 +583,20 @@ describe('M3a binding-first ACP provider', () => {
         { type: 'user/message', seq: 4, data: secondMessage },
       ]
       const second = { starts: 0, prompts: 0, restores: 0 }
-      const restarted = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        () =>
+      const restarted = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: () =>
           withSessionFacts({
             header: { cwd: os.tmpdir() },
             inheritedEventCount: 0,
             snapshotEvents: () => [...events],
           }),
-        ledgerFor(sidecar),
-        undefined,
-        runtimeFactory(second),
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: runtimeFactory(second),
         sidecar,
-      )
+      })
       await drain(restarted.stream(request('continuation', secondMessage)))
       expect(second.restores).toBe(1)
       expect(second.prompts).toBe(1)
@@ -621,21 +613,20 @@ describe('M3a binding-first ACP provider', () => {
       const continuation = user('continue')
       let events = session(message).events
       const first = { starts: 0, prompts: 0, restores: 0 }
-      const initial = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        () =>
+      const initial = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: () =>
           withSessionFacts({
             header: { cwd: os.tmpdir() },
             inheritedEventCount: 0,
             snapshotEvents: () => [...events],
           }),
-        ledgerFor(sidecar),
-        undefined,
-        runtimeFactory(first),
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: runtimeFactory(first),
         sidecar,
-      )
+      })
       await drain(initial.stream(request('load-session', message)))
       const second = { starts: 0, prompts: 0, restores: 0 }
       events = [
@@ -643,19 +634,18 @@ describe('M3a binding-first ACP provider', () => {
         { type: 'step/start', seq: 3, data: { turn: 2, step: 0 } },
         { type: 'user/message', seq: 4, data: continuation },
       ]
-      const loaded = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        () =>
+      const loaded = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: () =>
           withSessionFacts({
             header: { cwd: os.tmpdir() },
             inheritedEventCount: 0,
             snapshotEvents: () => [...events],
           }),
-        ledgerFor(sidecar),
-        undefined,
-        () => ({
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: () => ({
           acpSessionId: 'agent-session-1',
           agentInfo: { name: 'fake-agent', version: '1' },
           agentCapabilities: { loadSession: true },
@@ -677,7 +667,7 @@ describe('M3a binding-first ACP provider', () => {
           close: async () => undefined,
         }),
         sidecar,
-      )
+      })
       await drain(loaded.stream(request('load-session', continuation)))
       expect(second.restores).toBe(1)
       const audit = await sidecar.list('load-session' as never)
@@ -700,28 +690,26 @@ describe('M3a binding-first ACP provider', () => {
     try {
       const first = { starts: 0, prompts: 0, restores: 0 }
       const message = user('hello')
-      const initial = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        () => session(message),
-        ledgerFor(sidecar),
-        undefined,
-        runtimeFactory(first),
+      const initial = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: () => session(message),
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: runtimeFactory(first),
         sidecar,
-      )
+      })
       await drain(initial.stream(request('lost-session', message)))
       const second = { starts: 0, prompts: 0, restores: 0 }
-      const restarted = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        () => session(message),
-        ledgerFor(sidecar),
-        undefined,
-        runtimeFactory(second, new Error('session not found')),
+      const restarted = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: () => session(message),
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: runtimeFactory(second, new Error('session not found')),
         sidecar,
-      )
+      })
       await expect(drain(restarted.stream(request('lost-session', message)))).rejects.toMatchObject({
         code: 'ACP_SESSION_NOT_FOUND',
       })
@@ -739,14 +727,13 @@ describe('M3a binding-first ACP provider', () => {
       const records = { starts: 0, prompts: 0, restores: 0 }
       const message = user('hello')
       const live = session(message)
-      const adapter = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        () => live,
-        ledgerFor(sidecar),
-        undefined,
-        () => ({
+      const adapter = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: () => live,
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: () => ({
           acpSessionId: 'agent-session-1',
           agentInfo: { name: 'fake-agent', version: '1' },
           protocolVersion: 1,
@@ -760,7 +747,7 @@ describe('M3a binding-first ACP provider', () => {
           close: async () => undefined,
         }),
         sidecar,
-      )
+      })
       await expect(drain(adapter.stream(request('unknown-outcome', message)))).rejects.toThrow('transport closed')
       expect((await sidecar.readRecoveryState('unknown-outcome' as never))?.kind).toBe('outcome-unknown')
       await expect(drain(adapter.stream(request('unknown-outcome', message)))).rejects.toMatchObject({
@@ -769,16 +756,15 @@ describe('M3a binding-first ACP provider', () => {
       expect(records.prompts).toBe(1)
       await adapter.rebindBlank('unknown-outcome')
       const rebound = { starts: 0, prompts: 0, restores: 0 }
-      const blank = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        () => session(message),
-        ledgerFor(sidecar),
-        undefined,
-        runtimeFactory(rebound),
+      const blank = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: () => session(message),
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: runtimeFactory(rebound),
         sidecar,
-      )
+      })
       await drain(blank.stream(request('unknown-outcome', message)))
       expect(rebound.prompts).toBe(1)
       const reboundBinding = await sidecar.readLatestBinding('unknown-outcome' as never)
@@ -836,20 +822,19 @@ describe('M3a binding-first ACP provider', () => {
         },
         close: async () => undefined,
       }
-      const adapter = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        () =>
+      const adapter = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: () =>
           withSessionFacts({ header: { cwd: os.tmpdir() }, inheritedEventCount: 0, snapshotEvents: () => [...events] }),
-        ledgerFor(sidecar),
-        undefined,
-        () => {
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: () => {
           factoryCalls += 1
           return runtime
         },
         sidecar,
-      )
+      })
       const controller = new AbortController()
       const iterator = adapter
         .stream({ ...request('cancel-return', firstMessage), signal: controller.signal })
@@ -917,14 +902,13 @@ describe('M3a binding-first ACP provider', () => {
       const lookup: string[] = []
       const counts = { starts: 0, prompts: 0, restores: 0 }
       const makeAdapter = () =>
-        new AcpProfileAdapter(
-          'test',
-          profile,
-          seam(),
-          () => live,
-          ledgerFor(sidecar),
-          undefined,
-          () => ({
+        new AcpProfileAdapter({
+          profileId: 'test',
+          readConfig: profile,
+          subprocess: seam(),
+          sessionOf: () => live,
+          ledgerStore: ledgerFor(sidecar),
+          runtimeFactory: () => ({
             ...runtimeFactory(counts)(undefined),
             restore: async (bound) => {
               lookup.push(bound.agentSessionId)
@@ -944,7 +928,7 @@ describe('M3a binding-first ACP provider', () => {
             },
           }),
           sidecar,
-        )
+        })
       let adapter = makeAdapter()
       try {
         await drain(adapter.stream(request(id, first)))
@@ -999,14 +983,13 @@ describe('M3a binding-first ACP provider', () => {
     const live = session(first)
     const effect = path.join(root, 'effects.txt')
     const counts = { starts: 0, restores: 0, prompts: 0 }
-    const adapter = new AcpProfileAdapter(
-      'test',
-      profile,
-      seam(),
-      () => live,
-      ledgerFor(sidecar),
-      undefined,
-      () => ({
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: () => live,
+      ledgerStore: ledgerFor(sidecar),
+      runtimeFactory: () => ({
         ...runtimeFactory(counts)(undefined),
         prompt: async () => {
           fs.appendFileSync(effect, 'append\n')
@@ -1014,7 +997,7 @@ describe('M3a binding-first ACP provider', () => {
         },
       }),
       sidecar,
-    )
+    })
     try {
       await expect(drain(adapter.stream(request(id, first)))).rejects.toMatchObject({ code: 'ACP_AUTH_REQUIRED' })
       expect(await sidecar.readRecoveryState(id)).toMatchObject({ kind: 'outcome-unknown', cause: 'auth-required' })
@@ -1048,14 +1031,13 @@ describe('M3a binding-first ACP provider', () => {
       const restored: string[] = []
       const counters = { starts: 0, prompts: 0, restores: 0 }
       const createAdapter = () =>
-        new AcpProfileAdapter(
-          'test',
-          profile,
-          seam(),
-          () => live,
-          ledgerFor(sidecar),
-          undefined,
-          () => ({
+        new AcpProfileAdapter({
+          profileId: 'test',
+          readConfig: profile,
+          subprocess: seam(),
+          sessionOf: () => live,
+          ledgerStore: ledgerFor(sidecar),
+          runtimeFactory: () => ({
             ...runtimeFactory(counters)({}),
             restore: async (binding) => {
               restored.push(binding.agentSessionId)
@@ -1071,17 +1053,9 @@ describe('M3a binding-first ACP provider', () => {
             },
           }),
           sidecar,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          im.ctx,
+          hostRoot: im.ctx,
           continuity,
-        )
+        })
       let adapter = createAdapter()
       try {
         await expect(drain(adapter.stream(request(id, im.originalInput)))).rejects.toMatchObject({ code: 'ACP_CRASH' })
@@ -1154,14 +1128,13 @@ describe('M3a binding-first ACP provider', () => {
     const controller = new AbortController()
     let runtimeId = originalId
     let originalAvailable = result !== 'missing'
-    const adapter = new AcpProfileAdapter(
-      'test',
-      profile,
-      seam(),
-      () => live,
-      ledgerFor(sidecar),
-      undefined,
-      () => ({
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: () => live,
+      ledgerStore: ledgerFor(sidecar),
+      runtimeFactory: () => ({
         ...runtimeFactory(records)(undefined),
         agentCapabilities: result === 'unsupported' ? {} : { loadSession: true },
         get acpSessionId() {
@@ -1189,7 +1162,7 @@ describe('M3a binding-first ACP provider', () => {
         },
       }),
       sidecar,
-    )
+    })
     const id = 'continue-disconnected' as never
     try {
       await expect(drain(adapter.stream(request(id, first)))).rejects.toMatchObject({ code: 'ACP_CRASH' })
@@ -1304,14 +1277,13 @@ describe('M3a binding-first ACP provider', () => {
       let failHandshake = true
       let failLoads = true
       const controller = new AbortController()
-      const adapter = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        () => live,
-        ledgerFor(sidecar),
-        undefined,
-        () => ({
+      const adapter = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: () => live,
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: () => ({
           ...runtimeFactory(records)(undefined),
           initialize: async () => {
             if (inputs.length && failHandshake) {
@@ -1335,7 +1307,7 @@ describe('M3a binding-first ACP provider', () => {
           },
         }),
         sidecar,
-      )
+      })
       try {
         await expect(drain(adapter.stream(request(id, first)))).rejects.toMatchObject({ code: 'ACP_CRASH' })
         const interrupted = await sidecar.readRecoveryState(id)
@@ -1433,16 +1405,15 @@ describe('M3a binding-first ACP provider', () => {
     })
     const live = session(message)
     const createRuntime = vi.fn(runtimeFactory({ starts: 0, restores: 0, prompts: 0 }))
-    const adapter = new AcpProfileAdapter(
-      'test',
-      profile,
-      seam(),
-      () => live,
-      ledgerFor(reopened),
-      undefined,
-      createRuntime,
-      reopened,
-    )
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: () => live,
+      ledgerStore: ledgerFor(reopened),
+      runtimeFactory: createRuntime,
+      sidecar: reopened,
+    })
     try {
       expect(await reopened.readRecoveryState(id)).toBeUndefined()
       await expect(drain(adapter.stream(request(id, message)))).rejects.toMatchObject({ code: 'ACP_RECOVERY_REQUIRED' })
@@ -1473,14 +1444,13 @@ describe('M3a binding-first ACP provider', () => {
       const inputs: unknown[] = []
       const records = { starts: 0, restores: 0, prompts: 0 }
       const createAdapter = () =>
-        new AcpProfileAdapter(
-          'test',
-          profile,
-          seam(),
-          () => live,
-          ledgerFor(sidecar),
-          undefined,
-          () => ({
+        new AcpProfileAdapter({
+          profileId: 'test',
+          readConfig: profile,
+          subprocess: seam(),
+          sessionOf: () => live,
+          ledgerStore: ledgerFor(sidecar),
+          runtimeFactory: () => ({
             ...runtimeFactory(records)(undefined),
             prompt: async (content) => {
               inputs.push(content)
@@ -1489,7 +1459,7 @@ describe('M3a binding-first ACP provider', () => {
             },
           }),
           sidecar,
-        )
+        })
       let adapter = createAdapter()
       const keyOf = (message: UserMessage) =>
         acpCanonicalHash16({
@@ -1561,16 +1531,15 @@ describe('M3a binding-first ACP provider', () => {
       const live = session(message)
       let current = profile()
       const records = { starts: 0, prompts: 0, restores: 0 }
-      const adapter = new AcpProfileAdapter(
-        'test',
-        () => current,
-        seam(),
-        () => live,
-        ledgerFor(sidecar),
-        undefined,
-        runtimeFactory(records),
+      const adapter = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: () => current,
+        subprocess: seam(),
+        sessionOf: () => live,
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: runtimeFactory(records),
         sidecar,
-      )
+      })
       await drain(adapter.stream(request('generation-retry', message)))
       current = { ...profile(), args: ['changed'] }
       await expect(drain(adapter.stream(request('generation-retry', message)))).rejects.toMatchObject({
@@ -1591,30 +1560,28 @@ describe('M3a binding-first ACP provider', () => {
     try {
       const message = user('hello')
       const live = session(message)
-      const first = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        () => live,
-        ledgerFor(sidecar),
-        undefined,
-        runtimeFactory({ starts: 0, prompts: 0, restores: 0 }),
+      const first = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: () => live,
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: runtimeFactory({ starts: 0, prompts: 0, restores: 0 }),
         sidecar,
-      )
+      })
       await drain(first.stream(request('rebind-session', message)))
       await first.rebindBlank('rebind-session')
       expect((await sidecar.readLatestBinding('rebind-session' as never))?.status).toBe('ok')
       const second = { starts: 0, prompts: 0, restores: 0 }
-      const rebound = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        () => session(message),
-        ledgerFor(sidecar),
-        undefined,
-        runtimeFactory(second),
+      const rebound = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: () => session(message),
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: runtimeFactory(second),
         sidecar,
-      )
+      })
       await drain(rebound.stream(request('rebind-session', message)))
       expect(second.starts).toBe(1)
       expect(second.restores).toBe(0)
@@ -1672,14 +1639,13 @@ describe('M3a binding-first ACP provider', () => {
     let failStart = false
     const restore = vi.fn(async () => 'resumed' as const)
     const createAdapter = () =>
-      new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        () => live,
-        ledgerFor(sidecar),
-        undefined,
-        () => {
+      new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: () => live,
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: () => {
           let remote = `remote-${String(++runtimeCount)}`
           return {
             get acpSessionId() {
@@ -1711,7 +1677,7 @@ describe('M3a binding-first ACP provider', () => {
           }
         },
         sidecar,
-      )
+      })
     let adapter = createAdapter()
     const send = (messages: GenerateOptions['messages']) =>
       drain(
@@ -1797,16 +1763,15 @@ describe('runtime failure and host disposal ownership', () => {
         writeRecoveryState: async () => {},
       } as unknown as AcpSidecar
       const message = user('hello')
-      const subject = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        () => session(message),
-        new Ledger(),
-        undefined,
-        factory,
+      const subject = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: () => session(message),
+        ledgerStore: new Ledger(),
+        runtimeFactory: factory,
         sidecar,
-      )
+      })
       for (let i = 0; i < 2; i++) await expect(drain(subject.stream(request('gate', message)))).rejects.toThrow()
       expect(factory).toHaveBeenCalledTimes(2)
       expect(initialize).toHaveBeenCalledTimes(2)
@@ -1822,16 +1787,15 @@ describe('runtime failure and host disposal ownership', () => {
     async (key) => {
       const { sidecar, root } = sidecarAt()
       const message = user('first')
-      const initial = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        () => session(message),
-        ledgerFor(sidecar),
-        undefined,
-        runtimeFactory({ starts: 0, prompts: 0, restores: 0 }),
+      const initial = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: () => session(message),
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: runtimeFactory({ starts: 0, prompts: 0, restores: 0 }),
         sidecar,
-      )
+      })
       let restarted: AcpProfileAdapter | undefined
       try {
         vi.stubEnv(key === 'legacy' ? 'HOME' : key, '/test/home-a')
@@ -1862,16 +1826,15 @@ describe('runtime failure and host disposal ownership', () => {
           records = { starts: 0, prompts: 0, restores: 0 }
         const close = vi.fn(async () => {})
         const factory = () => ({ ...runtimeFactory(records)({}), initialize: async () => {}, close })
-        restarted = new AcpProfileAdapter(
-          'test',
-          profile,
-          seam(),
-          () => session(next),
-          ledgerFor(sidecar),
-          undefined,
-          factory,
+        restarted = new AcpProfileAdapter({
+          profileId: 'test',
+          readConfig: profile,
+          subprocess: seam(),
+          sessionOf: () => session(next),
+          ledgerStore: ledgerFor(sidecar),
+          runtimeFactory: factory,
           sidecar,
-        )
+        })
         await expect(drain(restarted.stream(request('drift', next)))).rejects.toMatchObject({
           code: 'ACP_RECONCILIATION_REQUIRED',
         })
@@ -1907,16 +1870,15 @@ describe('runtime failure and host disposal ownership', () => {
         const raw = id === 'owned' ? current : other
         return wrapped ? Object.assign(Object.create(raw), { identity: raw }) : raw
       }
-      const subject = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        readSession,
-        ledgerFor(sidecar),
-        undefined,
-        factory,
+      const subject = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: readSession,
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: factory,
         sidecar,
-      )
+      })
       try {
         await drain(subject.stream(request('owned', message)))
         const next = user('second')
@@ -1956,16 +1918,15 @@ describe('recovery operation ownership', () => {
     const live = withSessionFacts({ ...session(message), id: 'recovery-owner' })
     let current = live
     const records = { starts: 0, prompts: 0, restores: 0 }
-    const initial = new AcpProfileAdapter(
-      'test',
-      profile,
-      seam(),
-      () => live,
-      ledgerFor(sidecar),
-      undefined,
-      runtimeFactory(records),
+    const initial = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: () => live,
+      ledgerStore: ledgerFor(sidecar),
+      runtimeFactory: runtimeFactory(records),
       sidecar,
-    )
+    })
     await drain(initial.stream(request(live.id, message)))
     await initial.close()
     await sidecar.writeRecoveryState({
@@ -1978,26 +1939,16 @@ describe('recovery operation ownership', () => {
     const continuity = new AcpHostContinuity()
     const runtime = runtimeFactory(records)({})
     const factory = vi.fn(() => runtime)
-    const subject = new AcpProfileAdapter(
-      'test',
-      profile,
-      seam(),
-      () => current,
-      ledgerFor(sidecar),
-      undefined,
-      factory,
+    const subject = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: () => current,
+      ledgerStore: ledgerFor(sidecar),
+      runtimeFactory: factory,
       sidecar,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
       continuity,
-    )
+    })
     return {
       sidecar,
       live,
@@ -2216,27 +2167,25 @@ it('does not resurrect an explicitly retried runtime after its host session is d
   const message = user('original'),
     live = withSessionFacts({ ...session(message), id: 'retry-disposed' })
   const records = { starts: 0, prompts: 0, restores: 0 }
-  const initial = new AcpProfileAdapter(
-    'test',
-    profile,
-    seam(),
-    () => live,
-    ledgerFor(sidecar),
-    undefined,
-    runtimeFactory(records),
+  const initial = new AcpProfileAdapter({
+    profileId: 'test',
+    readConfig: profile,
+    subprocess: seam(),
+    sessionOf: () => live,
+    ledgerStore: ledgerFor(sidecar),
+    runtimeFactory: runtimeFactory(records),
     sidecar,
-  )
+  })
   const entered = Promise.withResolvers<void>(),
     finish = Promise.withResolvers<void>()
   const close = vi.fn(async () => {})
-  const subject = new AcpProfileAdapter(
-    'test',
-    profile,
-    seam(),
-    () => Object.assign(Object.create(live), { identity: live }),
-    ledgerFor(sidecar),
-    undefined,
-    () => ({
+  const subject = new AcpProfileAdapter({
+    profileId: 'test',
+    readConfig: profile,
+    subprocess: seam(),
+    sessionOf: () => Object.assign(Object.create(live), { identity: live }),
+    ledgerStore: ledgerFor(sidecar),
+    runtimeFactory: () => ({
       ...runtimeFactory(records)({}),
       close,
       restore: async () => {
@@ -2246,7 +2195,7 @@ it('does not resurrect an explicitly retried runtime after its host session is d
       },
     }),
     sidecar,
-  )
+  })
   try {
     await drain(initial.stream(request(live.id, message)))
     await initial.close()
@@ -2280,14 +2229,13 @@ it('does not evict a replacement runtime when an older initialization fails late
     newClose = vi.fn(async () => {})
   let created = 0
   const records = { starts: 0, prompts: 0, restores: 0 }
-  const subject = new AcpProfileAdapter(
-    'test',
-    profile,
-    seam(),
-    () => live,
-    ledgerFor(sidecar),
-    undefined,
-    () => ({
+  const subject = new AcpProfileAdapter({
+    profileId: 'test',
+    readConfig: profile,
+    subprocess: seam(),
+    sessionOf: () => live,
+    ledgerStore: ledgerFor(sidecar),
+    runtimeFactory: () => ({
       ...runtimeFactory(records)({}),
       ...(created++ === 0
         ? {
@@ -2301,7 +2249,7 @@ it('does not evict a replacement runtime when an older initialization fails late
         : { initialize: async () => {}, close: newClose }),
     }),
     sidecar,
-  )
+  })
   try {
     const pending = drain(subject.stream(request(live.id, first)))
     const rejected = expect(pending).rejects.toThrow('old initialization failed')
@@ -2374,7 +2322,15 @@ describe('durable Team member modes', () => {
         snapshotEvents: () => events,
       })
       const create = () =>
-        new AcpProfileAdapter('test', profile, seam(), () => live, ledgerFor(sidecar), undefined, factory, sidecar)
+        new AcpProfileAdapter({
+          profileId: 'test',
+          readConfig: profile,
+          subprocess: seam(),
+          sessionOf: () => live,
+          ledgerStore: ledgerFor(sidecar),
+          runtimeFactory: factory,
+          sidecar,
+        })
       let adapter = create()
       try {
         await drain(adapter.stream(request('member-mode', message)))
@@ -2469,26 +2425,17 @@ describe('DSH history continuation on the ordinary send path', () => {
       historyContinuationGuard: async () => () => visible,
     })
     const build = (factory: () => AcpProfileRuntime) =>
-      new AcpProfileAdapter(
-        'test',
-        profile,
-        { ok: true, seam: { localExecution: scenario !== 'unidentified-host' } as never },
-        () => live,
-        ledgerFor(sidecar),
-        undefined,
-        factory,
+      new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: { ok: true, seam: { localExecution: scenario !== 'unidentified-host' } as never },
+        sessionOf: () => live,
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: factory,
         sidecar,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        im?.ctx,
+        hostRoot: im?.ctx,
         continuity,
-      )
+      })
     const first = build(() => ({
       ...runtimeFactory({ starts: 0, prompts: 0, restores: 0 })({}),
       prompt: async (_content, update) => {

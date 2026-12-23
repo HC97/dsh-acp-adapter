@@ -52,18 +52,17 @@ async function fixture(fork: boolean, duringPrompt: boolean, connected = true) {
   } as unknown as Agent
   const calls: { kind: string; cwd: string; parent?: string; input?: unknown }[] = []
   let runtimeCount = 0
-  const adapter = new AcpProfileAdapter(
-    'direct',
-    () => ({ name: 'Direct directory fixture', command: 'unused', args: [], env: {} }),
-    { ok: true, seam: undefined as never },
-    () => acpSessionView(ctx, session),
-    {
+  const adapter = new AcpProfileAdapter({
+    profileId: 'direct',
+    readConfig: () => ({ name: 'Direct directory fixture', command: 'unused', args: [], env: {} }),
+    subprocess: { ok: true, seam: undefined as never },
+    sessionOf: () => acpSessionView(ctx, session),
+    ledgerStore: {
       begin: (record) => sidecar.beginDispatch(record),
       settle: (id, key) => sidecar.settleDispatch(id as never, key),
       read: (id, key) => sidecar.readDispatch(id as never, key),
     },
-    undefined,
-    (launch) => {
+    runtimeFactory: (launch) => {
       const ordinal = ++runtimeCount
       let id = ordinal === 1 ? 'original-agent' : undefined
       const runtime: AcpProfileRuntime = {
@@ -107,7 +106,7 @@ async function fixture(fork: boolean, duringPrompt: boolean, connected = true) {
       return runtime
     },
     sidecar,
-  )
+  })
   const request = (turn: number) => {
     const message = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: `Input ${turn}` }] })
     session.append('turn/start', { turn })

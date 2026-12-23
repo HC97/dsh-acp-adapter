@@ -68,20 +68,13 @@ describe('production process warning routing', () => {
   it('connects the installed profile default probe to the structured Host logger', async () => {
     probeWarning()
     const log = vi.fn()
-    const adapter = new AcpProfileAdapter(
-      'custom',
-      () => config,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'custom',
+      readConfig: () => config,
       subprocess,
-      undefined,
-      { begin: async () => undefined, settle: async () => undefined, read: async () => undefined },
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
+      ledgerStore: { begin: async () => undefined, settle: async () => undefined, read: async () => undefined },
       log,
-    )
+    })
     try {
       await adapter.listModels('acp-custom')
       expect(log).toHaveBeenCalledWith(warning, {

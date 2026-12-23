@@ -23,7 +23,7 @@ import {
   type AcpProbeCacheEntry,
 } from './llm-stub.ts'
 import { acpSelectValues } from './session-controls.ts'
-import type { AcpProfileRuntime } from './profile-adapter.ts'
+import type { AcpProfileRuntime } from './profile-runtime.ts'
 
 export function snapshotProfile(profile: AcpStubAgentConfig | undefined): AcpStubAgentConfig | undefined {
   return profile === undefined ? undefined : { ...profile, args: [...profile.args], env: { ...profile.env } }

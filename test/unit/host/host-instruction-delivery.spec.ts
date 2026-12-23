@@ -124,16 +124,15 @@ async function fixture(activeText = 'B active', localCwd?: string) {
     },
     writeOptionSnapshot: async () => undefined,
   } as unknown as AcpSidecar
-  const adapter = new AcpProfileAdapter(
-    'test',
-    () => ({ name: 'Test', command: 'agent', args: ['acp'], env: {} }),
-    { ok: true, seam: { localExecution: localCwd !== undefined } as never },
-    () => view,
-    ledger,
-    undefined,
-    () => runtime,
+  const adapter = new AcpProfileAdapter({
+    profileId: 'test',
+    readConfig: () => ({ name: 'Test', command: 'agent', args: ['acp'], env: {} }),
+    subprocess: { ok: true, seam: { localExecution: localCwd !== undefined } as never },
+    sessionOf: () => view,
+    ledgerStore: ledger,
+    runtimeFactory: () => runtime,
     sidecar,
-  )
+  })
   await consume(adapter.stream(request('HOST_A')))
   admit(second, true)
   let stream = adapter.stream(request('HOST_B'))[Symbol.asyncIterator]()
@@ -204,6 +203,8 @@ it('compares steering with the current prompt and later confirmed injections', a
     const first = await f.steer('HOST_A')
     expect((await first.next()).value).toMatchObject({ type: 'text-delta', text: 'injected A' })
     expect(textOf(f.injected[0]!)).toContain('HOST_A')
+    expect(textOf(f.injected[0]!)).toContain('steering 2')
+    expect(textOf(f.injected[0]!)).not.toMatch(/completed A turn|ongoing B turn/)
     f.onInject(async () => {
       f.say('same A')
       f.finish.resolve({ stopReason: 'end_turn' })
@@ -211,6 +212,8 @@ it('compares steering with the current prompt and later confirmed injections', a
     })
     await consume(await f.steer('HOST_A'))
     expect(textOf(f.injected[1]!)).not.toContain('Current host instructions')
+    expect(textOf(f.injected[1]!)).toContain('steering 3')
+    expect(textOf(f.injected[1]!)).not.toMatch(/completed A turn|ongoing B turn|steering 2/)
     await consume(f.followup('HOST_A'))
     expect(textOf(f.sent.at(-1)!)).not.toContain('Current host instructions')
   } finally {

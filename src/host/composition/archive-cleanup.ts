@@ -18,7 +18,12 @@ import {
   acpLaunchFingerprint,
   acpLaunchFingerprintsCompatible,
 } from '../../domain/session/launch-fingerprint.ts'
-import type { AcpPurgeSessionResult, AcpSidecar, AcpBindingRecord } from '../../persistence/sidecar.ts'
+import type {
+  AcpPurgeSessionResult,
+  AcpArchiveStore,
+  AcpBindingStore,
+  AcpBindingRecord,
+} from '../../persistence/sidecar.ts'
 import { AcpClientConnection } from '../../protocol/v1/connection.ts'
 import { stopSubprocess } from '../../runtime/process/cleanup.ts'
 import type { SubprocessSeam, SubprocessSeamResolution } from '../../runtime/process/subprocess.ts'
@@ -181,16 +186,7 @@ export interface ArchiveCleanupAdapterLike {
   ): Promise<DeleteResult>
 }
 export interface ArchiveSessionCleanupDeps {
-  readonly sidecar: Pick<
-    AcpSidecar,
-    | 'readLatestBinding'
-    | 'archiveDeletionStatus'
-    | 'claimArchiveDeletion'
-    | 'confirmArchiveDeletion'
-    | 'purgeSession'
-    | 'listStoredSessionIds'
-    | 'vacuum'
-  >
+  readonly sidecar: AcpArchiveStore & Pick<AcpBindingStore, 'readLatestBinding'>
   readonly isEnabled: () => boolean
   readonly getProfile: (id: string) => AcpAgentConfig | undefined
   readonly getAdapter: (id: string) => ArchiveCleanupAdapterLike | undefined

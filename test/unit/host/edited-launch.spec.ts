@@ -98,23 +98,21 @@ async function fixture(scenario: string) {
     ],
   })
   const subprocess = await sharedTestSubprocess()
-  const subject = new AcpProfileAdapter(
-    'test',
-    () => profile,
-    {
+  const subject = new AcpProfileAdapter({
+    profileId: 'test',
+    readConfig: () => profile,
+    subprocess: {
       ok: true,
       seam: { ...subprocess.seam, ...(!scenario.startsWith('remote') && { localExecution: true as const }) },
     },
-    () => session,
-    {
+    sessionOf: () => session,
+    ledgerStore: {
       begin: (record, prior) => sidecar.beginDispatch(record as never, prior),
       settle: (session, key) => sidecar.settleDispatch(session as never, key),
       read: (session, key) => sidecar.readDispatch(session as never, key),
     },
-    undefined,
-    undefined,
     sidecar,
-  )
+  })
   const rpc = () =>
     existsSync(journal)
       ? readFileSync(journal, 'utf8')

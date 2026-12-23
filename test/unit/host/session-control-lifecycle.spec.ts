@@ -73,34 +73,26 @@ async function fixture(cold = false, runtimeKind?: 'codex' | 'antigravity') {
     close,
   }
   const makeAdapter = () =>
-    new AcpProfileAdapter(
-      'test',
-      () => ({
+    new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => ({
         name: 'Test',
         command: 'agent',
         args: [],
         env: runtimeKind ? { HOME: root } : {},
         ...(runtimeKind ? { runtime: runtimeKind } : {}),
       }),
-      { ok: true, seam: undefined as never },
-      () => session,
-      {
+      subprocess: { ok: true, seam: undefined as never },
+      sessionOf: () => session,
+      ledgerStore: {
         begin: (record) => sidecar.beginDispatch(record),
         settle: (id, key) => sidecar.settleDispatch(id as never, key),
         read: (id, key) => sidecar.readDispatch(id as never, key),
       },
-      undefined,
-      () => runtime,
+      runtimeFactory: () => runtime,
       sidecar,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      changed,
-    )
+      controlsChanged: changed,
+    })
   let adapter = makeAdapter()
   for await (const _ of adapter.stream(
     markAgentLoopRequest({

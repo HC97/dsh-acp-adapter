@@ -58,14 +58,13 @@ const durableSidecar = {
 async function captureActivity(update: object, publishPlan = vi.fn()) {
   const rows: AcpActivityInput[] = []
   const message = user('audit request')
-  const adapter = new AcpProfileAdapter(
-    'test',
-    () => profile(),
-    seam(),
-    () => Object.assign(session(message), { publishPlan }),
-    new Ledger(),
-    undefined,
-    () => ({
+  const adapter = new AcpProfileAdapter({
+    profileId: 'test',
+    readConfig: () => profile(),
+    subprocess: seam(),
+    sessionOf: () => Object.assign(session(message), { publishPlan }),
+    ledgerStore: new Ledger(),
+    runtimeFactory: () => ({
       acpSessionId: 'audit-session',
       start: async () => undefined,
       close: async () => undefined,
@@ -78,7 +77,7 @@ async function captureActivity(update: object, publishPlan = vi.fn()) {
         return { stopReason: 'end_turn' }
       },
     }),
-    {
+    sidecar: {
       ...durableSidecar,
       upsertActivity: async (row: AcpActivityInput) => {
         rows.push(row)
@@ -88,7 +87,7 @@ async function captureActivity(update: object, publishPlan = vi.fn()) {
         return { activity: { ...row, activitySeq: rows.length, revisionSeq: rows.length }, inserted: true }
       },
     } as never,
-  )
+  })
   for await (const chunk of adapter.stream(request('audit-session', [message]))) {
     void chunk
   }
@@ -103,14 +102,13 @@ async function finishWithoutVisibleText(
   locale?: string,
 ) {
   const message = user('delegate and report')
-  const adapter = new AcpProfileAdapter(
-    'test',
-    () => profile(),
-    seam(),
-    () => session(message),
-    new Ledger(),
-    undefined,
-    () => ({
+  const adapter = new AcpProfileAdapter({
+    profileId: 'test',
+    readConfig: () => profile(),
+    subprocess: seam(),
+    sessionOf: () => session(message),
+    ledgerStore: new Ledger(),
+    runtimeFactory: () => ({
       acpSessionId: 'report-session',
       start: async () => undefined,
       close: async () => undefined,
@@ -121,10 +119,9 @@ async function finishWithoutVisibleText(
         return { stopReason }
       },
     }),
-    durableSidecar as never,
-    undefined,
-    locale === undefined ? undefined : ((() => ({ getAgent: () => ({}), locale })) as never),
-  )
+    sidecar: durableSidecar as never,
+    resolveQuestions: locale === undefined ? undefined : ((() => ({ getAgent: () => ({}), locale })) as never),
+  })
   const chunks = []
   const input = request('report-session', [message])
   for await (const chunk of adapter.stream({
@@ -382,29 +379,23 @@ async function steeringFixture(
     ),
   }
   const resolveQuestions = vi.fn(() => undefined)
-  const adapter = new AcpProfileAdapter(
-    'test',
-    () => profile(),
-    seam(),
-    () => view,
-    new Ledger(),
-    undefined,
-    () => runtime,
-    {
+  const adapter = new AcpProfileAdapter({
+    profileId: 'test',
+    readConfig: () => profile(),
+    subprocess: seam(),
+    sessionOf: () => view,
+    ledgerStore: new Ledger(),
+    runtimeFactory: () => runtime,
+    sidecar: {
       ...sidecar,
       upsertActivity: async (row: AcpActivityInput) => {
         rows.push(row)
       },
     } as never,
-    undefined,
     resolveQuestions,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
     mcpKey,
     controlsChanged,
-  )
+  })
   const stream = adapter
     .stream({ ...request('steering-session', [first]), ...(initialTools === undefined ? {} : { tools: initialTools }) })
     [Symbol.asyncIterator]()

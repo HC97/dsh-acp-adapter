@@ -114,20 +114,20 @@ it('keeps cold mode identity through the session-option control route', async ()
     read: (id: string, key: string) => sidecar.readDispatch(id as never, key),
   }
   const makeAdapter = () =>
-    new AcpProfileAdapter(
-      'review',
-      profile,
-      seam,
-      () => live,
-      ledger,
-      () => ({
+    new AcpProfileAdapter({
+      profileId: 'review',
+      readConfig: profile,
+      subprocess: seam,
+      sessionOf: () => live,
+      ledgerStore: ledger,
+      probeFactory: () => ({
         async listModels() {
           return [{ id: 'model-a', name: 'Model A', provider: 'acp-review' }]
         },
       }),
       runtimeFactory,
       sidecar,
-    )
+    })
   const request = (message: (typeof messages)[number]) =>
     markAgentLoopRequest({
       provider: 'acp-review',

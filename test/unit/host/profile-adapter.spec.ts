@@ -91,19 +91,18 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
       content: [{ type: 'text', text: 'private document' }],
     })
     let spawned = false
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => profile(),
-      seam(),
-      () => session(message),
-      new Ledger(),
-      undefined,
-      () => {
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => profile(),
+      subprocess: seam(),
+      sessionOf: () => session(message),
+      ledgerStore: new Ledger(),
+      runtimeFactory: () => {
         spawned = true
         throw new Error('unexpected transport')
       },
-      durableSidecar,
-    )
+      sidecar: durableSidecar,
+    })
     await expect(
       adapter
         .stream(request('transfer', [message]))
@@ -130,19 +129,19 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
     const message = createUserMessage({ source, content: [{ type: 'text', text: 'private text' }] })
     let spawned = false
     const ledger = new Ledger()
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => profile(),
-      seam(),
-      () => Object.assign(session(message), { transferLocation: { workspaceId: 'moved', cwd: '/workspace' } }),
-      ledger,
-      undefined,
-      () => {
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => profile(),
+      subprocess: seam(),
+      sessionOf: () =>
+        Object.assign(session(message), { transferLocation: { workspaceId: 'moved', cwd: '/workspace' } }),
+      ledgerStore: ledger,
+      runtimeFactory: () => {
         spawned = true
         throw new Error('unexpected transport')
       },
-      durableSidecar,
-    )
+      sidecar: durableSidecar,
+    })
     await expect(
       adapter
         .stream(request('transfer', [message]))
@@ -175,14 +174,13 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
     const ledger = new Ledger()
     let wireAttempts = 0
     let sawGuard = false
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => profile(),
-      seam(),
-      () => live,
-      ledger,
-      undefined,
-      () => ({
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => profile(),
+      subprocess: seam(),
+      sessionOf: () => live,
+      ledgerStore: ledger,
+      runtimeFactory: () => ({
         acpSessionId: 'remote',
         start: async () => undefined,
         prompt: async (...args) => {
@@ -195,22 +193,14 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
         },
         close: async () => undefined,
       }),
-      {
+      sidecar: {
         ...durableSidecar,
         clearDispatch: async (_session: unknown, key?: string) => {
           ledger.records = ledger.records.filter((r) => r.key !== key)
         },
       },
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      ctx,
-    )
+      hostRoot: ctx,
+    })
     await expect(
       (async () => {
         for await (const _ of adapter.stream(request('transfer', [message]))) {
@@ -228,13 +218,13 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
     let spawns = 0
     let cacheValid = false
     const models = [{ id: 'model-a', name: 'Model A', provider: 'acp-shared' }]
-    const adapter = new AcpProfileAdapter(
-      'shared',
-      () => current,
-      seam(),
-      () => undefined,
-      new Ledger(),
-      () => ({
+    const adapter = new AcpProfileAdapter({
+      profileId: 'shared',
+      readConfig: () => current,
+      subprocess: seam(),
+      sessionOf: () => undefined,
+      ledgerStore: new Ledger(),
+      probeFactory: () => ({
         listModels: async () => {
           if (cacheValid) return models
           spawns += 1
@@ -252,9 +242,8 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
           cacheValid = false
         },
       }),
-      undefined,
-      durableSidecar,
-    )
+      sidecar: durableSidecar,
+    })
     const service = new AcpRemoteService(new Context(), {
       registry: { agents: () => new Map([['shared', current]]), probeCacheFor: () => adapter },
       checkExecutable: async () => true,
@@ -297,22 +286,22 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
       result: { kind: 'ok', models: [], agentInfo: { name: scenario === 'unknown peer' ? 'fixture' : peer } },
     }
     let enabled: boolean | undefined
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => config,
-      seam(),
-      () => current,
-      new Ledger(),
-      () => ({
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => config,
+      subprocess: seam(),
+      sessionOf: () => current,
+      ledgerStore: new Ledger(),
+      probeFactory: () => ({
         listModels: async () => [],
         probeSnapshot: () => (scenario === 'no discovery' ? undefined : (probe as never)),
       }),
-      (opts) => {
+      runtimeFactory: (opts) => {
         enabled = opts.enablePlanUpdates === true
         throw Error('captured runtime options')
       },
-      { ...durableSidecar, ...(scenario !== 'no writer' && { applyPlanActivity: async () => undefined }) },
-    )
+      sidecar: { ...durableSidecar, ...(scenario !== 'no writer' && { applyPlanActivity: async () => undefined }) },
+    })
     try {
       await expect(
         adapter
@@ -356,10 +345,10 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
     input.header.cwd = directory
     let prompts = 0
     let injected: boolean | undefined
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => config,
-      {
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => config,
+      subprocess: {
         ok: true,
         seam: {
           ...local,
@@ -367,9 +356,9 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
           resolveExecutable: async () => process.execPath,
         },
       },
-      () => input,
-      new Ledger(),
-      () => ({
+      sessionOf: () => input,
+      ledgerStore: new Ledger(),
+      probeFactory: () => ({
         listModels: async () => [],
         probeSnapshot: () =>
           test.cached === 'absent'
@@ -380,7 +369,7 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
                 result: { kind: 'ok', models: [], agentInfo: { name: 'OpenCode', version: 'nightly' } },
               } as never),
       }),
-      (options) => ({
+      runtimeFactory: (options) => ({
         acpSessionId: 'project-launch',
         start: async () => {
           const launch = await options.prepareLaunch(options.config, options.cwd)
@@ -404,17 +393,9 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
         },
         close: async () => {},
       }),
-      durableSidecar,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      ctx,
-    )
+      sidecar: durableSidecar,
+      hostRoot: ctx,
+    })
     for await (const _chunk of adapter.stream(request('project-launch', [message]))) {
       /* drain */
     }
@@ -426,14 +407,13 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
   it('forwards the V3 host system message while admitting only the current input', async () => {
     const message = user('current')
     const sent: unknown[] = []
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => profile(),
-      seam(),
-      () => session(message),
-      new Ledger(),
-      undefined,
-      () => ({
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => profile(),
+      subprocess: seam(),
+      sessionOf: () => session(message),
+      ledgerStore: new Ledger(),
+      runtimeFactory: () => ({
         acpSessionId: 'system-request',
         start: async () => undefined,
         prompt: async (prompt) => {
@@ -442,8 +422,8 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
         },
         close: async () => undefined,
       }),
-      durableSidecar,
-    )
+      sidecar: durableSidecar,
+    })
     const system = { ...user('HOST_SYSTEM_A'), role: 'system' as const, source: { kind: 'system-prompt' as const } }
     for await (const chunk of adapter.stream(request('system-request', [system, user('old history'), message]))) {
       void chunk
@@ -456,14 +436,13 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
   it('omits redundant host instructions on subsequent turns within the same session when unchanged', async () => {
     const sent: unknown[] = []
     let currentMessage = user('turn 1')
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => profile(),
-      seam(),
-      () => session(currentMessage),
-      new Ledger(),
-      undefined,
-      () => ({
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => profile(),
+      subprocess: seam(),
+      sessionOf: () => session(currentMessage),
+      ledgerStore: new Ledger(),
+      runtimeFactory: () => ({
         acpSessionId: 'strip-redundant-request',
         start: async () => undefined,
         prompt: async (prompt, onUpdate) => {
@@ -476,8 +455,8 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
         },
         close: async () => undefined,
       }),
-      durableSidecar,
-    )
+      sidecar: durableSidecar,
+    })
     const systemA = {
       ...user('HOST_SYSTEM_A'),
       role: 'system' as const,
@@ -596,14 +575,13 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
         const adapterView = Object.create(nativeView) as typeof nativeView
         const sent: unknown[] = []
         let afterProjection: unknown
-        const adapter = new AcpProfileAdapter(
-          'test',
-          () => profile(),
-          seam(),
-          () => adapterView,
-          new Ledger(),
-          undefined,
-          () => ({
+        const adapter = new AcpProfileAdapter({
+          profileId: 'test',
+          readConfig: () => profile(),
+          subprocess: seam(),
+          sessionOf: () => adapterView,
+          ledgerStore: new Ledger(),
+          runtimeFactory: () => ({
             acpSessionId: 'native-before-acp-remote',
             start: async () => undefined,
             prompt: async (prompt, _update, _signal, _report, _conclusion, _result, options) => {
@@ -613,8 +591,8 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
             },
             close: async () => undefined,
           }),
-          durableSidecar,
-        )
+          sidecar: durableSidecar,
+        })
         for await (const _chunk of adapter.stream({
           ...request('native-before-acp', [user('older native question'), current]),
           tools: assembly.tools,
@@ -639,14 +617,13 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
   it('accepts the finalized request copy delivered by the DSH LLM runtime', async () => {
     const message = user('current')
     let prompts = 0
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => profile(),
-      seam(),
-      () => session(message),
-      new Ledger(),
-      undefined,
-      (_options) => ({
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => profile(),
+      subprocess: seam(),
+      sessionOf: () => session(message),
+      ledgerStore: new Ledger(),
+      runtimeFactory: (_options) => ({
         acpSessionId: 'copied-request-session',
         start: async () => undefined,
         prompt: async () => {
@@ -655,8 +632,8 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
         },
         close: async () => undefined,
       }),
-      durableSidecar,
-    )
+      sidecar: durableSidecar,
+    })
     const loopRequest = request('copied-request-session', [message])
     const finalizedCopy: GenerateOptions = { ...loopRequest, messages: [...loopRequest.messages] }
     for await (const _chunk of adapter.stream(finalizedCopy)) {
@@ -668,14 +645,13 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
   it('passes only an admitted request’s model-facing schemas to the MCP lease factory', async () => {
     const message = user('current')
     let received: unknown
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => profile(),
-      seam(),
-      () => session(message),
-      new Ledger(),
-      undefined,
-      (runtimeOptions) => ({
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => profile(),
+      subprocess: seam(),
+      sessionOf: () => session(message),
+      ledgerStore: new Ledger(),
+      runtimeFactory: (runtimeOptions) => ({
         acpSessionId: 'visible-tools-session',
         initialize: async () => {
           runtimeOptions.mcpKey?.()
@@ -685,18 +661,13 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
         prompt: async () => ({ stopReason: 'end_turn' }) as never,
         close: async () => undefined,
       }),
-      durableSidecar,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      (_sessionId, _capabilities, _wireProfile, schemas) => {
+      sidecar: durableSidecar,
+      createMcpLease: (_sessionId, _capabilities, _wireProfile, schemas) => {
         received = schemas
         return Promise.resolve(undefined)
       },
-      (_sessionId, schemas) => JSON.stringify(schemas),
-    )
+      mcpKey: (_sessionId, schemas) => JSON.stringify(schemas),
+    })
     const options: GenerateOptions = {
       ...request('visible-tools-session', [message]),
       tools: [{ name: 'file_read', description: 'Read', parameters: { type: 'object' } }],
@@ -710,19 +681,18 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
   it('replaces the picker probe when an edited profile changes launch identity', async () => {
     let current = profile('old-agent')
     const created: string[] = []
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => current,
-      seam(),
-      () => undefined,
-      new Ledger(),
-      (config) => {
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => current,
+      subprocess: seam(),
+      sessionOf: () => undefined,
+      ledgerStore: new Ledger(),
+      probeFactory: (config) => {
         created.push(config.command)
         return { listModels: async (provider) => [{ id: config.command, name: config.command, provider }] }
       },
-      undefined,
-      durableSidecar,
-    )
+      sidecar: durableSidecar,
+    })
     await expect(adapter.listModels('acp-test')).resolves.toMatchObject([{ id: 'old-agent' }])
     current = profile('new-agent')
     await expect(adapter.listModels('acp-test')).resolves.toMatchObject([{ id: 'new-agent' }])
@@ -733,14 +703,13 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
     const current = profile()
     const ledger = new Ledger()
     const message = user('current')
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => current,
-      seam(),
-      () => session(message),
-      ledger,
-      undefined,
-      (_options) => ({
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => current,
+      subprocess: seam(),
+      sessionOf: () => session(message),
+      ledgerStore: ledger,
+      runtimeFactory: (_options) => ({
         acpSessionId: 'stream-session',
         start: async () => undefined,
         prompt: async (_content, onUpdate) => {
@@ -756,8 +725,8 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
         },
         close: async () => undefined,
       }),
-      durableSidecar,
-    )
+      sidecar: durableSidecar,
+    })
     const chunks = []
     for await (const chunk of adapter.stream(request('stream-session', [message]))) chunks.push(chunk)
     expect(chunks).toEqual(
@@ -866,14 +835,13 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
     },
   ])('preserves native content boundaries: $name', async ({ updates, expected, stop }) => {
     const message = user('Build a small project')
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => profile(),
-      seam(),
-      () => session(message),
-      new Ledger(),
-      undefined,
-      () => ({
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => profile(),
+      subprocess: seam(),
+      sessionOf: () => session(message),
+      ledgerStore: new Ledger(),
+      runtimeFactory: () => ({
         acpSessionId: 'stream-session',
         start: async () => undefined,
         close: async () => undefined,
@@ -882,21 +850,21 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
           return { stopReason: stop ?? 'end_turn' } as never
         },
       }),
-      durableSidecar,
-    )
+      sidecar: durableSidecar,
+    })
     const assembler = new BlockAssembler()
     for await (const chunk of adapter.stream(request('stream-session', [message]))) assembler.push(chunk)
     expect(assembler.blocks()).toEqual(expected.map(([type, text]) => ({ type, text })))
   })
 
   it('keeps model-specific reasoning on the named route and leaves managed reasoning to the live Agent', async () => {
-    const adapter = new AcpProfileAdapter(
-      'test',
-      profile,
-      seam(),
-      () => undefined,
-      new Ledger(),
-      () => ({
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: () => undefined,
+      ledgerStore: new Ledger(),
+      probeFactory: () => ({
         listModels: async () => [],
         configOptionsForModel: () => [
           {
@@ -908,7 +876,7 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
           },
         ],
       }),
-    )
+    })
     try {
       expect((await adapter.resolveModel('acp-test', 'model-a')).reasoning).toBeDefined()
       expect((await adapter.resolveModel('acp-test', ACP_AGENT_MANAGED_MODEL_ID)).reasoning).toBeUndefined()
@@ -927,11 +895,11 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
     const ledger = new Ledger()
     const runtimes: Array<{ config: AcpAgentConfig; prompts: number }> = []
     const message = user('hello')
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => current,
-      seam(),
-      () =>
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => current,
+      subprocess: seam(),
+      sessionOf: () =>
         withSessionFacts({
           header: { cwd: '/workspace' },
           inheritedEventCount: 0,
@@ -940,14 +908,14 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
             { type: 'user/message', seq: 2, data: message },
           ],
         }) as never,
-      ledger,
-      () => ({
+      ledgerStore: ledger,
+      probeFactory: () => ({
         listModels: async () => {
           await gate
           return [{ id: 'model-a', name: 'Old model', provider: 'acp-test' }]
         },
       }),
-      (options) => {
+      runtimeFactory: (options) => {
         const record = { config: options.config as AcpAgentConfig, prompts: 0 }
         runtimes.push(record)
         return {
@@ -960,8 +928,8 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
           close: async () => undefined,
         }
       },
-      durableSidecar,
-    )
+      sidecar: durableSidecar,
+    })
     const preparedPromise = adapter.prepareCall('acp-test', 'model-a')
     current = profile('new-agent', { TOKEN: 'new' })
     release()
@@ -980,14 +948,13 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
     const runtimes: AcpAgentConfig[] = []
     const first = user('one')
     const second = user('two')
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => current,
-      seam(),
-      (id) => (id === 'old-session' ? session(first) : session(second)),
-      ledger,
-      undefined,
-      (options) => {
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => current,
+      subprocess: seam(),
+      sessionOf: (id) => (id === 'old-session' ? session(first) : session(second)),
+      ledgerStore: ledger,
+      runtimeFactory: (options) => {
         runtimes.push(options.config as AcpAgentConfig)
         return {
           acpSessionId: 'test-session',
@@ -996,12 +963,12 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
           close: async () => undefined,
         }
       },
-      {
+      sidecar: {
         ...durableSidecar,
         hasUncertainDispatch: async (sessionId) =>
           ledger.records.some((record) => record.dshSessionId === sessionId && record.state === 'dispatch-uncertain'),
       },
-    )
+    })
     for await (const _chunk of adapter.stream(request('old-session', [first]))) {
       /* drain */
     }
@@ -1024,11 +991,11 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
     const ledger = new Ledger()
     let prompts = 0
     const message = user('current')
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => current,
-      seam(),
-      () =>
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => current,
+      subprocess: seam(),
+      sessionOf: () =>
         withSessionFacts({
           header: { cwd: '/workspace' },
           inheritedEventCount: 0,
@@ -1037,9 +1004,8 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
             { type: 'user/message', seq: 2, data: message },
           ],
         }),
-      ledger,
-      undefined,
-      (_options) => ({
+      ledgerStore: ledger,
+      runtimeFactory: (_options) => ({
         acpSessionId: 'test-session',
         start: async () => undefined,
         prompt: async (_content, _onUpdate, _signal) => {
@@ -1048,8 +1014,8 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
         },
         close: async () => undefined,
       }),
-      durableSidecar,
-    )
+      sidecar: durableSidecar,
+    })
     const longHistory = Array.from({ length: 1000 }, (_, index) => user(`history-${index}`))
     ledger.failBegin = true
     await expect(
@@ -1072,11 +1038,11 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
     const ledger = new Ledger()
     let prompts = 0
     const message = user('current')
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => current,
-      seam(),
-      () =>
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => current,
+      subprocess: seam(),
+      sessionOf: () =>
         withSessionFacts({
           header: { cwd: '/workspace' },
           inheritedEventCount: 0,
@@ -1085,9 +1051,8 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
             { type: 'user/message', seq: 2, data: message },
           ],
         }),
-      ledger,
-      undefined,
-      (_options) => ({
+      ledgerStore: ledger,
+      runtimeFactory: (_options) => ({
         acpSessionId: 'test-session',
         start: async () => undefined,
         prompt: async (_content, _onUpdate, _signal) => {
@@ -1096,8 +1061,8 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
         },
         close: async () => undefined,
       }),
-      durableSidecar,
-    )
+      sidecar: durableSidecar,
+    })
     await expect(
       (async () => {
         for await (const _chunk of adapter.stream(request('uncertain-session', [message]))) {
@@ -1120,11 +1085,11 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
     const ledger = new Ledger()
     let prompts = 0
     const message = user('current')
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => current,
-      seam(),
-      () =>
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => current,
+      subprocess: seam(),
+      sessionOf: () =>
         withSessionFacts({
           header: { cwd: '/workspace' },
           inheritedEventCount: 0,
@@ -1133,9 +1098,8 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
             { type: 'user/message', seq: 2, data: message },
           ],
         }),
-      ledger,
-      undefined,
-      (_options) => ({
+      ledgerStore: ledger,
+      runtimeFactory: (_options) => ({
         acpSessionId: 'test-session',
         start: async () => undefined,
         prompt: async (_content, _onUpdate, _signal) => {
@@ -1144,8 +1108,8 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
         },
         close: async () => undefined,
       }),
-      durableSidecar,
-    )
+      sidecar: durableSidecar,
+    })
     for await (const _chunk of adapter.stream(request('settled-session', [message]))) {
       /* drain */
     }
@@ -1165,11 +1129,11 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
     const image = { attachmentId: 'image-1' as never, mediaType: 'image/png' as const, bytes: 3, width: 1, height: 1 }
     const message = createUserMessage({ content: [{ type: 'image', attachment: image }], source: { kind: 'user' } })
     const calls = { initialize: 0, start: 0, prompt: 0, close: 0 }
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => current,
-      seam(),
-      () =>
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => current,
+      subprocess: seam(),
+      sessionOf: () =>
         withSessionFacts({
           header: { cwd: '/workspace' },
           inheritedEventCount: 0,
@@ -1178,9 +1142,8 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
             { type: 'user/message', seq: 2, data: message },
           ],
         }) as never,
-      ledger,
-      undefined,
-      (_options) => ({
+      ledgerStore: ledger,
+      runtimeFactory: (_options) => ({
         acpSessionId: 'image-session',
         agentCapabilities: {},
         initialize: async () => {
@@ -1197,8 +1160,8 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
           calls.close += 1
         },
       }),
-      durableSidecar,
-      {
+      sidecar: durableSidecar,
+      attachments: {
         imageLimits: {
           maxImageBytes: 1024,
           maxImagesPerMessage: 2,
@@ -1209,7 +1172,7 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
         },
         readImage: async () => ({ ref: image, data: Uint8Array.of(1, 2, 3) }),
       },
-    )
+    })
     await expect(
       (async () => {
         for await (const _chunk of adapter.stream(

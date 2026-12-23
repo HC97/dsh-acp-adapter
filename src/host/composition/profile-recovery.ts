@@ -1,11 +1,11 @@
 import { stagePlanReplay } from './identified-plans.ts'
 import type { SessionLike } from '../../domain/session/session-facts.ts'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { AcpProfileRuntime } from './profile-adapter.ts'
+import type { AcpProfileRuntime } from './profile-runtime.ts'
 import type { AcpRuntimeBindingRef } from '../../runtime/session/session-runtime.ts'
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import { RequestError } from '@agentclientprotocol/sdk'
-import type { AcpBindingData, AcpRecoveryState, AcpSidecar } from '../../persistence/sidecar.ts'
+import type { AcpBindingData, AcpRecoveryState, AcpBindingStore, AcpActivityStore } from '../../persistence/sidecar.ts'
 import { AcpClientError } from '../../protocol/v1/errors.ts'
 import { isRetryableAcpSessionLock } from '../../protocol/v1/connection.ts'
 import { isTemporaryDisconnect } from './original-session-setup.ts'
@@ -87,7 +87,9 @@ export class ProfileRecovery {
   private readonly inMemoryRecoveryRequired = new Map<string, number>()
   private readonly inMemoryRecoveryStates = new Map<string, AcpRecoveryState>()
   constructor(
-    private readonly sidecar: AcpSidecar | undefined,
+    private readonly sidecar:
+      | (Pick<AcpBindingStore, 'append' | 'writeRecoveryState'> & Pick<AcpActivityStore, 'applyPlanActivity'>)
+      | undefined,
     private readonly executionOwners: HostExecutionOwners,
     private readonly controlsChanged: ((sessionId: string) => void) | undefined,
     private readonly sessionOf: (sessionId: string) => SessionLike | undefined,

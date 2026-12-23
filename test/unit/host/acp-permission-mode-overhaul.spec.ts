@@ -265,20 +265,20 @@ describe('ACP permission & mode overhaul', () => {
       read: (id: string, key: string) => sidecar.readDispatch(id as never, key),
     }
     const makeAdapter = () =>
-      new AcpProfileAdapter(
-        'agy',
-        profile,
-        { ok: true, seam: undefined as never },
-        () => live,
-        ledger,
-        () => ({
+      new AcpProfileAdapter({
+        profileId: 'agy',
+        readConfig: profile,
+        subprocess: { ok: true, seam: undefined as never },
+        sessionOf: () => live,
+        ledgerStore: ledger,
+        probeFactory: () => ({
           async listModels() {
             return [{ id: 'model-a', name: 'Model A', provider: 'acp-agy' }]
           },
         }),
         runtimeFactory,
         sidecar,
-      )
+      })
     const drain = async (adapter: AcpProfileAdapter, message: (typeof messages)[number]) => {
       for await (const _chunk of adapter.stream(
         markAgentLoopRequest({

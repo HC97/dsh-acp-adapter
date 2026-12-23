@@ -190,13 +190,13 @@ describe('host-linked capability reader and archive-linked session cleanup', () 
     const owner = {}
     const target = binding('codex', codex, 'old')
     const view = withSessionFacts({ identity: owner, workingDirectory: target.canonicalCwd, snapshotEvents: () => [] })
-    const adapter = new AcpProfileAdapter(
-      'codex',
-      () => codex,
-      { ok: true, seam: fakeCliSubprocessSeam([]) },
-      () => view,
-      {} as never,
-    )
+    const adapter = new AcpProfileAdapter({
+      profileId: 'codex',
+      readConfig: () => codex,
+      subprocess: { ok: true, seam: fakeCliSubprocessSeam([]) },
+      sessionOf: () => view,
+      ledgerStore: {} as never,
+    })
     const signal = new AbortController().signal
     const session = { id, identity: owner }
     const claim = vi.fn(() => true)

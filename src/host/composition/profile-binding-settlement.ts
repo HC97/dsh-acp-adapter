@@ -1,7 +1,7 @@
-import type { AcpProfileRuntime } from './profile-adapter.ts'
+import type { AcpProfileRuntime } from './profile-runtime.ts'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
 import { isDeepStrictEqual } from 'node:util'
-import type { AcpSidecar, AcpBindingData } from '../../persistence/sidecar.ts'
+import type { AcpBindingStore, AcpDispatchStore, AcpModeStore, AcpBindingData } from '../../persistence/sidecar.ts'
 import { acpOptionsSnapshotOf } from '../../persistence/options-snapshot.ts'
 import type { AcpStubAgentConfig } from '../../contract/agent-config.ts'
 import { normalizeAcpNativeCommandDirectory } from '../tools/native-command-catalog.ts'
@@ -46,7 +46,11 @@ export interface AcpLocalSettlementSink {
 
 /** Persist a confirmed remote result against the exact binding it advanced. */
 export function profileBindingSettlement(
-  sidecar: AcpSidecar | undefined,
+  sidecar:
+    | (Pick<AcpBindingStore, 'readLatestBinding' | 'append' | 'commitDirectoryFork' | 'readRecoveryState'> &
+        Pick<AcpDispatchStore, 'clearDispatch'> &
+        Pick<AcpModeStore, 'writeOptionSnapshot'>)
+    | undefined,
   ledger: DispatchLedger,
   advanceBinding: (sessionId: string, parent: AcpBindingData, replacement: AcpBindingData) => void,
 ) {

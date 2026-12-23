@@ -217,6 +217,7 @@ const ALLOWED_CROSS_FILE_EDGES = new Set([
   'persistence/sidecar.ts->contract/config-options.ts',
   'protocol/v1/config-options.ts->contract/config-options.ts',
   'runtime/session/session-runtime.ts->contract/config-options.ts',
+  'runtime/session/session-creation.ts->contract/config-options.ts',
   // Model route framing shared with the client; the same dependency-free leaf
   // keeps the protocol's model classification and the persisted route bound consistent.
   'protocol/v1/config-options.ts->contract/model-selection.ts',
@@ -299,6 +300,28 @@ describe(' 分层架构守卫', () => {
     for (const entry of ['index.ts', 'host/composition/index.ts', 'client/index.ts']) {
       expect(fs.existsSync(path.join(SRC_DIR, entry)), `缺失入口：src/${entry}`).toBe(true)
     }
+  })
+
+  it('keeps session control above the ACP protocol and platform process implementation', () => {
+    expect(
+      edges.filter(
+        ({ fromFile, toFile }) =>
+          (fromFile.startsWith('protocol/') &&
+            toFile.startsWith('runtime/') &&
+            !toFile.startsWith('runtime/process/')) ||
+          (fromFile.startsWith('runtime/process/') &&
+            (toFile.startsWith('protocol/') || toFile.startsWith('runtime/session/'))),
+      ),
+    ).toEqual([])
+  })
+  it('keeps profile runtime consumers independent of provider construction', () => {
+    expect(
+      edges.filter(
+        ({ fromFile, toFile }) =>
+          toFile === 'host/composition/profile-adapter.ts' &&
+          fromFile !== 'host/composition/installed-profile-registry.ts',
+      ),
+    ).toEqual([])
   })
 
   it('所有跨层 import 都在白名单内', () => {

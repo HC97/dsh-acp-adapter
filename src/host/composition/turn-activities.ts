@@ -24,7 +24,7 @@ import {
   type NormalizedActivity,
 } from './notification-activities.ts'
 import type { SessionLike } from '../../domain/session/current-step-admission.ts'
-import type { AcpProfileRuntime } from './profile-adapter.ts'
+import type { AcpProfileRuntime } from './profile-runtime.ts'
 import type { ReplySegments } from './reply-segments.ts'
 import type * as acp from '@agentclientprotocol/sdk'
 

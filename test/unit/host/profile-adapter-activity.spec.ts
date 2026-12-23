@@ -64,14 +64,13 @@ describe('provider activity bridge', () => {
     const { sidecar } = activitySidecar('dsh-acp-codebuddy-review-')
     const message = user('read a document')
     let notify: NonNullable<AcpSessionRuntimeOptions['onSessionUpdate']> = () => {}
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => ({ ...profile(), command: 'codebuddy', args: ['--acp'] }),
-      seam(),
-      () => session(message),
-      ledgerFor(sidecar),
-      undefined,
-      (options) => {
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => ({ ...profile(), command: 'codebuddy', args: ['--acp'] }),
+      subprocess: seam(),
+      sessionOf: () => session(message),
+      ledgerStore: ledgerFor(sidecar),
+      runtimeFactory: (options) => {
         notify = options.onSessionUpdate!
         return {
           acpSessionId: 'remote',
@@ -87,7 +86,7 @@ describe('provider activity bridge', () => {
         }
       },
       sidecar,
-    )
+    })
     const emit = (sessionId: string, toolCallId: string) => {
       notify({ sessionId, update: { sessionUpdate: 'tool_call', toolCallId, title: 'Read' } })
       notify({
@@ -150,14 +149,13 @@ describe('provider activity bridge', () => {
       const message = user('Run the command')
       const reached = Promise.withResolvers<void>()
       const release = Promise.withResolvers<void>()
-      const adapter = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        () => session(message),
-        ledgerFor(sidecar),
-        undefined,
-        () => ({
+      const adapter = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: () => session(message),
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: () => ({
           agentInfo: { name, version: 'test' },
           acpSessionId: 'bash-remote',
           start: async () => {},
@@ -180,7 +178,7 @@ describe('provider activity bridge', () => {
           },
         }),
         sidecar,
-      )
+      })
       try {
         const turn = drain(adapter.stream(request('bash-session', message)))
         await Promise.race([
@@ -211,14 +209,13 @@ describe('provider activity bridge', () => {
     async ({ title, name, fallback }) => {
       const { sidecar } = activitySidecar('dsh-acp-title-provenance-')
       const message = user('Observe tool presentation')
-      const adapter = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        () => session(message),
-        ledgerFor(sidecar),
-        undefined,
-        () => ({
+      const adapter = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: () => session(message),
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: () => ({
           acpSessionId: 'title-remote',
           start: async () => undefined,
           close: async () => undefined,
@@ -246,7 +243,7 @@ describe('provider activity bridge', () => {
           },
         }),
         sidecar,
-      )
+      })
       try {
         await drain(adapter.stream(request('title-session', message)))
         const row = (await sidecar.activitySnapshot('title-session' as never)).find((entry) => entry.kind === 'tool')!
@@ -273,14 +270,13 @@ describe('provider activity bridge', () => {
         executed: false,
       }
       const providerForgery = { ...hostProof, dshSessionId: 'forged-owner' }
-      const adapter = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        () => session(message),
-        ledgerFor(sidecar),
-        undefined,
-        () => ({
+      const adapter = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: () => session(message),
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: () => ({
           acpSessionId: 'control-remote',
           start: async () => undefined,
           close: async () => undefined,
@@ -312,7 +308,7 @@ describe('provider activity bridge', () => {
           },
         }),
         sidecar,
-      )
+      })
       try {
         await drain(adapter.stream(request(dshSessionId, message)))
         const row = (await sidecar.activitySnapshot(dshSessionId as never)).find((entry) => entry.kind === 'tool')!
@@ -432,16 +428,15 @@ describe('provider activity bridge', () => {
         return { stopReason: 'end_turn' }
       },
     })
-    const adapter = new AcpProfileAdapter(
-      'activity',
-      profile,
-      { ok: true, seam: subprocess },
-      () => session(message),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'activity',
+      readConfig: profile,
+      subprocess: { ok: true, seam: subprocess },
+      sessionOf: () => session(message),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     try {
       await drain(adapter.stream(request(dshSessionId, message)))
       const row = (await sidecar.activitySnapshot(dshSessionId as never)).find((a) => a.kind === 'tool')!
@@ -638,16 +633,15 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'mode-refresh',
-      () => ({ ...profile(), runtime: 'codebuddy' }),
-      seam(),
-      () => live,
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'mode-refresh',
+      readConfig: () => ({ ...profile(), runtime: 'codebuddy' }),
+      subprocess: seam(),
+      sessionOf: () => live,
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     const requestFor = (message: ReturnType<typeof user>, signal?: AbortSignal) =>
       markAgentLoopRequest({
         ...request(sessionId, message),
@@ -891,16 +885,15 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'codebuddy-controls',
-      () => ({ ...profile(), runtime: 'codebuddy' }),
-      seam(),
-      () => live,
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'codebuddy-controls',
+      readConfig: () => ({ ...profile(), runtime: 'codebuddy' }),
+      subprocess: seam(),
+      sessionOf: () => live,
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     const requestFor = (message: ReturnType<typeof user>) =>
       markAgentLoopRequest({ ...request(sessionId, message), provider: 'acp-codebuddy-controls' })
     try {
@@ -1027,16 +1020,15 @@ describe('provider activity bridge', () => {
           close: async () => undefined,
         }
       }
-      const adapter = new AcpProfileAdapter(
-        'unfinished-tool',
-        profile,
-        seam(),
-        (id) => sessions.get(id),
-        ledgerFor(sidecar),
-        undefined,
+      const adapter = new AcpProfileAdapter({
+        profileId: 'unfinished-tool',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: (id) => sessions.get(id),
+        ledgerStore: ledgerFor(sidecar),
         runtimeFactory,
         sidecar,
-      )
+      })
       for await (const _chunk of adapter.stream(request(sessionId, message))) {
         /* drain the response and persist its activity state */
       }
@@ -1086,16 +1078,15 @@ describe('provider activity bridge', () => {
           return { stopReason: 'cancelled' } as never
         },
       })
-      const adapter = new AcpProfileAdapter(
-        'stop-unconfirmed',
-        profile,
-        seam(),
-        () => session(message),
-        ledgerFor(sidecar),
-        undefined,
+      const adapter = new AcpProfileAdapter({
+        profileId: 'stop-unconfirmed',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: () => session(message),
+        ledgerStore: ledgerFor(sidecar),
         runtimeFactory,
         sidecar,
-      )
+      })
       try {
         const pending = drain(adapter.stream({ ...request(sessionId, message), signal: controller.signal }))
         const settled = pending.then(
@@ -1160,16 +1151,15 @@ describe('provider activity bridge', () => {
         close: async () => undefined,
       }
     }
-    const adapter = new AcpProfileAdapter(
-      'unfinished-next-request',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'unfinished-next-request',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     for await (const _chunk of adapter.stream(request(sessionId, firstMessage))) {
       /* drain first response */
     }
@@ -1276,16 +1266,15 @@ describe('provider activity bridge', () => {
         close: async () => undefined,
       }
     }
-    const adapter = new AcpProfileAdapter(
-      'response-projection-failure',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'response-projection-failure',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     await expect(async () => {
       for await (const _chunk of adapter.stream(request(sessionId, firstMessage))) {
         /* drain the confirmed response */
@@ -1364,26 +1353,18 @@ describe('provider activity bridge', () => {
       restore: async () => 'reused' as const,
       close: async () => undefined,
     })
-    instance = new AcpProfileAdapter(
-      'projection-stop-settlement',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledger,
-      undefined,
+    instance = new AcpProfileAdapter({
+      profileId: 'projection-stop-settlement',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledger,
       runtimeFactory,
       sidecar,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      (id) => {
+      controlsChanged: (id) => {
         if (instance.localSettlementStatus(id) === 'storage-error') resolveStorageError()
       },
-    )
+    })
 
     await expect(async () => {
       for await (const _chunk of instance.stream({ ...request(sessionId, firstMessage), signal: controller.signal })) {
@@ -1435,18 +1416,16 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'activity',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
-      runtimeFactory as never,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'activity',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
+      runtimeFactory: runtimeFactory as never,
       sidecar,
-      undefined,
-      () => ({ userQuestions: {} as never, getAgent: () => stockAgent }),
-    )
+      resolveQuestions: () => ({ userQuestions: {} as never, getAgent: () => stockAgent }),
+    })
     for await (const _chunk of adapter.stream(request('command-session', message))) {
       /* drain */
     }
@@ -1518,17 +1497,16 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'native-image',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'native-image',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-      attachments as never,
-    )
+      attachments: attachments as never,
+    })
     const chunks: unknown[] = []
     for await (const chunk of adapter.stream(request('native-image-session', message))) chunks.push(chunk)
     expect(chunks).toEqual(
@@ -1634,17 +1612,16 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'nontext',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'nontext',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-      attachments as never,
-    )
+      attachments: attachments as never,
+    })
     const chunks: unknown[] = []
     for await (const chunk of adapter.stream(request('nontext-session', message))) chunks.push(chunk)
     const visible = chunks
@@ -1737,24 +1714,21 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'claude',
-      claudeProfile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'claude',
+      readConfig: claudeProfile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-      undefined,
-      undefined,
-      async (operation) => {
+      projectExternalDelegation: async (operation) => {
         await operation(async (observation) => {
           projected.push(observation)
           return 'projected-child-session'
         })
       },
-    )
+    })
     const chunks: unknown[] = []
     for await (const chunk of adapter.stream(
       markAgentLoopRequest({
@@ -1846,16 +1820,15 @@ describe('provider activity bridge', () => {
         return { stopReason: 'end_turn' }
       },
     })
-    const adapter = new AcpProfileAdapter(
-      'activity',
-      producer === 'other-runtime' ? profile : claudeProfile,
-      seam(),
-      () => session(message),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'activity',
+      readConfig: producer === 'other-runtime' ? profile : claudeProfile,
+      subprocess: seam(),
+      sessionOf: () => session(message),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     try {
       await drain(adapter.stream(request('claude-presentation', message)))
       const activity = (await sidecar.activitySnapshot('claude-presentation' as never)).find(
@@ -1937,16 +1910,15 @@ describe('provider activity bridge', () => {
         close: async () => undefined,
       }
     }
-    const adapter = new AcpProfileAdapter(
-      'activity',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'activity',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     const chunks: unknown[] = []
     for await (const chunk of adapter.stream(request('session-1', message))) chunks.push(chunk)
     const activities = await sidecar.activitySnapshot('session-1' as never)
@@ -2027,16 +1999,15 @@ describe('provider activity bridge', () => {
         },
         close: async () => undefined,
       })
-      const adapter = new AcpProfileAdapter(
-        'activity',
-        profile,
-        seam(),
-        (id) => sessions.get(id),
-        ledgerFor(sidecar),
-        undefined,
+      const adapter = new AcpProfileAdapter({
+        profileId: 'activity',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: (id) => sessions.get(id),
+        ledgerStore: ledgerFor(sidecar),
         runtimeFactory,
         sidecar,
-      )
+      })
       try {
         await drain(adapter.stream(request('content-identity-session', message)))
         const activities = await sidecar.activitySnapshot('content-identity-session' as never)
@@ -2147,19 +2118,16 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'devin',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'devin',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-      undefined,
-      undefined,
-      projected as never,
-    )
+      projectExternalDelegation: projected as never,
+    })
     const drain = (async () => {
       for await (const _chunk of adapter.stream(request('external-live-session', message))) {
         /* drain until the held child is released */
@@ -2254,16 +2222,15 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'activity',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'activity',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     for await (const _chunk of adapter.stream(request('session-details', message))) {
       /* consume */
     }
@@ -2296,16 +2263,15 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'activity',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'activity',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     const chunks: unknown[] = []
     for await (const chunk of adapter.stream(request('session-2', message))) chunks.push(chunk)
     expect(
@@ -2346,16 +2312,15 @@ describe('provider activity bridge', () => {
       close,
     })
     const makeAdapter = (durableSidecar: AcpSidecar) =>
-      new AcpProfileAdapter(
-        'partial-response',
-        profile,
-        seam(),
-        (id) => sessions.get(id),
-        ledgerFor(durableSidecar),
-        undefined,
+      new AcpProfileAdapter({
+        profileId: 'partial-response',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: (id) => sessions.get(id),
+        ledgerStore: ledgerFor(durableSidecar),
         runtimeFactory,
-        durableSidecar,
-      )
+        sidecar: durableSidecar,
+      })
     const adapter = makeAdapter(sidecar)
     try {
       const chunks: unknown[] = []
@@ -2411,14 +2376,13 @@ describe('provider activity bridge', () => {
     const sessionId = 'confirmed-terminal'
     const message = user('Continue the background task.')
     const beginDispatch = vi.spyOn(sidecar, 'beginDispatch')
-    const adapter = new AcpProfileAdapter(
-      'confirmed',
-      profile,
-      seam(),
-      () => session(message),
-      ledgerFor(sidecar),
-      undefined,
-      () => ({
+    const adapter = new AcpProfileAdapter({
+      profileId: 'confirmed',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: () => session(message),
+      ledgerStore: ledgerFor(sidecar),
+      runtimeFactory: () => ({
         acpSessionId: 'agent-confirmed-terminal',
         agentInfo: { name: 'scripted', version: 'test' },
         start: async () => undefined,
@@ -2432,7 +2396,7 @@ describe('provider activity bridge', () => {
         close: async () => undefined,
       }),
       sidecar,
-    )
+    })
     try {
       const chunks: unknown[] = []
       for await (const chunk of adapter.stream(request(sessionId, message))) chunks.push(chunk)
@@ -2468,16 +2432,15 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'reasoning-only',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'reasoning-only',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     const chunks: unknown[] = []
     for await (const chunk of adapter.stream(request('session-reasoning-only', message))) chunks.push(chunk)
     expect(
@@ -2517,14 +2480,13 @@ describe('provider activity bridge', () => {
       const reportBlockedToLead = vi.fn(async () => {})
       let nativeBlock: ((reason: string) => void) | undefined
       const stopObserving = vi.fn()
-      const adapter = new AcpProfileAdapter(
-        'delegated',
-        profile,
-        seam(),
-        (id) => (id === sessionId ? currentSession : undefined),
-        ledgerFor(sidecar),
-        undefined,
-        () => ({
+      const adapter = new AcpProfileAdapter({
+        profileId: 'delegated',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: (id) => (id === sessionId ? currentSession : undefined),
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: () => ({
           acpSessionId: 'acp-child',
           agentInfo: { name: 'delegated-agent', version: '1' },
           agentCapabilities: {},
@@ -2544,8 +2506,7 @@ describe('provider activity bridge', () => {
           },
         }),
         sidecar,
-        undefined,
-        () => ({
+        resolveQuestions: () => ({
           getAgent: () => currentSession,
           reportBlockedToLead,
           observeNativeBlocks: (receive) => {
@@ -2553,7 +2514,7 @@ describe('provider activity bridge', () => {
             return stopObserving
           },
         }),
-      )
+      })
       try {
         const chunks = []
         for await (const chunk of adapter.stream(request(sessionId, message))) chunks.push(chunk)
@@ -2589,16 +2550,15 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'terminal-tool',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'terminal-tool',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     const chunks: unknown[] = []
     for await (const chunk of adapter.stream(request('session-terminal-tool', message))) chunks.push(chunk)
     const finish = chunks.find(
@@ -2623,16 +2583,15 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'successful-tool-only',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'successful-tool-only',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     const chunks: unknown[] = []
     for await (const chunk of adapter.stream(request('session-successful-tool-only', message))) chunks.push(chunk)
     const finish = chunks.find(
@@ -2662,16 +2621,15 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'tool-result-status',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'tool-result-status',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     const chunks: unknown[] = []
     for await (const chunk of adapter.stream(request(sessionId, message))) chunks.push(chunk)
     const finish = chunks.find(
@@ -2709,16 +2667,15 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'nontext-thought',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'nontext-thought',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     const chunks: unknown[] = []
     for await (const chunk of adapter.stream(request('session-nontext-thought', message))) chunks.push(chunk)
     const reasoning = chunks.filter(
@@ -2772,16 +2729,15 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'whitespace',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'whitespace',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     const chunks: unknown[] = []
     for await (const chunk of adapter.stream(request('session-whitespace', message))) chunks.push(chunk)
     const finish = chunks.find(
@@ -2831,16 +2787,15 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'activity',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'activity',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     for await (const _ of adapter.stream(request('session-3', message))) {
       /* drain */
     }
@@ -2873,16 +2828,15 @@ describe('provider activity bridge', () => {
       prompt: async () => ({ stopReason: 'end_turn' }) as never,
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'activity',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(failingSidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'activity',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(failingSidecar),
       runtimeFactory,
-      failingSidecar,
-    )
+      sidecar: failingSidecar,
+    })
     const chunks: unknown[] = []
     for await (const chunk of adapter.stream(request('session-4', message))) chunks.push(chunk)
     expect(
@@ -2927,16 +2881,15 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'activity',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'activity',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     const chunks: unknown[] = []
     for await (const chunk of adapter.stream(request('answer-content', message))) chunks.push(chunk)
     const entries = await sidecar.list('answer-content' as never)
@@ -2989,16 +2942,15 @@ describe('provider activity bridge', () => {
         },
       }
     })
-    const adapter = new AcpProfileAdapter(
-      'not-dispatched',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'not-dispatched',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     await expect(async () => {
       for await (const _chunk of adapter.stream(request(sessionId, message))) {
         // Drain the public stream so the adapter's settlement path completes.
@@ -3091,16 +3043,15 @@ describe('provider activity bridge', () => {
         },
       }
     })
-    const adapter = new AcpProfileAdapter(
-      'codebuddy-code',
-      () => ({ ...profile(), runtime: 'codebuddy' }),
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'codebuddy-code',
+      readConfig: () => ({ ...profile(), runtime: 'codebuddy' }),
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     const requestFor = (message: ReturnType<typeof user>) =>
       markAgentLoopRequest({ ...request(sessionId, message), provider: 'acp-codebuddy-code' })
     try {
@@ -3163,25 +3114,16 @@ describe('provider activity bridge', () => {
       await writeRecovery(state, options)
     })
     const makeAdapter = (id: string) =>
-      new AcpProfileAdapter(
-        id,
-        profile,
-        seam(),
-        (key) => sessions.get(key),
-        ledgerFor(sidecar),
-        undefined,
+      new AcpProfileAdapter({
+        profileId: id,
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: (key) => sessions.get(key),
+        ledgerStore: ledgerFor(sidecar),
         runtimeFactory,
         sidecar,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
         hostRoot,
-      )
+      })
     const first = makeAdapter('first-profile')
     await expect(async () => {
       for await (const _chunk of first.stream(request(sessionId, message))) {
@@ -3247,16 +3189,15 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'stop-tool-status',
-      profile,
-      seam(),
-      () => session(message),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'stop-tool-status',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: () => session(message),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     try {
       const stopped = drain(adapter.stream({ ...request(sessionId, message), signal: controller.signal }))
       await toolStarted.promise

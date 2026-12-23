@@ -575,14 +575,13 @@ describe('bridgeDefinitions and hot-refresh key integration with supplement poli
     })
 
     const sentPrompts: unknown[] = []
-    const adapter = new AcpProfileAdapter(
-      'antigravity',
-      () => ({ name: 'Antigravity', command: 'agy', args: ['acp'], env: {}, runtime: 'antigravity' }),
-      { ok: true, seam: undefined as never },
-      () => sessionView,
-      ledger,
-      undefined,
-      () => ({
+    const adapter = new AcpProfileAdapter({
+      profileId: 'antigravity',
+      readConfig: () => ({ name: 'Antigravity', command: 'agy', args: ['acp'], env: {}, runtime: 'antigravity' }),
+      subprocess: { ok: true, seam: undefined as never },
+      sessionOf: () => sessionView,
+      ledgerStore: ledger,
+      runtimeFactory: () => ({
         acpSessionId: 'agy-remote-1',
         start: async () => undefined,
         prompt: async (prompt, onUpdate) => {
@@ -596,19 +595,9 @@ describe('bridgeDefinitions and hot-refresh key integration with supplement poli
         close: async () => undefined,
       }),
       sidecar,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      ctx,
-      undefined,
-      undefined,
-      () => makePolicy({ runtime: 'antigravity', supportsSessionFork: false }),
-    )
+      hostRoot: ctx,
+      readSupplementPolicy: () => makePolicy({ runtime: 'antigravity', supportsSessionFork: false }),
+    })
 
     const tools: ToolSchema[] = ['present', 'skill', 'bash', 'web_fetch', 'subagent'].map((name) => ({
       name,
@@ -761,14 +750,13 @@ describe('bridgeDefinitions and hot-refresh key integration with supplement poli
       snapshotEvents: () => events,
     })
 
-    const adapter = new AcpProfileAdapter(
-      'antigravity',
-      () => ({ name: 'Antigravity', command: 'agy', args: ['acp'], env: {}, runtime: 'antigravity' }),
-      { ok: true, seam: undefined as never },
-      () => sessionView,
-      ledger,
-      undefined,
-      () => ({
+    const adapter = new AcpProfileAdapter({
+      profileId: 'antigravity',
+      readConfig: () => ({ name: 'Antigravity', command: 'agy', args: ['acp'], env: {}, runtime: 'antigravity' }),
+      subprocess: { ok: true, seam: undefined as never },
+      sessionOf: () => sessionView,
+      ledgerStore: ledger,
+      runtimeFactory: () => ({
         acpSessionId: 'agy-minimal-1',
         initialize: async () => {
           cachedDuringInit = adapter.cachedSessionSkills('agy-minimal-session')
@@ -785,19 +773,9 @@ describe('bridgeDefinitions and hot-refresh key integration with supplement poli
         close: async () => undefined,
       }),
       sidecar,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      ctx,
-      undefined,
-      undefined,
-      () => makePolicy({ runtime: 'antigravity', supportsSessionFork: false, supplements }),
-    )
+      hostRoot: ctx,
+      readSupplementPolicy: () => makePolicy({ runtime: 'antigravity', supportsSessionFork: false, supplements }),
+    })
 
     const tools: ToolSchema[] = [
       'present',

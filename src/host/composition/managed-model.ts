@@ -14,14 +14,22 @@ import { sameSwitchableAgent, supportsAgentManagedModels } from '../../agents/co
 import {
   modeIntentBindingKey,
   type AcpBindingData,
-  type AcpSidecar,
+  type AcpManagedModelStore,
+  type AcpBindingStore,
+  type AcpDispatchStore,
   type AcpRecoveryState,
 } from '../../persistence/sidecar.ts'
 import { AcpPromptNotDispatchedError } from '../../runtime/session/session-runtime.ts'
 import { readManagedModelFeedback, matchedManagedContextUsage } from './managed-model-feedback.ts'
-import type { AcpProfileRuntime } from './profile-adapter.ts'
+import type { AcpProfileRuntime } from './profile-runtime.ts'
 
 /** Current selection, session composition and main-conversation identity must all agree. */
+type ManagedModelStorage = Pick<
+  AcpManagedModelStore,
+  'readManagedModelIntent' | 'changeManagedModelIntent' | 'readManagedModelTurns'
+> &
+  Pick<AcpBindingStore, 'readLatestBinding' | 'readRecoveryState'> &
+  Pick<AcpDispatchStore, 'hasUncertainDispatch'>
 export function permitsManagedModelScope(ctx: Context, agent: Agent, model: string): boolean {
   return isAcpAgentManagedModel(model) && permitsOrdinaryModelScope(ctx, agent)
 }
@@ -43,7 +51,7 @@ export function managedModelUnavailable(): LlmError {
 
 export async function managedModelSnapshot(
   snapshot: AcpAgentSessionSnapshotView,
-  sidecar: AcpSidecar,
+  sidecar: ManagedModelStorage,
   profile: AcpStubAgentConfig | undefined,
   launchFingerprint: (profile: AcpStubAgentConfig) => Promise<AcpBindingData['launchFingerprint']>,
   localRecovery: AcpRecoveryState | undefined,
@@ -95,7 +103,7 @@ export interface ManagedDispatchReceipt {
 }
 
 interface ManagedDispatchAccess {
-  sidecar: AcpSidecar
+  sidecar: ManagedModelStorage
   sessionId: string
   profile: AcpStubAgentConfig
   runtime: AcpProfileRuntime

@@ -80,6 +80,48 @@ export async function waitForBindingSettlement(
   signal.throwIfAborted()
 }
 
+/** A known remote result may retry local writes only. A provider error never owns a local wait cancellation. */
+export function knownTerminalSettlement<T>({
+  terminalSettlement,
+  wait,
+  signal,
+  handoff,
+}: {
+  readonly terminalSettlement: { settle(): Promise<T>; committed(): T }
+  readonly wait: (signal: AbortSignal) => Promise<void>
+  readonly signal: AbortSignal
+  readonly handoff: Pick<StreamHandoff, 'localSettlementAbortReason'>
+}) {
+  const waitForKnownTerminalSettlement = async (): Promise<void> => {
+    try {
+      await wait(signal)
+      if (signal.aborted) throw abortReason(signal)
+    } catch (error) {
+      // Record only an error proven to come from this local waiter. A
+      // remote prompt can independently reject with the same signal's
+      // reason, and must still propagate as a provider failure.
+      if (signal.aborted && error === abortReason(signal)) handoff.localSettlementAbortReason = error
+      throw error
+    }
+  }
+  const settleKnownRemoteTerminalAndWait = async (): Promise<T> => {
+    const settling = terminalSettlement.settle()
+    try {
+      // Let the first short, foreground local batch finish even when the
+      // remote prompt was cancelled. Only a retained background retry is
+      // a cancellable wait; a successful known-terminal settle must land
+      // before the aborted consumer returns.
+      return await settling
+    } catch (error) {
+      if (!(error instanceof AcpLocalSettlementError)) throw error
+      await waitForKnownTerminalSettlement()
+      return terminalSettlement.committed()
+    }
+  }
+
+  return { waitForKnownTerminalSettlement, settleKnownRemoteTerminalAndWait }
+}
+
 interface StreamHost {
   session(id: string): SessionLike | undefined
   settle(id: string, owner: object | undefined, signal: AbortSignal | undefined): Promise<void>

@@ -1,8 +1,8 @@
-/** Directory handoff, fork-cut verification, and stop-reason translation helpers for ACP profiles. */
+/** Directory handoff and fork-cut verification helpers for ACP profiles. */
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { Context } from '@deepseek-ai/cordis'
-import { LlmError, type FinishReason } from '@deepseek-ai/dsh-llm'
+import { LlmError } from '@deepseek-ai/dsh-llm'
 import { acpDirectoryForkMessage } from '../../contract/fork-messages.ts'
 import { acpModelConfigOption } from '../../contract/model-selection.ts'
 import type { AcpStubAgentConfig } from '../../domain/session/agent-config.ts'
@@ -18,7 +18,7 @@ import { supportsFork } from '../../protocol/v1/connection.ts'
 import { AcpForkPreDispatchError } from '../../runtime/session/session-runtime.ts'
 import { hostLocale } from './host-locale.ts'
 import { forkReplayMatchesBinding } from './native-fork.ts'
-import type { AcpProfileRuntime } from './profile-adapter.ts'
+import type { AcpProfileRuntime } from './profile-runtime.ts'
 import { directoryForkSettlementKey, type AcpLocalSettlementSink } from './profile-binding-settlement.ts'
 import type { ProfileRecovery } from './profile-recovery.ts'
 
@@ -30,32 +30,6 @@ export function isExactForkCut(
 ): boolean {
   if (session === undefined || session.facts.inheritedRemaining !== 0) return false
   return forkReplayMatchesBinding(session.facts.forkReplay, parentSessionId, parentBinding)
-}
-
-export function finishReason(stopReason: string, locale?: string): FinishReason {
-  if (stopReason === 'max_tokens') return { kind: 'max-tokens' }
-  const isChinese = locale !== undefined && /^zh(?:[-_]|$)/i.test(locale)
-  if (stopReason === 'refusal')
-    return {
-      kind: 'error',
-      failure: {
-        code: 'ACP_REFUSAL',
-        message: isChinese
-          ? 'ACP 智能体拒绝了此请求。继续对话时，它会跳过本轮内容。'
-          : 'The ACP agent declined this request. When you continue, it will skip this turn.',
-      },
-    }
-  if (stopReason === 'max_turn_requests')
-    return {
-      kind: 'error',
-      failure: {
-        code: 'ACP_MAX_TURN_REQUESTS',
-        message: isChinese ? 'ACP 智能体已达到本轮请求次数上限。' : 'The ACP agent reached its turn request limit.',
-      },
-    }
-  if (stopReason === 'cancelled')
-    return { kind: 'aborted', failure: { code: 'ACP_ABORTED', message: 'ACP prompt was cancelled' } }
-  return { kind: 'stop' }
 }
 
 export function directoryForkUnavailableMessage(

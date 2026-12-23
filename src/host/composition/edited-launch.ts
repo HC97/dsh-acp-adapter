@@ -1,6 +1,6 @@
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import type { AcpBindingData } from '../../persistence/sidecar.ts'
-import type { AcpProfileRuntime } from './profile-adapter.ts'
+import type { AcpProfileRuntime } from './profile-runtime.ts'
 
 export type LaunchRestoreResult =
   | { readonly kind: 'restored'; readonly binding: AcpBindingData }

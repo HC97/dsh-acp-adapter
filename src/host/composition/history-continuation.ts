@@ -1,7 +1,7 @@
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import { AcpRestoreUnsupportedError } from '../../runtime/session/session-runtime.ts'
 import type { AcpLaunchFingerprint, AcpSidecar } from '../../persistence/sidecar.ts'
-import type { AcpProfileRuntime } from './profile-adapter.ts'
+import type { AcpProfileRuntime } from './profile-runtime.ts'
 import type { AcpOptionsSnapshotRecord } from '../../persistence/options-snapshot.ts'
 import { isAcpModelOrReasoningOption } from '../../contract/config-options.ts'
 import type { RequestMessage, UserMessage } from '@deepseek-ai/dsh-llm'

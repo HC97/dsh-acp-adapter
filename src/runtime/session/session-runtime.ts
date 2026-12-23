@@ -33,6 +33,12 @@ import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { processWarningReporter } from '../process/warnings.ts'
 import type { AcpFileSystemHandlers } from '../client-capabilities/filesystem.ts'
+import {
+  commandList,
+  stageSessionCreationUpdate,
+  type SessionCreation,
+  type RuntimeCommandDirectory,
+} from './session-creation.ts'
 import { acpConfigOptionsSnapshot } from '../../protocol/v1/config-options.ts'
 import type { AcpSessionNotification, AcpTerminalHandlers } from '../../protocol/v1/types.ts'
 import { waitWithin } from '../process/timeout.ts'
@@ -268,33 +274,6 @@ interface RuntimeStartup {
   cleanup: Promise<void> | undefined
 }
 
-interface RuntimeCommandDirectory {
-  readonly connectionId: string
-  readonly commands: ReturnType<typeof commandList>
-}
-
-interface SessionCreation {
-  readonly stageControls: boolean
-  readonly connection: AcpClientConnection
-  readonly connectionAbort: AbortController
-  readonly updates: Map<
-    string,
-    {
-      configOptions?: acp.SessionConfigOption[]
-      currentModeId?: string
-      commands?: ReturnType<typeof commandList>
-    }
-  >
-}
-
-function commandList(commands: readonly acp.AvailableCommand[]) {
-  return commands.map(({ name, description, input }) => ({
-    name,
-    description,
-    ...(input?.hint === undefined ? {} : { inputHint: input.hint }),
-  }))
-}
-
 export function waitForReconnect(signal: AbortSignal | undefined, delayMs: number): Promise<void> {
   if (signal?.aborted === true) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
   return new Promise<void>((resolve, reject) => {
@@ -316,7 +295,6 @@ function isTransientSessionRefreshFailure(error: unknown): boolean {
   return error instanceof AcpClientError && (error.kind === 'crash' || error.kind === 'timeout')
 }
 
-/** A bounded, detached ACP session configuration snapshot. */
 /** One reusable ACP connection/session, lazily started on the first prompt. */
 export class AcpSessionRuntime {
   private connection: AcpClientConnection | undefined
@@ -1539,44 +1517,6 @@ export class AcpSessionRuntime {
     }
   }
 
-  private stageSessionCreationUpdate(
-    connection: AcpClientConnection,
-    connectionAbort: AbortController,
-    notification: AcpSessionNotification,
-  ): void {
-    const creation = this.sessionCreation
-    if (
-      creation === undefined ||
-      creation.connection !== connection ||
-      creation.connectionAbort !== connectionAbort ||
-      connectionAbort.signal.aborted
-    )
-      return
-    const update = notification.update
-    if (!creation.stageControls && update.sessionUpdate !== 'available_commands_update') return
-    if (
-      update.sessionUpdate !== 'config_option_update' &&
-      update.sessionUpdate !== 'current_mode_update' &&
-      update.sessionUpdate !== 'available_commands_update'
-    )
-      return
-    let staged = creation.updates.get(notification.sessionId)
-    if (staged === undefined) {
-      if (creation.updates.size >= 32) return
-      staged = {}
-    }
-    if (update.sessionUpdate === 'config_option_update') {
-      const configOptions = acpConfigOptionsSnapshot(update.configOptions)
-      if (configOptions !== undefined) staged.configOptions = configOptions
-    } else if (update.sessionUpdate === 'available_commands_update') {
-      staged.commands = commandList(update.availableCommands)
-    } else {
-      if (update.currentModeId.length > ACP_CONFIG_IDENTIFIER_MAX) return
-      staged.currentModeId = update.currentModeId
-    }
-    creation.updates.set(notification.sessionId, staged)
-  }
-
   private async createConnection(starting: RuntimeStartup, signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted()
     // Teardown can arrive while prepareLaunch/initialize is still pending.
@@ -1738,7 +1678,7 @@ export class AcpSessionRuntime {
           cursor.sessionUpdate === 'cursor_update'
         )
           this.sessionForkCursors(notification.sessionId).observe(cursor)
-        this.stageSessionCreationUpdate(connection, connectionAbort, notification)
+        stageSessionCreationUpdate(this.sessionCreation, connection, connectionAbort, notification)
         if (
           notification.update.sessionUpdate === 'available_commands_update' &&
           this.connection === connection &&

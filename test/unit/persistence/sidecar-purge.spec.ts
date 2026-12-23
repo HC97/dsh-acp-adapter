@@ -43,6 +43,35 @@ function sampleBinding(profileId: string, agentSessionId: string): AcpBindingDat
 }
 
 describe('sidecar session purge and online SQLite space reclamation', () => {
+  it('rolls the entire local purge back on a late failure and reuses the confirmed receipt', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-archive-rollback-'))
+    const db = createAcpSidecar({ root })
+    const id = 'session-target' as SessionId
+    try {
+      await db.append(id, { kind: 'binding', time: 1000, data: sampleBinding('codex', 'old') })
+      const row = await db.readLatestBinding(id)
+      if (row?.status !== 'ok') throw Error('missing binding')
+      expect(db.claimArchiveDeletion(id, row.binding)).toBe('dispatch')
+      db.confirmArchiveDeletion(id, row.binding)
+      const raw = new DatabaseSync(join(root, ACP_SIDECAR_DB_FILENAME))
+      try {
+        raw.exec(
+          "CREATE TRIGGER stop_purge BEFORE DELETE ON bindings BEGIN SELECT RAISE(ABORT, 'late purge failure'); END",
+        )
+        await expect(db.purgeSession(id, row.binding)).rejects.toThrow('late purge failure')
+        expect(await db.readLatestBinding(id)).toEqual(row)
+        expect(db.claimArchiveDeletion(id, row.binding)).toBe('confirmed')
+        raw.exec('DROP TRIGGER stop_purge')
+        expect((await db.purgeSession(id, row.binding)).deletedRows).toBeGreaterThan(0)
+        expect(await db.readLatestBinding(id)).toBeUndefined()
+      } finally {
+        raw.close()
+      }
+    } finally {
+      await db.dispose()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
   it('indexes both direct and projected activities on upgrade without dropping unrelated rows', () => {
     const db = new DatabaseSync(':memory:')
     try {
