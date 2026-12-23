@@ -4,7 +4,6 @@ import {
   ACP_ASK_AND_TODO_PROMPT,
   ACP_ASK_ONLY_PROMPT,
   ACP_TODO_ONLY_PROMPT,
-  hasPtcSkillDeclaration,
   hostSystemPrompt,
   shouldKeepHostSystemSection,
 } from '../../../src/domain/session/host-system-prompt.ts'
@@ -68,25 +67,10 @@ describe('native system prompt boundary', () => {
     expect(hostSystemPrompt({ messages })).toBe('new b\n\nnew c')
     expect(hostSystemPrompt({ messages: [...messages, node([], { complete: true, sections: [] })] })).toBe('')
   })
-  it('takes PTC skill guidance only from the current SDK declaration of the exact binding', () => {
-    const declaration = 'interface ToolArgsMap {\n  skill: { name: string };\n}'
-    const initial = section('tools:sdk', declaration)
-    expect(hasPtcSkillDeclaration([initial])).toBe(true)
-    expect(
-      hasPtcSkillDeclaration([
-        initial,
-        section('tools:sdk', 'interface ToolArgsMap {\n  skill_search: {\n    skill: string;\n  };\n}'),
-      ]),
-    ).toBe(false)
-    expect(
-      hasPtcSkillDeclaration([
-        section('other', declaration),
-        createSystemMessage(declaration),
-        createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: declaration }] }),
-      ]),
-    ).toBe(false)
+  it('withholds the private PTC SDK even when it declares a skill', () => {
+    const sdk = section('tools:sdk', 'interface ToolArgsMap {\n  skill: { name: string };\n}')
+    expect(hostSystemPrompt({ messages: [sdk] }, { allowedTools: new Set() })).toBe('')
   })
-
   it('does not promote user input or a later system message on an incapable route', () => {
     expect(hostSystemPrompt({ messages: [user, createSystemMessage('late')] })).toBe('')
   })

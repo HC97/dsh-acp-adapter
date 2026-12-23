@@ -43,3 +43,8 @@ export type DirectoryPicker = {
 export interface InputEvent {
   target: { value: string }
 }
+
+export interface AccountResult {
+  view?: AcpAccountUsageView
+  phase: 'idle' | 'reading' | 'done' | 'failed' | 'expired'
+}

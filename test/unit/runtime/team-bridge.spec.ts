@@ -1,7 +1,7 @@
 import { liveProjectionSnapshot } from '../../support/projections.ts'
 import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { detachedSession, restoreDetachedSession } from '../../support/session.ts'
-import { devinPermissionIdentity, isDevinMcpRequest } from '../../../src/agents/devin.ts'
+import { devinPermissionIdentity } from '../../../src/agents/devin.ts'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHmac } from 'node:crypto'
@@ -2463,14 +2463,13 @@ describe('session-owned native Teams MCP bridge', () => {
       },
     }
     const wire = { toolCallId: 'call1', _meta: { 'cognition.ai/permissionRule': rule } }
-    expect(isDevinMcpRequest(peer, wire)).toBe(true)
     expect(
-      isDevinMcpRequest(peer, {
+      devinPermissionIdentity(peer, previous, {
         toolCallId: 'native-write',
         name: 'Write',
         _meta: { 'cognition.ai/permissionRule': 'Write(README.md)' },
       }),
-    ).toBe(false)
+    ).toBeUndefined()
     const request = { ...permission(), toolCall: { ...wire, title: previous.title } }
     const identity = devinPermissionIdentity(peer, previous, wire)
     expect(await lease.inspectPermission!(request, identity)).toMatchObject({

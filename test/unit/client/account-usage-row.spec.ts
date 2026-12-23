@@ -1,10 +1,5 @@
 import { expect, it } from 'vitest'
-import {
-  accountIndicator,
-  accountLabels,
-  accountNotice,
-  accountUsageSummary,
-} from '../../../src/client/ui/AccountUsageRow.ts'
+import { accountTitle, accountNotice, accountUsageSummary } from '../../../src/client/ui/AccountUsageRow.ts'
 import { en, zh } from '../../../src/client/ui/locales.ts'
 import type { AcpAccountUsageView } from '../../../src/contract/account-usage.ts'
 import type { AcpTranslate } from '../../../src/client/ui/AcpSection.ts'
@@ -115,29 +110,10 @@ it.each([
   ['zh', zh],
 ] as const)('labels each entry by capability and distinguishes partial, unknown and zero quota in %s', (_, copy) => {
   const t: AcpTranslate = (key) => copy[key]
-  expect(accountLabels(undefined, t)).toEqual({
-    title: copy.accountGuideTitle,
-    check: copy.accountGuideCheck,
-    close: copy.accountGuideClose,
-  })
-  expect(accountLabels('devin', t)).toEqual({
-    title: copy.accountTitle,
-    check: copy.accountDevinCheck,
-    close: copy.accountClose,
-  })
-  expect(accountLabels('opencode', t).title).toBe(copy.accountGoTitle)
-  expect(accountLabels(null, t)).toEqual({
-    title: copy.accountBasicTitle,
-    check: copy.accountBasicCheck,
-    close: copy.accountBasicClose,
-  })
-  for (const provider of ['codex', 'antigravity', 'claude'] as const) {
-    expect(accountLabels(provider, t)).toEqual({
-      title: copy.accountTitle,
-      check: copy.accountCheck,
-      close: copy.accountClose,
-    })
-  }
+  expect(accountTitle(undefined, t)).toBe(copy.accountGuideTitle)
+  expect(accountTitle('opencode', t)).toBe(copy.accountGoTitle)
+  for (const provider of ['codex', 'antigravity', 'claude', 'devin'] as const)
+    expect(accountTitle(provider, t)).toBe(copy.accountTitle)
   const view: AcpAccountUsageView = {
     status: 'ready',
     provider: 'devin',
@@ -182,70 +158,4 @@ it.each([
   expect(accountNotice({ ...codex, windows, plan: null }, t)).toBeNull()
   expect(accountNotice({ ...codex, windows: [], credits: '10', plan: null }, t)).toBeNull()
   expect(accountNotice({ ...codex, windows: [], credits: null, plan: null }, t)).toBe(copy.accountPlanNotReported)
-})
-
-it('shows only an applicable short window and separates seat, add-on and count-only limits', () => {
-  const t: AcpTranslate = (key, params) => en[key].replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name]))
-  const base = { status: 'ready', provider: 'codex', checkedAt: Date.now(), plan: 'Enterprise', credits: null } as const
-  const seat = { key: 'individualLimit', scope: 'seat', minutes: null, remainingPercent: 81, resetsAt: null } as const
-  const extra = { key: 'primary:1', bucketName: 'Review', minutes: 15, remainingPercent: 43, resetsAt: null }
-  const daily = { key: 'secondary', minutes: 1440, remainingPercent: 67, resetsAt: null }
-  const hourly = { key: 'primary', minutes: 300, remainingPercent: 0, resetsAt: null }
-  const summary = (...windows: AcpAccountUsageView['windows']) =>
-    accountIndicator({ ...base, windows }, 'normal', t, 'en')
-  expect(summary(seat, extra, daily, hourly)).toMatchObject({ period: '5h', amount: '0%', value: 0 })
-  expect(summary({ ...seat, remainingPercent: 0 }, daily)).toMatchObject({ period: 'Seat', amount: '0%' })
-  expect(summary(seat, extra)).toMatchObject({ period: 'Seat', amount: '81%' })
-  expect(summary(extra, { ...seat, key: 'individualLimit:1', bucketName: 'Review' })).toBeUndefined()
-  expect(summary(daily)?.period).toBe('Daily')
-  expect(summary()).toBeUndefined()
-  const agy = {
-    ...base,
-    provider: 'antigravity',
-    plan: null,
-    windows: [
-      { ...hourly, key: 'gemini-5h' },
-      { key: '3p-5h', minutes: 300, remainingPercent: null, remainingCount: 8, resetsAt: null },
-    ],
-  } as const
-  expect(accountNotice(agy, t)).toBeNull()
-  for (const geminiModel of [
-    'gemini',
-    'google/gemini',
-    'gemini-3',
-    'google/gemini-2.5-pro',
-    'Gemini Neon (High)',
-    'Gemini Carbon (High)',
-    'Gemini Hydrogen',
-    'Gemini Helium',
-    'Orchestrator (Neon)',
-    'Orchestrator (Carbon)',
-    'google/Orchestrator (Neon)',
-  ]) {
-    expect(accountIndicator(agy, geminiModel, t, 'en')?.value, geminiModel).toBe(0)
-  }
-  for (const thirdPartyModel of [
-    'claude-test',
-    'Claude Sonnet 4',
-    'anthropic/claude-3.5-sonnet',
-    'gpt-5',
-    'GPT 5',
-    'o1',
-    'o3-mini',
-    'o4 mini',
-    'openai/o3',
-    'llama-3.3',
-    'Llama 4',
-  ]) {
-    expect(accountIndicator(agy, thirdPartyModel, t, 'en'), thirdPartyModel).toMatchObject({
-      amount: '8',
-      value: null,
-    })
-  }
-  for (const unrecognized of ['unknown', 'o2', 'o10', 'custom-model']) {
-    expect(accountIndicator(agy, unrecognized, t, 'en'), unrecognized).toBeUndefined()
-  }
-  expect(accountNotice({ ...base, status: 'partial', stale: true, reason: 'quota-failed', windows: [hourly] }, t)).toBe(
-    en.accountStale,
-  )
 })

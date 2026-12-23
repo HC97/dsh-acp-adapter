@@ -14,10 +14,9 @@ import {
 } from '../../contract/account-usage.ts'
 import { acpProbeConfigKey, retiredAgentReason, type AcpAgentConfig } from '../../contract/agent-config.ts'
 import { sortedAgentIds, type AcpScopeSnapshot } from '../data/logic.ts'
-import type { AccountResult } from './account-query.ts'
 import { AccountUsageContent } from './AccountUsageRow.ts'
 import { profileIcon } from './AgentIcon.ts'
-import type { AcpSectionWire, AcpTranslate } from './agent-settings-types.ts'
+import type { AccountResult, AcpSectionWire, AcpTranslate } from './agent-settings-types.ts'
 import styles from './AcpAccountSettingsSection.module.css'
 
 export const ACP_ACCOUNTS_SECTION_ID = 'acp-accounts'
@@ -383,9 +382,6 @@ export function ExternalAgentsQuotaSection({
                 const query = {
                   phase: queryPhase,
                   ...(activeEntry?.view ? { view: activeEntry.view } : {}),
-                  refresh: () => {
-                    if (target) controller.refresh(target)
-                  },
                 }
 
                 return h(
@@ -425,7 +421,6 @@ export function ExternalAgentsQuotaSection({
                           links: item.links,
                           locale,
                           query,
-                          hideRefresh: Boolean(item.provider),
                           t,
                         })
                       : h(

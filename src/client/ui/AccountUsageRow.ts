@@ -1,13 +1,8 @@
-import { createElement as h, Fragment, useId, useRef, useState } from 'react'
-import {
-  Button,
-  IconChevronDownOutlineMedium,
-  IconChevronUpOutlineMedium,
-  IconRightUpOutlineMedium,
-} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { createElement as h, Fragment } from 'react'
+import { IconRightUpOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { accountUsageLinks, AcpAccountProvider, AcpAccountUsageView } from '../../contract/account-usage.ts'
 import type { AcpSectionWire, AcpTranslate } from './agent-settings-types.ts'
-import { useAccountQuery, type AccountQuery } from './use-account-query.ts'
+import type { AccountResult } from './agent-settings-types.ts'
 import styles from './AccountPlanControl.module.css'
 import css from './AcpSection.module.css'
 
@@ -89,67 +84,8 @@ export function accountUsageSummary(view: AcpAccountUsageView, t: AcpTranslate, 
   }
 }
 
-/** Choose a reported primary period, never an unrelated named add-on.
- * A model family must be identifiable before selecting an Antigravity bucket. */
-export function accountIndicator(
-  view: AcpAccountUsageView | undefined,
-  model: string | undefined,
-  t: AcpTranslate,
-  locale: string,
-) {
-  if (!view || (view.status !== 'ready' && view.status !== 'partial')) return
-  const family = /^(?:[^/]+\/)?(?:gemini|orchestrator)(?:[-.\s(]|$)/i.test(model ?? '')
-    ? 'gemini'
-    : /^(?:[^/]+\/)?(?:(?:claude|gpt|llama)(?:[-.\s(]|$)|o[134](?:[-.\s]|$))/i.test(model ?? '')
-      ? '3p'
-      : null
-  const eligible = view.windows.filter((item) => {
-    if (view.provider === 'antigravity')
-      return family && (item.key === family + '-5h' || item.key === family + '-weekly')
-    return (item.scope === 'seat' && !item.key.includes(':')) || ['primary', 'secondary', 'monthly'].includes(item.key)
-  })
-  // A depleted personal seat takes precedence over a positive account allowance.
-  const exhaustedSeat = eligible.find((item) => item.scope === 'seat' && item.remainingPercent === 0)
-  const shortest =
-    exhaustedSeat ??
-    eligible.sort(
-      (a, b) =>
-        (a.minutes ?? Infinity) - (b.minutes ?? Infinity) || (a.resetsAt ?? Infinity) - (b.resetsAt ?? Infinity),
-    )[0]
-  if (!shortest) return
-  const item = accountUsageSummary({ ...view, windows: [shortest] }, t, locale).windows[0]!
-  const minutes = shortest.minutes
-  const period =
-    shortest.scope === 'seat'
-      ? t('accountSeatShort')
-      : minutes && minutes < 1440
-        ? minutes % 60 === 0
-          ? t('accountShortHours', { hours: minutes / 60 })
-          : t('accountShortMinutes', { minutes })
-        : periodLabel(shortest, true, t)
-  const amount = quotaAmount(shortest, locale)
-  const details = [
-    item.label,
-    item.remaining,
-    item.reset,
-    view.checkedAt && t('accountAsOf', { time: localTime(view.checkedAt, locale) }),
-    view.stale && t('accountStale'),
-  ]
-    .filter(Boolean)
-    .join(' · ')
-  return { amount, period: shortest.key === 'monthly' ? t('accountMonthly') : period, value: item.value, details }
-}
-
-/** Both entry points label what can be checked before any local process runs. */
-export function accountLabels(provider: AcpAccountProvider | null | undefined, t: AcpTranslate) {
-  if (provider === undefined)
-    return { title: t('accountGuideTitle'), check: t('accountGuideCheck'), close: t('accountGuideClose') }
-  if (provider === 'devin') return { title: t('accountTitle'), check: t('accountDevinCheck'), close: t('accountClose') }
-  if (provider === 'opencode')
-    return { title: t('accountGoTitle'), check: t('accountGoCheck'), close: t('accountClose') }
-  if (provider === null)
-    return { title: t('accountBasicTitle'), check: t('accountBasicCheck'), close: t('accountBasicClose') }
-  return { title: t('accountTitle'), check: t('accountCheck'), close: t('accountClose') }
+export function accountTitle(provider: AcpAccountProvider | undefined, t: AcpTranslate) {
+  return t(provider === undefined ? 'accountGuideTitle' : provider === 'opencode' ? 'accountGoTitle' : 'accountTitle')
 }
 
 export function accountNotice(view: AcpAccountUsageView, t: AcpTranslate): string | null {
@@ -213,13 +149,6 @@ function accountWebsite(view: AcpAccountUsageView | null, t: AcpTranslate) {
   return null
 }
 
-function refreshLabel(view: AcpAccountUsageView | null, expanded: boolean, t: AcpTranslate) {
-  if (view?.status === 'unsupported') return null
-  if (view?.status !== 'ready') return t('accountRetry')
-  if (expanded) return null
-  return t('accountRefresh')
-}
-
 const guideLabels = {
   cn: 'accountWebsiteChina',
   intl: 'accountWebsiteInternational',
@@ -239,16 +168,10 @@ interface AccountUsageProps {
 
 function AccountDetails({
   query,
-  expanded = false,
-  hideRefresh = false,
   locale = 'en',
-  focusDetails,
   t,
 }: Pick<AccountUsageProps, 'locale' | 't'> & {
-  query: AccountQuery
-  expanded?: boolean
-  hideRefresh?: boolean | undefined
-  focusDetails(): void
+  query: AccountResult
 }) {
   const { view = null, phase } = query
   const updating = phase === 'reading'
@@ -257,12 +180,9 @@ function AccountDetails({
     ? t(view ? 'accountUpdating' : 'accountReading')
     : phase === 'expired'
       ? t('accountExpired')
-      : phase === 'unverified'
-        ? t('accountUnverified')
-        : view
-          ? accountNotice(view, t)
-          : t('accountUnavailable')
-  const refresh = updating || hideRefresh ? null : refreshLabel(view, expanded, t)
+      : view
+        ? accountNotice(view, t)
+        : t('accountUnavailable')
   const checkedAt = view?.checkedAt
   return h(
     Fragment,
@@ -308,89 +228,41 @@ function AccountDetails({
       : null,
     notice && h('span', { role: 'status', className: styles.notice, 'data-updating': updating || undefined }, notice),
     accountWebsite(view, t),
-    (checkedAt != null || refresh) &&
+    checkedAt != null &&
       h(
         'div',
         { className: styles.footer },
-        checkedAt != null &&
-          h(
-            'span',
-            { className: css.hint },
-            t(
-              hasDevinQuota(view)
-                ? 'accountDevinSource'
-                : view?.provider === 'opencode'
-                  ? 'accountGoSource'
-                  : 'accountLocalSource',
-            ),
-            ' · ',
-            h(
-              'time',
-              { dateTime: new Date(checkedAt).toISOString() },
-              t(view?.status === 'ready' || view?.stale || view?.windows.length ? 'accountAsOf' : 'accountChecked', {
-                time: localTime(checkedAt, locale),
-              }),
-            ),
+        h(
+          'span',
+          { className: css.hint },
+          t(
+            hasDevinQuota(view)
+              ? 'accountDevinSource'
+              : view?.provider === 'opencode'
+                ? 'accountGoSource'
+                : 'accountLocalSource',
           ),
-        refresh &&
+          ' · ',
           h(
-            Button,
-            {
-              variant: 'ghost',
-              size: 'sm',
-              onClick: () => {
-                // The query replaces this button. Keep keyboard focus inside the open surface.
-                focusDetails()
-                query.refresh()
-              },
-            },
-            refresh,
+            'time',
+            { dateTime: new Date(checkedAt).toISOString() },
+            t(view?.status === 'ready' || view?.stale || view?.windows.length ? 'accountAsOf' : 'accountChecked', {
+              time: localTime(checkedAt, locale),
+            }),
           ),
+        ),
       ),
   )
 }
 
-export function AccountUsageRow(props: AccountUsageProps) {
-  const { id, provider, read, t } = props
-  const [open, setOpen] = useState(false)
-  const query = useAccountQuery(id, id, provider, read, open)
-  const detailsId = useId()
-  const labels = accountLabels(provider, t)
-  const chevron = open ? IconChevronUpOutlineMedium : IconChevronDownOutlineMedium
-  return h(
-    'div',
-    { className: styles.disclosure, 'data-dsh-acp-account': id },
-    h(
-      Button,
-      {
-        variant: 'ghost',
-        size: 'sm',
-        'aria-expanded': open,
-        'aria-controls': open ? detailsId : undefined,
-        'aria-label': labels.check,
-        title: labels.check,
-        onClick: () => setOpen(!open),
-      },
-      labels.title,
-      h(chevron, { size: 12 }),
-    ),
-    open && h(AccountUsageContent, { ...props, query, detailsId }),
-  )
-}
-
-export function AccountUsageContent(
-  props: AccountUsageProps & { query: AccountQuery; detailsId?: string; hideRefresh?: boolean },
-) {
-  const { id, provider, read, links, t, query, detailsId, hideRefresh } = props
-  const details = useRef<HTMLDivElement>(null)
+export function AccountUsageContent(props: AccountUsageProps & { query: AccountResult }) {
+  const { id, provider, read, links, t, query } = props
   return h(
     'div',
     {
-      id: detailsId,
-      ref: details,
       role: 'group',
       tabIndex: -1,
-      'aria-label': accountLabels(provider, t).title,
+      'aria-label': accountTitle(provider, t),
       className: css.accountRow,
       'data-dsh-acp-account-details': id,
     },
@@ -399,9 +271,6 @@ export function AccountUsageContent(
         t,
         locale: props.locale,
         query,
-        expanded: !detailsId,
-        hideRefresh,
-        focusDetails: () => details.current?.focus({ preventScroll: true }),
       }),
     !read && h('span', { className: styles.notice }, t('accountGuideOnly')),
     links?.map(({ url, site }) => website(url, t(guideLabels[site]))),

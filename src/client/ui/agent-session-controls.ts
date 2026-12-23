@@ -298,19 +298,6 @@ export function agentControlLabel(snapshot: AcpAgentSessionSnapshotView, t: Tran
   return `${t('agentControlTitle')} · ${modeText}`
 }
 
-/** Compact ACP token counts without falling back to an unqualified raw count. */
-export function formatContextTokenCount(value: number): string {
-  const unit = value >= 1_000_000 ? 'm' : 'k'
-  const divisor = unit === 'm' ? 1_000_000 : 1_000
-  const scaled = value / divisor
-  // Match the host's compact context figures for ordinary K/M values while
-  // retaining enough precision below 1k to avoid displaying a non-zero count
-  // as zero. The raw count determines the unit, so rounding never promotes it.
-  const fractionDigits = scaled < 1 ? 3 : scaled < 100 ? 1 : 0
-  const factor = 10 ** fractionDigits
-  return `${String(Math.round(scaled * factor) / factor)}${unit}`
-}
-
 export function agentControlFooter(
   snapshot: AcpAgentSessionSnapshotView,
   t: Translate,

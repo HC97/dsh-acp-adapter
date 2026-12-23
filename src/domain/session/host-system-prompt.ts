@@ -157,14 +157,6 @@ function systemSources(messages: readonly RequestMessage[]) {
   return { legacy, sections }
 }
 
-/** The public PTC root exposes only run_code. Its scoped SDK declares the exact bindings
- * the Host showed this step. Read its top-level argument names only for skill guidance. */
-export function hasPtcSkillDeclaration(messages: readonly RequestMessage[]): boolean {
-  const sdk = systemSources(messages).sections.get('tools:sdk')?.text
-  const args = sdk?.match(/^interface ToolArgsMap \{\n([\s\S]*?)^\}/m)?.[1]
-  return args !== undefined && /^  skill: /m.test(args)
-}
-
 /** Render the Host's projected system sources once for the external Agent's current context. */
 export function hostSystemPrompt(
   options: Pick<GenerateOptions, 'system' | 'messages'>,

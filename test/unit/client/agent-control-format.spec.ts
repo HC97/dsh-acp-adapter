@@ -5,7 +5,6 @@ import {
   agentControlMenuGroups,
   agentSpeedControlGroup,
   bypassChoice,
-  formatContextTokenCount,
   lastSuccessfulModelChoice,
   primaryAgentControlGroup,
   firstTurnIntentKey,
@@ -407,18 +406,6 @@ describe('ACP Agent control presentation', () => {
         )[0],
       ).toMatchObject({ name: 'Agent supplied label', current: dictionary.agentControlOff })
     }
-  })
-
-  it('formats ACP context counts with k as the minimum unit and m from one million', () => {
-    expect(formatContextTokenCount(0)).toBe('0k')
-    expect(formatContextTokenCount(12)).toBe('0.012k')
-    expect(formatContextTokenCount(999)).toBe('0.999k')
-    expect(formatContextTokenCount(1_000)).toBe('1k')
-    expect(formatContextTokenCount(14_259)).toBe('14.3k')
-    expect(formatContextTokenCount(999_999)).toBe('1000k')
-    expect(formatContextTokenCount(1_000_000)).toBe('1m')
-    expect(formatContextTokenCount(1_048_576)).toBe('1m')
-    expect(formatContextTokenCount(1_250_000)).toBe('1.3m')
   })
 
   it('marks stale last-reported state in footer without context usage lines', () => {

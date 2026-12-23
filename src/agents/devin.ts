@@ -30,22 +30,6 @@ export function devinPermissionIdentity(
   return matches ? { source: 'devin-meta', qualifiedName: rule } : { source: 'devin-meta' }
 }
 
-/** A reported MCP action needs a registered Host tool before AI can answer for it. */
-export function isDevinMcpRequest(peer: Implementation | null | undefined, call: ToolCallUpdate): boolean {
-  if (!matchesAgentPeer('devin', peer)) return false
-  const meta = call._meta
-  return (
-    meta?.['cognition.ai/eventType'] === 'mcp_tool_call' ||
-    devinTitledTool(call.title) !== undefined ||
-    [
-      call.name,
-      meta?.['cognition.ai/permissionRule'],
-      meta?.['cognition.ai/toolName'],
-      meta?.['cognition.ai/inferenceToolName'],
-    ].some((name) => typeof name === 'string' && name.startsWith('mcp__'))
-  )
-}
-
 /** Devin's separate model sessions permit bounded parallel discovery. */
 export const devinModelProbeOptions = {
   probeModelConfigOptions: true,

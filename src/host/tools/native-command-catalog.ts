@@ -50,9 +50,6 @@ export const AGY_BUILTIN_SLASH_COMMANDS: ReadonlySet<string> = new Set([
   'vim',
 ])
 
-/** Known CLI-mounted Antigravity built-in skills as a deterministic fallback when builtin skill files are absent. */
-const KNOWN_AGY_CLI_SKILLS: ReadonlySet<string> = new Set(['agy-customizations', 'antigravity-guide', 'run-workflow'])
-
 /**
  * ChatGPT Cloud / Work remote plugin namespaces synced into `~/.codex/plugins/cache/openai-curated-remote`
  * that either require ChatGPT web/Work UI surfaces (Spaces/Pages, Work Pets, Sites) or flood the coding
@@ -91,7 +88,6 @@ interface FilesystemSkillSnapshot {
   readonly workspaceSkills: ReadonlyMap<string, DiscoveredFilesystemSkill>
   readonly userAgentsSkills: ReadonlyMap<string, DiscoveredFilesystemSkill>
   readonly userAgentSpecificSkills: ReadonlyMap<string, DiscoveredFilesystemSkill>
-  readonly agentBuiltinSkills: ReadonlySet<string>
   readonly codexCuratedRemotePlugins: ReadonlySet<string>
 }
 
@@ -171,7 +167,7 @@ function parseSkillDirectoryEntry(
   skillDirPath: string,
   fallbackName: string,
   origin: AcpNativeCommandOrigin,
-): { readonly skill: DiscoveredFilesystemSkill; readonly aliases: readonly string[] } | undefined {
+): DiscoveredFilesystemSkill | undefined {
   const skillFile = path.join(skillDirPath, 'SKILL.md')
   const head = readBoundedPrefix(skillFile, FRONTMATTER_READ_BYTES)?.replace(/^\uFEFF/, '')
   if (head === undefined) return undefined
@@ -204,32 +200,17 @@ function parseSkillDirectoryEntry(
     }
   }
 
-  const aliases = resolvedName === fallbackName ? [resolvedName] : [resolvedName, fallbackName]
-  return {
-    skill: {
-      name: resolvedName,
-      description,
-      origin,
-    },
-    aliases,
-  }
+  return { name: resolvedName, description, origin }
 }
 
 function scanSkillsFolder(
   skillsRoot: string,
   origin: AcpNativeCommandOrigin,
   into: Map<string, DiscoveredFilesystemSkill>,
-  aliasesOut?: Set<string>,
 ): void {
   for (const folderName of readSubdirectoryNames(skillsRoot)) {
     const parsed = parseSkillDirectoryEntry(path.join(skillsRoot, folderName), folderName, origin)
-    if (parsed === undefined) continue
-    if (!into.has(parsed.skill.name)) {
-      into.set(parsed.skill.name, parsed.skill)
-    }
-    if (aliasesOut !== undefined) {
-      for (const alias of parsed.aliases) aliasesOut.add(alias)
-    }
+    if (parsed && !into.has(parsed.name)) into.set(parsed.name, parsed)
   }
 }
 
@@ -311,14 +292,12 @@ function loadFilesystemSkillSnapshot(options: {
   }
 
   const userAgentSpecificSkills = new Map<string, DiscoveredFilesystemSkill>()
-  const agentBuiltinSkills = new Set<string>()
   let codexCuratedRemotePlugins: ReadonlySet<string> = DEFAULT_CODEX_CURATED_REMOTE_PLUGINS
 
   if (options.runtime === 'codex') {
     scanSkillsFolder(path.join(codexHome, 'skills'), 'user', userAgentSpecificSkills)
     codexCuratedRemotePlugins = readCodexCuratedRemotePlugins(codexHome)
   } else if (options.runtime === 'antigravity') {
-    for (const known of KNOWN_AGY_CLI_SKILLS) agentBuiltinSkills.add(known)
     const geminiRoot = path.join(options.homedir, '.gemini')
     const geminiConfig = path.join(geminiRoot, 'config')
     scanSkillsFolder(path.join(geminiConfig, 'skills'), 'user', userAgentSpecificSkills)
@@ -326,14 +305,6 @@ function loadFilesystemSkillSnapshot(options: {
       scanSkillsFolder(path.join(geminiConfig, 'plugins', pluginName, 'skills'), 'user', userAgentSpecificSkills)
     }
     scanSkillsFolder(path.join(geminiRoot, 'antigravity', 'skills'), 'user', userAgentSpecificSkills)
-
-    const builtinDummy = new Map<string, DiscoveredFilesystemSkill>()
-    scanSkillsFolder(
-      path.join(geminiRoot, 'antigravity', 'builtin', 'skills'),
-      'agent',
-      builtinDummy,
-      agentBuiltinSkills,
-    )
   }
 
   const snapshot: FilesystemSkillSnapshot = {
@@ -341,7 +312,6 @@ function loadFilesystemSkillSnapshot(options: {
     workspaceSkills,
     userAgentsSkills,
     userAgentSpecificSkills,
-    agentBuiltinSkills,
     codexCuratedRemotePlugins,
   }
 

@@ -19,7 +19,10 @@ import { effectiveAcpPermissionModeId } from '../../../src/contract/session-mode
 import { hostToolMcpAnnotations, resolveVerifiedHostToolAutoApproval } from '../../../src/contract/supplements.ts'
 import { bridgeToolIdentity } from '../../../src/host/tools/bridge-tool-identity.ts'
 import { ToolDirectoryOwner } from '../../../src/host/tools/tool-directory-owner.ts'
-import { normalizeAntigravityPresentation, resolveAntigravityNativeTool } from '../../../src/host/tools/antigravity.ts'
+import {
+  normalizeNativeToolPresentation,
+  resolveNativePresentationTool,
+} from '../../../src/host/tools/native-tool-presentation.ts'
 import { antigravityPresentationTool } from '../../../src/agents/antigravity.ts'
 import { mcpDispatcherEnvelope } from '../../../src/agents/mcp-tool.ts'
 import { SessionControls } from '../../../src/host/composition/session-controls.ts'
@@ -759,7 +762,7 @@ describe('ACP permission & mode overhaul', () => {
           if (name === undefined && wireProfile === 'antigravity') {
             const pres = antigravityPresentationTool(call, DSH_HOST_MCP_SERVER_NAME, definitions)
             name =
-              (pres !== undefined && definitions.has(pres) ? pres : undefined) ?? resolveAntigravityNativeTool(call)
+              (pres !== undefined && definitions.has(pres) ? pres : undefined) ?? resolveNativePresentationTool(call)
           }
           if (name === undefined) return call
           const acceptedEnvelope =
@@ -781,7 +784,7 @@ describe('ACP permission & mode overhaul', () => {
               ...(def !== undefined && call.kind === 'execute' ? { kind: 'other' as const } : {}),
             }
           }
-          const normalized = normalizeAntigravityPresentation(unwrappedInput, call.rawOutput, call.content, name)
+          const normalized = normalizeNativeToolPresentation(unwrappedInput, call.rawOutput, call.content, name)
           const isShell = name === 'bash' || name === 'pwsh'
           return {
             ...call,

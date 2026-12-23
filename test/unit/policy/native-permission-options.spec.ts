@@ -10,7 +10,7 @@ import {
   type AcpNativeUserQuestionService,
 } from '../../../src/domain/policy/elicitation.ts'
 import { summarizeRawInputForAudit } from '../../../src/domain/policy/events.ts'
-import { normalizeAntigravityPresentation } from '../../../src/host/tools/antigravity.ts'
+import { normalizeNativeToolPresentation } from '../../../src/host/tools/native-tool-presentation.ts'
 
 const livePermissionAgent = { id: 'live-agent' }
 
@@ -31,7 +31,7 @@ describe('complete ACP permission choices', () => {
     async (locale) => {
       for (const wait of [0, 5_000, 10_000]) {
         const wireInput = { CommandLine: 'printf exact-marker', Cwd: '/workspace/current', WaitMsBeforeAsync: wait }
-        const input = normalizeAntigravityPresentation(wireInput, undefined, undefined, 'bash').rawInput
+        const input = normalizeNativeToolPresentation(wireInput, undefined, undefined, 'bash').rawInput
         const original = structuredClone(input)
         const fingerprint = summarizeRawInputForAudit(input).hash
         const options = [
