@@ -121,7 +121,8 @@ export interface AcpProbeCacheEntry {
         readonly agentInfo: acp.Implementation | null | undefined
         readonly agentCapabilities: acp.AgentCapabilities | undefined
         /** Cleanup failures degrade health even if model discovery succeeded. */
-        readonly cleanup: AcpProbeCleanup
+        readonly cleanup?: AcpProbeCleanup
+        readonly resolutionOnly?: string
         /** Health metadata. A refresh discovers changes to the Agent's capabilities. */
         readonly capabilityHash: string
         readonly protocolVersion: number | undefined
@@ -319,6 +320,12 @@ export class AcpStubAdapter extends LlmAdapter {
   }
 
   override async listModels(provider: string): Promise<readonly LlmModelInfo[]> {
+    return this.discover(provider)
+  }
+  async resolveCatalog(provider: string, model: string): Promise<readonly LlmModelInfo[]> {
+    return this.discover(provider, model)
+  }
+  private async discover(provider: string, model?: string): Promise<readonly LlmModelInfo[]> {
     const config = this.options.agents().get(provider)
     if (config === undefined) {
       throw LlmError.fromFailure({
@@ -330,15 +337,27 @@ export class AcpStubAdapter extends LlmAdapter {
     if (retired !== undefined) throw LlmError.fromFailure({ message: retired, code: 'ACP_AGENT_RETIRED' })
     const key = acpProbeConfigKey(config)
     const cached = this.cache.get(provider)
-    if (cached !== undefined && acpProbeFresh(cached, key, Date.now())) {
+    if (
+      cached !== undefined &&
+      acpProbeFresh(cached, key, Date.now()) &&
+      (cached.result.kind !== 'ok' ||
+        cached.result.resolutionOnly === undefined ||
+        cached.result.resolutionOnly === model)
+    ) {
       if (cached.result.kind === 'ok') return cached.result.models
       const catalog = this.lastGoodCatalog.get(provider)
       if (catalog?.key === key) return catalog.models
       throw cached.result.error
     }
     const pending = this.inflight.get(provider)
-    if (pending !== undefined && pending.key === key) return await pending.promise
-    const promise = this.probeAndCache(provider, config, key)
+    if (pending !== undefined && pending.key === key) {
+      const models = await pending.promise
+      const completed = this.cache.get(provider)?.result
+      if (completed?.kind === 'ok' && completed.resolutionOnly !== undefined && completed.resolutionOnly !== model)
+        return this.discover(provider, model)
+      return models
+    }
+    const promise = this.probeAndCache(provider, config, key, this.currentCatalog(provider) ? undefined : model)
     this.inflight.set(provider, { key, promise })
     try {
       return await promise
@@ -410,14 +429,20 @@ export class AcpStubAdapter extends LlmAdapter {
 
   private currentCatalog(provider: string): AcpVerifiedModelCatalog | undefined {
     const config = this.options.agents().get(provider)
+    if (!config) return undefined
+    const key = acpProbeConfigKey(config)
+    const entry = this.cache.get(provider)
+    if (entry?.key === key && entry.result.kind === 'ok' && entry.result.resolutionOnly !== undefined)
+      return { key, ...entry.result }
     const catalog = this.lastGoodCatalog.get(provider)
-    return config !== undefined && catalog?.key === acpProbeConfigKey(config) ? catalog : undefined
+    return catalog?.key === key ? catalog : undefined
   }
 
   private async probeAndCache(
     provider: string,
     config: AcpStubAgentConfig,
     key: string,
+    model?: string,
   ): Promise<readonly LlmModelInfo[]> {
     const warn = (message: string) => {
       const sink = this.options.onWarn
@@ -442,6 +467,7 @@ export class AcpStubAdapter extends LlmAdapter {
       const commandDiscoverySettleMs =
         this.probeOptions.commandDiscoverySettleMs ??
         (this.probeOptions.eofGraceMs !== undefined ? Math.min(this.probeOptions.eofGraceMs, 50) : 800)
+      const requested = model === undefined ? undefined : acpModelSelection(model)
       const probe = await AcpClientConnection.probe(
         preparation === undefined
           ? { argv, cwd: os.tmpdir(), env: { ...config.env }, subprocess: resolution.seam }
@@ -457,6 +483,7 @@ export class AcpStubAdapter extends LlmAdapter {
           ...this.probeOptions,
           ...(preparation?.cwd === undefined ? {} : { cwd: preparation.cwd }),
           ...modelDiscovery,
+          ...(requested ? { resolveModel: requested.kind === 'declared-model' ? requested.value : null } : {}),
           ...(onProcessWarn === undefined ? {} : { onProcessWarn }),
         },
       )
@@ -471,7 +498,8 @@ export class AcpStubAdapter extends LlmAdapter {
           authMethods: probe.authMethods,
           agentInfo: probe.agentInfo,
           agentCapabilities: probe.agentCapabilities,
-          cleanup: probe.cleanup,
+          ...(probe.cleanup ? { cleanup: probe.cleanup } : {}),
+          ...(probe.sessionId === undefined && model !== undefined ? { resolutionOnly: model } : {}),
           capabilityHash: acpCanonicalHash16(probe.agentCapabilities ?? null),
           protocolVersion: probe.protocolVersion,
           ...(probe.modes ? { modes: probe.modes } : {}),
@@ -490,6 +518,7 @@ export class AcpStubAdapter extends LlmAdapter {
         },
       } satisfies AcpProbeCacheEntry
       this.cache.set(provider, entry)
+      if (probe.sessionId === undefined) return models
       this.lastGoodCatalog.set(provider, {
         key,
         models,
@@ -505,7 +534,12 @@ export class AcpStubAdapter extends LlmAdapter {
       this.cache.set(provider, {
         key,
         at: Date.now(),
-        result: { kind: 'error', failureKind: failure.kind, error: failure.error, probePhase: failure.phase },
+        result: {
+          kind: 'error',
+          failureKind: failure.kind,
+          error: failure.error,
+          probePhase: failure.phase,
+        },
       })
       const catalog = this.lastGoodCatalog.get(provider)
       if (catalog?.key === key) {

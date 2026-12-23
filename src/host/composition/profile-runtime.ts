@@ -21,7 +21,7 @@ export interface AcpProfileRuntime {
     signal: AbortSignal,
     claim: () => boolean,
   ): Promise<'deleted' | 'not-advertised' | 'blocked'>
-  start(signal?: AbortSignal): Promise<void>
+  start(signal?: AbortSignal, initialModel?: string): Promise<void>
   /**
    * Fork a parent ACP session; absent means the Agent cannot fork.
    * AcpForkPreDispatchError establishes that no remote fork was dispatched.

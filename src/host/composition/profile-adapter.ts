@@ -2449,7 +2449,7 @@ export class AcpProfileAdapter extends LlmAdapter {
           // missing executable/login/session creation does not poison recovery.
           if (!forked) {
             try {
-              await runtime.start(options.signal)
+              await runtime.start(options.signal, selection.kind === 'declared-model' ? selection.value : undefined)
               createdFreshSession = true
             } catch (error: unknown) {
               // Session setup (including MCP capability validation) failed

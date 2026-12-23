@@ -73,6 +73,13 @@ import type {
   SessionUpdateListener,
 } from './types.ts'
 
+interface SessionSetup {
+  readonly cwd?: string
+  readonly mcpServers?: readonly acp.McpServer[]
+  readonly systemInstruction?: string
+  readonly initial?: acp.InitialSessionConfigOption[]
+}
+
 export const DEFAULT_INITIALIZE_TIMEOUT_MS = 15_000
 const DEFAULT_PROBE_TIMEOUT_MS = 30_000
 /**
@@ -675,17 +682,48 @@ export class AcpClientConnection {
     return this.initializePromise
   }
 
+  /** Only a read-only query can fall back before any session is opened. */
+  async sessionOptions(cwd: string, options: AcpRpcOptions = {}): Promise<acp.SessionOptionsResponse | undefined> {
+    if (this.agentCapabilities?.sessionCapabilities?.options == null) return undefined
+    try {
+      return await this.rpc(
+        'session/options',
+        (agent) => agent.request('session/options', { cwd }),
+        options,
+        DEFAULT_SESSION_SETUP_TIMEOUT_MS,
+      )
+    } catch (error) {
+      if (
+        this.isTransportAvailable &&
+        error instanceof AcpClientError &&
+        error.kind === 'protocol-error' &&
+        error.cause instanceof acp.RequestError &&
+        (error.cause.code === -32601 || error.cause.code === -32602 || error.cause.code === -32603)
+      )
+        return undefined
+      throw error
+    }
+  }
+
+  private sessionDefaults(params: SessionSetup) {
+    const caps = this.agentCapabilities?.sessionCapabilities
+    return {
+      ...(caps?.systemPrompt != null && params.systemInstruction
+        ? { systemPrompt: { mode: 'append', content: [{ type: 'text' as const, text: params.systemInstruction }] } }
+        : {}),
+      ...(caps?.options != null && params.initial?.length ? { configOptions: params.initial } : {}),
+    }
+  }
+
   /** 建 ACP 会话；只透传调用方已验证且 Agent 已广告支持的 MCP 定义。 */
-  async newSession(
-    params: { cwd?: string; mcpServers?: readonly acp.McpServer[] } = {},
-    options: AcpRpcOptions = {},
-  ): Promise<acp.NewSessionResponse> {
+  async newSession(params: SessionSetup = {}, options: AcpRpcOptions = {}): Promise<acp.NewSessionResponse> {
     const response = await this.rpc<acp.NewSessionResponse>(
       'session/new',
       async (agent) =>
         (await agent.request('session/new', {
           cwd: params.cwd ?? this.spec.cwd,
           mcpServers: [...(params.mcpServers ?? [])],
+          ...this.sessionDefaults(params),
         })) as acp.NewSessionResponse,
       options,
       DEFAULT_SESSION_SETUP_TIMEOUT_MS,
@@ -698,7 +736,7 @@ export class AcpClientConnection {
   /** 恢复 ACP 会话（agent 须广告 loadSession；回放更新走 session/update 通知）。 */
   async loadSession(
     sessionId: string,
-    params: { cwd?: string; mcpServers?: readonly acp.McpServer[] } = {},
+    params: SessionSetup = {},
     options: AcpRpcOptions = {},
   ): Promise<acp.LoadSessionResponse> {
     this.stagingSessionIds.add(sessionId)
@@ -710,6 +748,7 @@ export class AcpClientConnection {
             sessionId,
             cwd: params.cwd ?? this.spec.cwd,
             mcpServers: [...(params.mcpServers ?? [])],
+            ...this.sessionDefaults(params),
           })) as acp.LoadSessionResponse,
         options,
         DEFAULT_SESSION_SETUP_TIMEOUT_MS,
@@ -729,7 +768,7 @@ export class AcpClientConnection {
    */
   async resumeSession(
     sessionId: string,
-    params: { cwd?: string; mcpServers?: readonly acp.McpServer[] } = {},
+    params: SessionSetup = {},
     options: AcpRpcOptions = {},
   ): Promise<acp.ResumeSessionResponse> {
     this.stagingSessionIds.add(sessionId)
@@ -741,6 +780,7 @@ export class AcpClientConnection {
             sessionId,
             cwd: params.cwd ?? this.spec.cwd,
             mcpServers: [...(params.mcpServers ?? [])],
+            ...this.sessionDefaults(params),
           })) as acp.ResumeSessionResponse,
         options,
         DEFAULT_SESSION_SETUP_TIMEOUT_MS,
@@ -761,7 +801,7 @@ export class AcpClientConnection {
    */
   async forkSession(
     sessionId: string,
-    params: { cwd?: string; mcpServers?: readonly acp.McpServer[]; historyForkPoint?: AcpHistoryForkPoint } = {},
+    params: SessionSetup & { historyForkPoint?: AcpHistoryForkPoint } = {},
     options: AcpRpcOptions = {},
   ): Promise<acp.ForkSessionResponse> {
     const response = await this.rpc<acp.ForkSessionResponse>(
@@ -771,6 +811,7 @@ export class AcpClientConnection {
           sessionId,
           cwd: params.cwd ?? this.spec.cwd,
           mcpServers: [...(params.mcpServers ?? [])],
+          ...this.sessionDefaults(params),
           ...(params.historyForkPoint?.kind === 'cursor' ? { cursorId: params.historyForkPoint.cursorId } : {}),
           ...(params.historyForkPoint?.kind === 'codex-message'
             ? { _meta: codexMessageForkMeta(params.historyForkPoint.messageId) }
@@ -1012,6 +1053,7 @@ export class AcpClientConnection {
     const {
       cwd,
       timeoutMs,
+      resolveModel,
       commandDiscoverySettleMs = 0,
       probeModelConfigOptions = false,
       probeModelConfigConcurrency = 1,
@@ -1064,6 +1106,32 @@ export class AcpClientConnection {
       }
       let session: acp.NewSessionResponse
       try {
+        // A full picker probe still needs available_commands_update and per-model writes.
+        // Never use one model's reasoning choices to resolve another model.
+        if (resolveModel !== undefined && capabilities?.sessionCapabilities?.options != null) {
+          const offered = await conn.sessionOptions(probeCwd, { timeoutMs: timeout })
+          const snapshot = acpConfigOptionsSnapshot(offered?.configOptions)
+          const model = snapshot?.find(isModelConfigOption)
+          if (
+            snapshot?.length &&
+            (resolveModel === null || (model?.type === 'select' && model.currentValue === resolveModel))
+          ) {
+            return {
+              agentInfo: init.agentInfo,
+              agentCapabilities: capabilities,
+              protocolVersion: init.protocolVersion,
+              authMethods: init.authMethods ?? [],
+              modes: offered?.modes,
+              configOptions: snapshot,
+              // A read-only preview proves controls for this one model only.
+              modelConfigOptions:
+                model?.type === 'select'
+                  ? { [model.currentValue]: snapshot.filter((option) => !isModelConfigOption(option)) }
+                  : {},
+              stderrTail: conn.stderrLines(),
+            }
+          }
+        }
         // session/new 的预算并入连接层单笔 deadline（同一套 RPC 定时器，
         // 不再自卷第二套 withTimeout）；超时错误经 markProbePhase 归 session 阶段
         session = await conn.newSession({ cwd: probeCwd }, { timeoutMs: timeout })

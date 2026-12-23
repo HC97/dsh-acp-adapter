@@ -38,7 +38,7 @@ async function fixture(
         if (request.method === 'initialize') reply({
           protocolVersion: 1,
           agentInfo: ${JSON.stringify(options.agent ?? { name: 'fork-agent', version: '1' })},
-          agentCapabilities: { loadSession: ${options.restore === 'load'}, sessionCapabilities: { ${options.supported === false ? '' : 'fork: {},'} ${options.historical ? 'close: {},' : ''} ${options.restore === 'resume' ? 'resume: {},' : ''} } }
+          agentCapabilities: { loadSession: ${options.restore === 'load'}, sessionCapabilities: { ${options.historical ? 'systemPrompt:{},' : ''} ${options.supported === false ? '' : 'fork: {},'} ${options.historical ? 'close: {},' : ''} ${options.restore === 'resume' ? 'resume: {},' : ''} } }
         });
         if (request.method === 'session/resume' || request.method === 'session/close') reply({});
         if (request.method === 'session/prompt') reply({stopReason:'end_turn'});
@@ -84,6 +84,7 @@ async function fixture(
   })
   runtime = new AcpSessionRuntime({
     profileId: 'fork-fixture',
+    systemInstruction: 'stable boundary',
     cwd: root,
     config: { command: argv[0]!, args: argv.slice(1), env },
     ...(options.observe ? { onSessionUpdate: options.observe } : {}),
@@ -188,6 +189,15 @@ describe('runtime fork dispatch classification', () => {
         jetbrains: { air: { fork: { version: 1, messageId: 'answer-a' } } },
       })
       expect(world.calls()).toEqual(['initialize', 'session/fork', 'session/load'])
+      const lifecycle = [...parent.frames(), ...world.frames()].filter((f) =>
+        ['session/load', 'session/fork'].includes(f.method),
+      )
+      expect(lifecycle).toHaveLength(4)
+      for (const frame of lifecycle)
+        expect(frame.params.systemPrompt).toEqual({
+          mode: 'append',
+          content: [{ type: 'text', text: 'stable boundary' }],
+        })
       expect(parent.runtime.acpSessionId).toBe('agent-parent')
       expect(parentNotices).toEqual([])
       expect(childNotices).toEqual([])

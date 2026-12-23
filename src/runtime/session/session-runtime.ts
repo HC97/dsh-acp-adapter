@@ -39,7 +39,7 @@ import {
   type SessionCreation,
   type RuntimeCommandDirectory,
 } from './session-creation.ts'
-import { acpConfigOptionsSnapshot } from '../../protocol/v1/config-options.ts'
+import { acpConfigOptionsSnapshot, isModelConfigOption } from '../../protocol/v1/config-options.ts'
 import type { AcpSessionNotification, AcpTerminalHandlers } from '../../protocol/v1/types.ts'
 import { waitWithin } from '../process/timeout.ts'
 import { AcpHostSettlementError } from './mcp-lease.ts'
@@ -110,6 +110,7 @@ export interface AcpSessionRuntimeOptions {
   readonly createMcpLease?: (capabilities: acp.AgentCapabilities | undefined) => Promise<AcpMcpLease | undefined>
   readonly profileId: string
   /** Negotiate the standard plan operations on this connection when its caller opts in. */
+  readonly systemInstruction?: string
   readonly enablePlanUpdates?: boolean
   /** Explicit runtime-bound gate for Claude's private draft extension. */
   readonly enableClaudeDraftSubagents?: boolean
@@ -609,7 +610,7 @@ export class AcpSessionRuntime {
     return result
   }
 
-  async start(signal?: AbortSignal): Promise<void> {
+  async start(signal?: AbortSignal, initialModel?: string): Promise<void> {
     const candidate = this.launchRestore
     if (candidate) {
       // A peer without native restore may create a replacement on the same gated connection.
@@ -624,7 +625,7 @@ export class AcpSessionRuntime {
       await this.initialize(signal)
     }
     if (this.sessionId !== undefined) return
-    const starting = this.starting ?? this.beginStartup((owner) => this.createSession(owner, signal))
+    const starting = this.starting ?? this.beginStartup((owner) => this.createSession(owner, signal, initialModel))
     try {
       await starting.task
     } finally {
@@ -834,7 +835,7 @@ export class AcpSessionRuntime {
         throw new AcpRestoreUnsupportedError()
       }
       if (!resume) cursors.resetForReplay()
-      const params = { cwd: this.options.cwd, mcpServers }
+      const params = { cwd: this.options.cwd, mcpServers, ...this.sessionInstructions() }
       await this.receiveSession(
         connection,
         () =>
@@ -893,7 +894,7 @@ export class AcpSessionRuntime {
       signal?.throwIfAborted()
       await connection.loadSession(
         sessionId,
-        { cwd: this.options.cwd, mcpServers: this.mcpLease?.servers ?? [] },
+        { cwd: this.options.cwd, mcpServers: this.mcpLease?.servers ?? [], ...this.sessionInstructions() },
         role === 'child' && signal ? { signal } : {},
       )
       // A cancelled branch must not abandon an in-flight read and poison the source connection.
@@ -981,7 +982,12 @@ export class AcpSessionRuntime {
         () =>
           connection.forkSession(
             parentSessionId,
-            { cwd: this.options.cwd, mcpServers, ...(historyForkPoint === undefined ? {} : { historyForkPoint }) },
+            {
+              cwd: this.options.cwd,
+              mcpServers,
+              ...this.sessionInstructions(),
+              ...(historyForkPoint === undefined ? {} : { historyForkPoint }),
+            },
             signal === undefined ? {} : { signal },
           ),
         (response) => {
@@ -1439,7 +1445,12 @@ export class AcpSessionRuntime {
     if (errors.length > 0) throw new AggregateError(errors, 'ACP runtime cleanup failed')
   }
 
-  private async createSession(starting: RuntimeStartup, signal?: AbortSignal): Promise<void> {
+  private sessionInstructions() {
+    const systemInstruction = this.options.systemInstruction
+    return systemInstruction ? { systemInstruction } : {}
+  }
+
+  private async createSession(starting: RuntimeStartup, signal?: AbortSignal, initialModel?: string): Promise<void> {
     const connection = this.connection
     if (connection === undefined) throw new Error('ACP connection is not started')
     starting.connection = connection
@@ -1452,11 +1463,28 @@ export class AcpSessionRuntime {
     ])
     setupSignal.throwIfAborted()
     try {
+      const initial: acp.InitialSessionConfigOption[] = []
+      if (initialModel && connection.agentCapabilities?.sessionCapabilities?.options != null) {
+        const offered = await connection.sessionOptions(this.options.cwd, { signal: setupSignal })
+        setupSignal.throwIfAborted()
+        if (this.connection !== connection || this.connectionAbort !== connectionAbort)
+          throw new Error('Session setup owner changed')
+        const model = acpConfigOptionsSnapshot(offered?.configOptions)?.find(isModelConfigOption)
+        if (
+          model?.type === 'select' &&
+          model.options.some((entry) =>
+            'options' in entry
+              ? entry.options.some((option) => option.value === initialModel)
+              : entry.value === initialModel,
+          )
+        )
+          initial.push({ configId: model.id, value: initialModel })
+      }
       await this.receiveSession(
         connection,
         () =>
           connection.newSession(
-            { cwd: this.options.cwd, mcpServers: this.mcpLease?.servers ?? [] },
+            { cwd: this.options.cwd, mcpServers: this.mcpLease?.servers ?? [], ...this.sessionInstructions(), initial },
             { signal: setupSignal },
           ),
         (session) => {

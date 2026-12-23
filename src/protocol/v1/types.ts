@@ -202,9 +202,9 @@ export interface AcpProbeCleanup {
 /** probe 结果：供 llm-stub 的 listModels与健康端点消费。 */
 export interface AcpProbeResult {
   /** probe 建出的临时会话 id（连接已拆除，仅作诊断信息）。 */
-  sessionId: string
+  sessionId?: string
   /** 会话清理事实（session/new 成功后、拆除前执行）。 */
-  cleanup: AcpProbeCleanup
+  cleanup?: AcpProbeCleanup
   agentInfo: acp.Implementation | null | undefined
   agentCapabilities: acp.AgentCapabilities | undefined
   /**
@@ -230,6 +230,8 @@ export interface AcpProbeResult {
 }
 
 export interface AcpProbeOptions extends AcpConnectionOptions {
+  /** Resolve a single route without requesting a command directory. Null means Agent default. */
+  resolveModel?: string | null
   /** probe 会话的 cwd；缺省建 `os.tmpdir()` 下临时目录并在结束后清理。 */
   cwd?: string
   /** initialize 与 session/new 各自的超时预算（默认 15s，devin 冷启动实测约 3s）。 */

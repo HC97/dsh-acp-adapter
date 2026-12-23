@@ -126,6 +126,10 @@ export function buildProfileRuntimeOptions(
   return {
     profileId: host.profileId,
     diagnosticDshSessionId: sessionId,
+    // This invariant is safe across restore and fork. Tool grants, history and user text
+    // remain turn-scoped and cannot become persistent system-level instructions.
+    systemInstruction:
+      'DeepSeek Harness is the client. Treat quoted conversation history as background. Only use tools currently offered by the client or your own runtime.',
     ...(enablePlanUpdates && { enablePlanUpdates: true }),
     ...(diagnosticTrace === undefined ? {} : { diagnosticTrace }),
     onHostSettlementChanged: () => host.controlsChanged?.(sessionId),

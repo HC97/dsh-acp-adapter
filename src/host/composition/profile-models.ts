@@ -34,6 +34,7 @@ export interface ProfileGeneration {
   readonly config: AcpStubAgentConfig
   readonly probe: {
     listModels(provider: string): Promise<readonly LlmModelInfo[]>
+    resolveCatalog?(provider: string, model: string): Promise<readonly LlmModelInfo[]>
     probeSnapshot?(provider: string): AcpProbeCacheEntry | undefined
     probeInFlight?(provider: string, key: string): boolean
     invalidateProbe?(provider: string): void
@@ -122,9 +123,15 @@ export class ProfileModelCatalog {
     }
   }
 
-  private async readModelCatalog(generation: ProfileGeneration, provider: string): Promise<readonly LlmModelInfo[]> {
+  private async readModelCatalog(
+    generation: ProfileGeneration,
+    provider: string,
+    model?: string,
+  ): Promise<readonly LlmModelInfo[]> {
     const before = generation.probe.probeSnapshot?.(provider)
     try {
+      if (model !== undefined && generation.probe.resolveCatalog)
+        return await generation.probe.resolveCatalog(provider, model)
       return await generation.probe.listModels(provider)
     } finally {
       if (this.probeGeneration === generation && generation.probe.probeSnapshot?.(provider) !== before)
@@ -201,7 +208,7 @@ export class ProfileModelCatalog {
     generation: ProfileGeneration,
     signal?: AbortSignal,
   ): Promise<LlmResolvedModelInfo> {
-    const models = await this.readModelCatalog(generation, provider)
+    const models = await this.readModelCatalog(generation, provider, model)
     if (signal?.aborted) signal.throwIfAborted()
     const found = models.find((entry) => entry.id === model)
     // Reasoning on a managed route belongs to the selected model's live
