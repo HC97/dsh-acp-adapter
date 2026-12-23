@@ -1,3 +1,5 @@
+import { isSessionEvent } from '../../protocol/v1/session-events.ts'
+import { sessionEvents } from './session-events.ts'
 import { identifiedPlanActivity } from './identified-plans.ts'
 import { codeBuddyBashFailed, isCodeBuddyConnection } from '../../agents/codebuddy.ts'
 import {
@@ -36,7 +38,7 @@ interface TurnActivityHost {
   profileKind: string
   profileId: string
   runtime: Pick<AcpProfileRuntime, 'acpSessionId' | 'agentInfo' | 'configOptions' | 'toolControlOutcome'>
-  storage: Pick<AcpSidecar, 'upsertActivity' | 'applyPlanActivity'>
+  storage: Pick<AcpSidecar, 'upsertActivity' | 'applyPlanActivity' | 'applySessionActivity'>
   terminalOutcomes: HostTerminalOutcomes | undefined
   managedTurn: ManagedModelTurnObservation | undefined
   signal: AbortSignal | undefined
@@ -187,15 +189,44 @@ export function turnActivities(host: TurnActivityHost) {
   const toolContentBoundaries = new Map<string, boolean>()
   const onUpdate = (notification: AcpSessionNotification): void => {
     const update = notification.update
-    if (update.sessionUpdate === 'usage_update' || update.sessionUpdate === 'config_option_update')
+    if (update.sessionUpdate === 'notice') return
+    if (isSessionEvent(update.sessionUpdate)) {
+      const root = runtime.acpSessionId
+      if (!root || !storage.applySessionActivity) return
+      const row = sessionEvents(runtime, root).observe(host.profileId, sessionId, notification, 'pending')
+      if (row)
+        scheduleContent(() => {
+          const { anchor, offset } = host.owner()
+          const contentIndex = Math.max(0, reply.position - offset)
+          activityWriteTail = activityWriteTail
+            .then(async () => {
+              const saved = await storage.applySessionActivity?.({
+                ...row,
+                promptAnchorMessageId: anchor,
+                contentIndex,
+              })
+              if (saved?.inserted) reply.breakContent()
+            })
+            .catch(() => {})
+          return activityWriteTail
+        })
+      return
+    }
+    if (
+      notification.sessionId === runtime.acpSessionId &&
+      (update.sessionUpdate === 'usage_update' || update.sessionUpdate === 'config_option_update')
+    )
       managedTurn?.observe(notification, acpModelConfigOption(runtime.configOptions)?.currentValue)
     const observedAt = Date.now()
+    if (runtime.acpSessionId !== undefined && notification.sessionId !== runtime.acpSessionId) {
+      // Only Claude AIR accumulates transcript chunks against a previously announced child id.
+      if (profileKind === 'claude' && update.sessionUpdate === 'agent_message_chunk')
+        delegationNormalizer.acceptNotification(notification, observedAt)
+      return
+    }
     const delegation = delegationNormalizer.acceptNotification(notification, observedAt)
     if (delegation !== undefined) externalDelegations.push(delegation)
     const completedFact = delegation === undefined ? undefined : factFromObservation(delegation, observedAt)
-    // Native child notifications are evidence for the projected child,
-    // never assistant/tool output of the root DSH turn.
-    if (runtime.acpSessionId !== undefined && notification.sessionId !== runtime.acpSessionId) return
     if (update.sessionUpdate === 'plan_update' || update.sessionUpdate === 'plan_removed') {
       scheduleContent(() => {
         const { anchor, offset } = host.owner()

@@ -2,6 +2,7 @@
 /// <reference types="node" />
 
 import { restoreListingDetail } from '../../protocol/v1/peer-status.ts'
+import { liveNotice } from './session-events.ts'
 import { stagePlanReplay } from './identified-plans.ts'
 import { turnActivities } from './turn-activities.ts'
 import {
@@ -866,6 +867,7 @@ export class AcpProfileAdapter extends LlmAdapter {
       withDefaultPreselectionMode(
         {
           ...this.sessionControls.liveAgentSessionSnapshot(sessionId, source ?? {}),
+          ...liveNotice(runtime),
           ...(liveCommands.nativeCommands !== undefined ? liveCommands : this.probeCommandView(provider, sessionCwd)),
           preselection: true,
           preselectionRevision: Math.max(
@@ -956,6 +958,7 @@ export class AcpProfileAdapter extends LlmAdapter {
         )
     return {
       ...view,
+      ...liveNotice(this.runtimeForSession(sessionId)),
       ...(liveCommands.nativeCommands !== undefined
         ? liveCommands
         : coldSnapshotCommands !== undefined
@@ -1449,7 +1452,7 @@ export class AcpProfileAdapter extends LlmAdapter {
         message: 'The ACP session changed while restoring its controls',
         code: 'ACP_SESSION_OPTIONS_READ_ONLY',
       })
-    if (method === 'loaded') await plans.commit(this.log)
+    if (method === 'loaded') await plans.commit(this.log, runtime)
   }
 
   private runtimeForSession(sessionId: string): AcpProfileRuntime | undefined {
@@ -4445,7 +4448,7 @@ export class AcpProfileAdapter extends LlmAdapter {
         this.runtimeBindings.set(runtime, replacement)
         this.replacedBindingKeys.set(runtime, bindingKey)
         retained = true
-        if (method === 'loaded') await plans.commit(this.log)
+        if (method === 'loaded') await plans.commit(this.log, runtime)
         await this.persistRuntimeSnapshot(sessionId, runtime)
         return { kind: 'restored', binding: replacement }
       } finally {
@@ -4567,7 +4570,7 @@ export class AcpProfileAdapter extends LlmAdapter {
       verifiedOriginal = true
       await this.sidecar.commitOriginalReconnect(sessionId as never, binding, priorRecovery, pendingKey, method)
       assertCurrent()
-      if (method === 'loaded') await plans.commit(this.log)
+      if (method === 'loaded') await plans.commit(this.log, runtime)
       assertCurrent()
       this.runtimeBindings.set(runtime, binding)
       await this.persistRuntimeSnapshot(sessionId, runtime)

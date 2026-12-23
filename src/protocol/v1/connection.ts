@@ -1,3 +1,4 @@
+import { isSessionEvent, isChildEvent } from './session-events.ts'
 import { hasModelSpecificConfiguration } from '../../agents/compatibility.ts'
 import { codexMessageForkMeta } from '../../agents/codex.ts'
 import type { AcpHistoryForkPoint } from '../../contract/fork-point.ts'
@@ -423,6 +424,7 @@ export class AcpClientConnection {
   private readonly terminalHandlers: AcpConnectionOptions['terminalHandlers']
   private readonly hostOperationsAllowed: () => boolean
   private readonly enablePlanUpdates: boolean
+  private readonly enableSessionEvents: boolean
   private readonly enableSessionCursors: boolean
   private readonly enableClaudeDraftSubagents: boolean
   private readonly onCapabilityDegraded: AcpConnectionOptions['onCapabilityDegraded']
@@ -502,6 +504,7 @@ export class AcpClientConnection {
     this.hostOperationsAllowed = options.hostOperationsAllowed ?? (() => true)
     this.onAccountChanged = options.onAccountChanged
     this.enablePlanUpdates = options.enablePlanUpdates === true
+    this.enableSessionEvents = options.enableSessionEvents === true
     this.enableSessionCursors = options.enableSessionCursors === true
     this.enableClaudeDraftSubagents = options.enableClaudeDraftSubagents === true
     this.onCapabilityDegraded = options.onCapabilityDegraded
@@ -1284,9 +1287,16 @@ export class AcpClientConnection {
               ...(this.onElicitationRequest === undefined ? {} : { elicitation: { form: {} } }),
               ...(this.fileSystemHandlers === undefined ? {} : { fs: { readTextFile: true, writeTextFile: true } }),
               ...(this.terminalHandlers === undefined ? {} : { terminal: true }),
-              ...(this.enableSessionCursors ? { session: { cursors: {} } } : {}),
-              // Claude AIR uses its own lifecycle. Standard ACP subagents
-              // also require session messages and child request ownership.
+              ...(this.enableSessionCursors || this.enableSessionEvents
+                ? {
+                    session: {
+                      ...(this.enableSessionCursors && { cursors: {} }),
+                      ...(this.enableSessionEvents && { notices: {}, compaction: {} }),
+                    },
+                  }
+                : {}),
+              // Claude AIR has its own lifecycle. Never associate one child through both protocols.
+              ...(this.enableSessionEvents && !this.enableClaudeDraftSubagents && { subagents: {} }),
               ...(this.enableClaudeDraftSubagents
                 ? {
                     _meta: {
@@ -1457,6 +1467,9 @@ export class AcpClientConnection {
   }
 
   private deliverSessionNotification(notification: AcpSessionNotification): void {
+    const kind = notification.update.sessionUpdate
+    if (!this.enableSessionEvents && (kind === 'notice' || isSessionEvent(kind))) return
+    if (this.enableClaudeDraftSubagents && isChildEvent(kind)) return
     for (const listener of this.updateListeners) {
       try {
         listener(notification)

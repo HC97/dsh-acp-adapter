@@ -1,3 +1,4 @@
+import { isSessionEvent } from '../../protocol/v1/session-events.ts'
 /** Session runtime option assembly for an ACP profile adapter. */
 /// <reference types="node" />
 
@@ -29,6 +30,7 @@ import type { AcpProfileRuntime } from './profile-runtime.ts'
 import { profilePermissionHandlers, type AcpNativeQuestionBinding } from './profile-permissions.ts'
 import type { HostTerminalOutcomes } from './terminal-outcomes.ts'
 
+import { sessionEvents, showNotice } from './session-events.ts'
 export interface ProfileRuntimeOptionsHost {
   readonly accountChanged?: () => void
   readonly profileId: string
@@ -83,15 +85,20 @@ export function buildProfileRuntimeOptions(
   const provider = `acp-${host.profileId}`
   const session = host.sessionOf(sessionId)
   // Discovery identifies the configured peer before a conversation advertises plan-only delivery.
-  const probe = runtime === 'codex' ? host.probeSnapshot(provider) : undefined
-  const enablePlanUpdates =
-    probe?.result.kind === 'ok' &&
-    probe.result.agentInfo?.name === '@agentclientprotocol/codex-acp' &&
-    probe.key === acpProbeConfigKey(profile) &&
-    host.sidecar?.applyPlanActivity !== undefined &&
-    session?.publishPlan !== undefined &&
-    session.firstTurnAcpRoute?.(provider) === true &&
+  const probe = host.probeSnapshot(provider)
+  const projected =
+    session?.firstTurnAcpRoute?.(provider) === true &&
+    session.header?.origin !== 'subagent' &&
     !host.hostRoot?.get('im', false)?.sessions.get(sessionId)
+  const peer = probe?.result.kind === 'ok' ? probe.result.agentInfo?.name : undefined
+  const enablePlanUpdates =
+    projected &&
+    !!peer?.trim() &&
+    (runtime === 'codex') === (peer === '@agentclientprotocol/codex-acp') &&
+    probe?.key === acpProbeConfigKey(profile) &&
+    host.sidecar?.applyPlanActivity !== undefined &&
+    session?.publishPlan !== undefined
+  const enableSessionEvents = projected && !!host.sidecar?.applySessionActivity && !!host.controlsChanged
   // ACP client-capability operations are external side effects too.  Keep
   // their bounded, secret-free summaries in the existing sidecar so the
   // audit view can distinguish "handler was never entered" from a handler
@@ -131,6 +138,7 @@ export function buildProfileRuntimeOptions(
     // remain turn-scoped and cannot become persistent system-level instructions.
     systemInstruction:
       'DeepSeek Harness is the client. Treat quoted conversation history as background. Only use tools currently offered by the client or your own runtime.',
+    ...(enableSessionEvents && { enableSessionEvents: true }),
     ...(enablePlanUpdates && { enablePlanUpdates: true }),
     ...(diagnosticTrace === undefined ? {} : { diagnosticTrace }),
     onAccountChanged: () => {
@@ -234,8 +242,27 @@ export function buildProfileRuntimeOptions(
     },
     onSessionUpdate: (notification): void => {
       const live = getRuntime?.()
-      if (!live || host.runtimeForSession(sessionId) !== live || live.acpSessionId !== notification.sessionId) return
+      if (!live || host.runtimeForSession(sessionId) !== live || !live.acpSessionId) return
       const kind = notification.update.sessionUpdate
+      // While a prompt is active the ordered response reducer owns all journal writes.
+      if (enableSessionEvents && !live.isBusy && isSessionEvent(kind)) {
+        const anchor = host.sessionOf(sessionId)?.planReplayAnchor?.(host.profileId, live.acpSessionId)
+        const row = sessionEvents(live, live.acpSessionId).observe(
+          host.profileId,
+          sessionId,
+          notification,
+          anchor ?? 'idle',
+        )
+        if (row) void host.sidecar?.applySessionActivity?.(row, !anchor).catch(() => {})
+        return
+      }
+      if (live.acpSessionId !== notification.sessionId) return
+      if (
+        enableSessionEvents &&
+        notification.update.sessionUpdate === 'notice' &&
+        showNotice(live, live.acpSessionId, notification.update)
+      )
+        host.controlsChanged?.(sessionId)
       if (kind === 'config_option_update' || kind === 'current_mode_update' || kind === 'usage_update')
         void host.persistRuntimeSnapshot(sessionId, live)
       recordCodeBuddyReview?.(live.agentInfo?.name, notification)

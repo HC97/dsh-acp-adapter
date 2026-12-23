@@ -40,6 +40,7 @@ import {
   type RuntimeCommandDirectory,
 } from './session-creation.ts'
 import { acpConfigOptionsSnapshot, isModelConfigOption } from '../../protocol/v1/config-options.ts'
+import { isSessionEvent } from '../../protocol/v1/session-events.ts'
 import type { AcpSessionNotification, AcpTerminalHandlers } from '../../protocol/v1/types.ts'
 import { waitWithin } from '../process/timeout.ts'
 import { AcpHostSettlementError } from './mcp-lease.ts'
@@ -101,6 +102,7 @@ export interface AcpRuntimeContextUsage {
   readonly cost?: { readonly amount: number; readonly currency: string } | null
 }
 
+type ReplayObserver = ((notification: AcpSessionNotification) => void) & { reset?: () => void }
 export interface AcpSessionRuntimeOptions {
   /** Optional observer borrowed from the Host/run owner; the runtime never owns its sink. */
   readonly diagnosticTrace?: LiveDiagnosticTrace
@@ -112,6 +114,7 @@ export interface AcpSessionRuntimeOptions {
   /** Negotiate the standard plan operations on this connection when its caller opts in. */
   readonly systemInstruction?: string
   readonly enablePlanUpdates?: boolean
+  readonly enableSessionEvents?: boolean
   /** Explicit runtime-bound gate for Claude's private draft extension. */
   readonly enableClaudeDraftSubagents?: boolean
   readonly config: AcpRuntimeConfig
@@ -700,7 +703,7 @@ export class AcpSessionRuntime {
     binding: AcpRuntimeBindingRef,
     signal?: AbortSignal,
     beforeRestore?: () => void,
-    onReplay?: (notification: AcpSessionNotification) => void,
+    onReplay?: ReplayObserver,
   ): Promise<'resumed' | 'loaded'> {
     if (this.launchRestore || this.sessionId || this.promptClaimed || this.refreshBeforeRestore)
       throw new Error('ACP launch restore needs an unbound runtime')
@@ -741,7 +744,7 @@ export class AcpSessionRuntime {
   async restore(
     binding: AcpRuntimeBindingRef,
     signal?: AbortSignal,
-    onReplay?: (notification: AcpSessionNotification) => void,
+    onReplay?: ReplayObserver,
   ): Promise<'reused' | 'resumed' | 'loaded'> {
     if (this.launchRestore) throw new Error('ACP launch restore has not been committed')
     this.lastRestoreRefreshedCancelledSessionValue = false
@@ -778,7 +781,7 @@ export class AcpSessionRuntime {
   private async refreshCancelledSession(
     binding: AcpRuntimeBindingRef,
     signal?: AbortSignal,
-    onReplay?: (notification: AcpSessionNotification) => void,
+    onReplay?: ReplayObserver,
   ): Promise<'resumed' | 'loaded'> {
     const refreshController = new AbortController()
     this.cancelledRefreshController = refreshController
@@ -792,6 +795,7 @@ export class AcpSessionRuntime {
         if (refreshSignal.aborted) throw new AcpSessionRefreshAbortedError(refreshSignal.reason)
         try {
           await this.closeForCancelledRefresh(refreshController)
+          if (attempt > 0) onReplay?.reset?.()
           const restored = await this.restoreCold(binding, refreshSignal, onReplay)
           if (refreshSignal.aborted) throw new AcpSessionRefreshAbortedError(refreshSignal.reason)
           this.refreshBeforeRestore = false
@@ -825,7 +829,7 @@ export class AcpSessionRuntime {
   private async restoreCold(
     binding: AcpRuntimeBindingRef,
     signal?: AbortSignal,
-    onReplay?: (notification: AcpSessionNotification) => void,
+    onReplay?: ReplayObserver,
     beforeRestore?: () => void,
   ): Promise<'resumed' | 'loaded'> {
     await this.initialize(signal)
@@ -1620,6 +1624,7 @@ export class AcpSessionRuntime {
     const terminalHandlers = this.options.createTerminalHandlers?.({ cwd: this.options.cwd, env: launch.env })
     const connection = new AcpClientConnection(spec, {
       enableSessionCursors: true,
+      enableSessionEvents: this.options.enableSessionEvents === true,
       onAccountChanged: () => {
         if (
           !connectionAbort.signal.aborted &&
@@ -1739,6 +1744,8 @@ export class AcpSessionRuntime {
           cursor.sessionUpdate === 'cursor_update'
         )
           this.sessionForkCursors(notification.sessionId).observe(cursor)
+        if (!this.promptClaimed && notification.sessionId === (this.sessionId ?? this.restoringSessionId))
+          this.sessionForkCursors(notification.sessionId).observeEntity(cursor)
         stageSessionCreationUpdate(this.sessionCreation, connection, connectionAbort, notification)
         if (
           notification.update.sessionUpdate === 'available_commands_update' &&
@@ -1753,14 +1760,18 @@ export class AcpSessionRuntime {
         }
         if (this.launchRestore) {
           const kind = notification.update.sessionUpdate
-          if (kind === 'plan_update' || kind === 'plan_removed') this.replayHandler?.(notification)
+          this.replayHandler?.(notification)
           if (kind === 'current_mode_update' || kind === 'config_option_update' || kind === 'usage_update')
             this.applyUpdate(notification)
           return
         }
         this.applyUpdate(notification)
         this.replayHandler?.(notification)
-        this.options.onSessionUpdate?.(notification)
+        if (
+          this.restoringSessionId === undefined ||
+          (cursor.sessionUpdate !== 'notice' && !isSessionEvent(cursor.sessionUpdate))
+        )
+          this.options.onSessionUpdate?.(notification)
       },
     })
     starting.connection = connection

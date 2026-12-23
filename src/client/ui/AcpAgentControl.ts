@@ -1,5 +1,6 @@
 import { composerSelection, useComposerDefault, type ComposerDefaultProvider } from './composer-provider.ts'
-import { createElement as h, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { Toast } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Fragment, createElement as h, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import type { ViewerPageTarget } from '@deepseek-ai/dsh-experimental-liveshare-protocol'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -111,6 +112,7 @@ export function AcpAgentControl({
     const agents = id ? iconProfiles(state) : undefined
     return id && agents && Object.hasOwn(agents, id) ? agents[id] : undefined
   })
+  const [dismissed, setDismissed] = useState<string>()
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<{ key: 'agentControlUnavailable' | 'actionSaveFailed'; detail?: string } | null>(
@@ -247,8 +249,18 @@ export function AcpAgentControl({
     })
   if (snapshot.pendingModeId != null)
     footer.push({ type: 'label', id: 'pending-mode', text: t('agentControlModePending') })
+  const notice = snapshot.notice
+  const toast =
+    notice && notice.id !== dismissed
+      ? h(Toast, {
+          key: notice.id,
+          text: 'ACP · ' + notice.severity + ' · ' + notice.text,
+          holdMs: 6500,
+          onDone: () => setDismissed(notice.id),
+        })
+      : null
   if (groups.length === 0 && footer.length === 0 && error === null && !snapshot.preselected?.length && !intent)
-    return null
+    return toast
   if (running || (!visibleSnapshot.editable && snapshot.freshness === 'live'))
     footer.push({ type: 'label', id: 'read-only', text: t(running ? 'agentControlRunning' : 'agentControlReadOnly') })
   if (error !== null) footer.push({ type: 'label', id: 'error', text: localizedDiagnostic(t, error.key, error.detail) })
@@ -338,7 +350,7 @@ export function AcpAgentControl({
       },
     })
   }
-  return h(AgentSessionMenu, {
+  const menu = h(AgentSessionMenu, {
     agentIcon: profileIcon(snapshot.profileId, profile),
     groups,
     primaryGroup: primary,
@@ -358,4 +370,5 @@ export function AcpAgentControl({
     },
     onSelect: select,
   })
+  return toast ? h(Fragment, null, menu, toast) : menu
 }

@@ -636,6 +636,7 @@ export interface AcpSessionControlsTarget {
 }
 
 export interface AcpAgentSessionSnapshotView {
+  readonly notice?: { readonly id: string; readonly text: string; readonly severity: 'info' | 'warning' | 'error' }
   readonly nativeCommands?: AcpNativeCommandDirectory
   /** Only a discovery hint. No write has been acknowledged by this conversation's Agent. */
   readonly preselection?: true

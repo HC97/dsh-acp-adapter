@@ -408,6 +408,10 @@ export interface AcpArchiveStore {
 export interface AcpActivityStore {
   /** Upsert one external ACP activity, preserving its first-seen sequence. */
   upsertActivity(record: AcpActivityInput): Promise<AcpActivityRecord>
+  applySessionActivity?(
+    record: AcpActivityInput,
+    onlyExisting?: boolean,
+  ): ReturnType<ActivityJournal['applySessionActivity']>
   applyPlanActivity(record: AcpActivityInput, onlyExisting?: boolean): ReturnType<ActivityJournal['applyPlanActivity']>
   /** Opening snapshot, ordered by stable first-seen activity sequence. */
   activitySnapshot(
@@ -1762,6 +1766,9 @@ class SidecarStore implements AcpSidecar {
     return this.activity.upsertActivity(record)
   }
 
+  applySessionActivity(record: AcpActivityInput, onlyExisting = false) {
+    return this.activity.applySessionActivity(record, onlyExisting)
+  }
   applyPlanActivity(
     record: AcpActivityInput,
     onlyExisting?: boolean,

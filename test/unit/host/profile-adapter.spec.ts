@@ -265,6 +265,7 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
 
   it.each([
     'projected',
+    'antigravity',
     'other runtime',
     'unknown peer',
     'edited launch',
@@ -272,9 +273,17 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
     'no writer',
     'no projection',
     'other route',
-  ])('negotiates standard plans on the identified Codex conversation runtime: %s', async (scenario) => {
-    const peer = '@agentclientprotocol/codex-acp'
-    const config = { ...profile(), runtime: scenario === 'other runtime' ? ('claude' as const) : ('codex' as const) }
+  ])('negotiates standard plans only on a verified, projected conversation route: %s', async (scenario) => {
+    const peer = scenario === 'antigravity' ? 'Antigravity ACP Server' : '@agentclientprotocol/codex-acp'
+    const config = {
+      ...profile(),
+      runtime:
+        scenario === 'antigravity'
+          ? ('antigravity' as const)
+          : scenario === 'other runtime'
+            ? ('claude' as const)
+            : ('codex' as const),
+    }
     const message = user('Plan this change.')
     const current = Object.assign(session(message), {
       firstTurnAcpRoute: (provider: string) => provider === 'acp-test' && scenario !== 'other route',
@@ -309,7 +318,7 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
           [Symbol.asyncIterator]()
           .next(),
       ).rejects.toThrow('captured runtime options')
-      expect(enabled).toBe(scenario === 'projected')
+      expect(enabled).toBe(scenario === 'projected' || scenario === 'antigravity')
     } finally {
       await adapter.close()
     }

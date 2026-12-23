@@ -143,6 +143,7 @@ export interface AcpConnectionOptions extends AcpProcessOptions {
   enablePlanUpdates?: boolean
   /** Session runtimes consume cursor updates to identify exact historical fork positions. */
   enableSessionCursors?: boolean
+  enableSessionEvents?: boolean
   /** Enable the private Claude-only draft native-subagent SDK extension. */
   enableClaudeDraftSubagents?: boolean
   /** One-shot host diagnostic when an optional private SDK seam is unavailable. */

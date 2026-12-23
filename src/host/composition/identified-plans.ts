@@ -1,3 +1,5 @@
+import { isSessionEvent } from '../../protocol/v1/session-events.ts'
+import { SessionEvents } from './session-events.ts'
 import { createHash } from 'node:crypto'
 import { IDENTIFIED_PLAN_PREFIX } from '../../contract/identified-plan.ts'
 import { redactSecretText } from '../../domain/observability/redaction.ts'
@@ -55,31 +57,68 @@ export function identifiedPlanActivity(
   }
 }
 
-/** Stage only the last full value of each plan. A failed or superseded load never changes the journal. */
+/** Stage only the last reduced value of each session activity. A failed or superseded load never changes the journal. */
 export function stagePlanReplay(
   sessionId: string,
   binding: Pick<AcpBindingData, 'agentSessionId' | 'profileId'>,
-  storage: Pick<AcpActivityStore, 'applyPlanActivity'> | undefined,
-  session: SessionLike | undefined,
+  storage: Pick<AcpActivityStore, 'applyPlanActivity' | 'applySessionActivity'> | undefined,
+  session: Pick<SessionLike, 'planReplayAnchor'> | undefined,
 ) {
+  let events = new SessionEvents(binding.agentSessionId)
   const latest = new Map<string, AcpActivityInput>()
-  return {
-    observe(notification: AcpSessionNotification) {
+  let updates = 0
+  let chars = 0
+  const observe = Object.assign(
+    (notification: AcpSessionNotification) => {
+      const { update } = notification
+      if (notification.sessionId === binding.agentSessionId) {
+        updates++
+        if (
+          (update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk') &&
+          update.content.type === 'text'
+        )
+          chars += update.content.text.length
+      }
+      if (isSessionEvent(notification.update.sessionUpdate)) {
+        const row = events.observe(binding.profileId, sessionId, notification, 'replay')
+        if (row) latest.set(row.activityId, row)
+        return
+      }
       if (notification.sessionId !== binding.agentSessionId) return
       const row = identifiedPlanActivity(binding.profileId, sessionId, notification, 'replay')
       if (row) latest.set(row.activityId, row)
     },
-    async commit(warn?: (message: string) => void) {
+    {
+      reset() {
+        updates = 0
+        chars = 0
+        latest.clear()
+        events = new SessionEvents(binding.agentSessionId)
+      },
+    },
+  )
+  return {
+    observe,
+    get updates() {
+      return updates
+    },
+    get chars() {
+      return chars
+    },
+    async commit(warn?: (message: string) => void, runtime?: object) {
+      if (runtime) events.attach(runtime)
       if (!latest.size || !storage) return
       try {
         const anchor = session?.planReplayAnchor?.(binding.profileId, binding.agentSessionId)
         for (const row of latest.values()) {
           // Without a matching DSH reply, only an existing anchor is known. History never claims the live todo dock.
-          await storage.applyPlanActivity(anchor ? { ...row, promptAnchorMessageId: anchor } : row, !anchor)
+          const saved = anchor ? { ...row, promptAnchorMessageId: anchor } : row
+          if (row.kind === 'plan') await storage.applyPlanActivity(saved, !anchor)
+          else await storage.applySessionActivity?.(saved, !anchor)
         }
       } catch {
         // A journal error cannot invalidate a confirmed native restore or trigger another Agent dispatch.
-        warn?.('The restored ACP session could not project its plan history.')
+        warn?.('The restored ACP session could not project its activity history.')
       }
     },
   }

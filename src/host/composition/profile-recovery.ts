@@ -88,7 +88,8 @@ export class ProfileRecovery {
   private readonly inMemoryRecoveryStates = new Map<string, AcpRecoveryState>()
   constructor(
     private readonly sidecar:
-      | (Pick<AcpBindingStore, 'append' | 'writeRecoveryState'> & Pick<AcpActivityStore, 'applyPlanActivity'>)
+      | (Pick<AcpBindingStore, 'append' | 'writeRecoveryState'> &
+          Pick<AcpActivityStore, 'applyPlanActivity' | 'applySessionActivity'>)
       | undefined,
     private readonly executionOwners: HostExecutionOwners,
     private readonly controlsChanged: ((sessionId: string) => void) | undefined,
@@ -215,23 +216,12 @@ export class ProfileRecovery {
   ): Promise<'reused' | 'resumed' | 'loaded'> {
     if (runtime.restore === undefined) throw new Error('ACP runtime cannot restore the original session')
     const plans = stagePlanReplay(sessionId, binding, this.sidecar, this.sessionOf(sessionId))
-    let replayUpdates = 0
-    let replayChars = 0
     const method = await runtime.restore(
       verification === undefined ? binding : { ...binding, ...verification },
       signal,
-      (notification) => {
-        plans.observe(notification)
-        const { update } = notification
-        replayUpdates++
-        if (
-          (update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk') &&
-          update.content.type === 'text'
-        )
-          replayChars += update.content.text.length
-      },
+      plans.observe,
     )
-    if (method === 'loaded' && !signal?.aborted) await plans.commit(this.warn)
+    if (method === 'loaded' && !signal?.aborted) await plans.commit(this.warn, runtime)
     if (method === 'reused' && verification !== undefined) return method
     try {
       await this.sidecar?.append(SessionId(sessionId), {
@@ -239,7 +229,7 @@ export class ProfileRecovery {
         data: {
           status: 'not-compared',
           method,
-          detail: `ACP session ${method} (${String(replayUpdates)} staged updates, ${String(replayChars)} text characters)`,
+          detail: `ACP session ${method} (${String(plans.updates)} staged updates, ${String(plans.chars)} text characters)`,
           acpSessionId: binding.agentSessionId,
           generation: binding.generation,
         },

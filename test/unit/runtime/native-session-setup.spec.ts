@@ -1,3 +1,7 @@
+import { stagePlanReplay } from '../../../src/host/composition/identified-plans.ts'
+import { createAcpSidecar } from '../../../src/persistence/sidecar.ts'
+import { codebuddySessionOptions } from '../../../src/agents/codebuddy.ts'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import { afterEach, expect, it } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -19,12 +23,14 @@ async function fixture(mode = 'native', extra: Partial<ConstructorParameters<typ
   cleanup.push(() => rmSync(cwd, { recursive: true, force: true }))
   const wire = join(cwd, 'wire')
   const script = `
+ let promptId
  const mode=${JSON.stringify(mode)}
  const model={type:'select',id:'model',name:'Model',category:'model',currentValue:'one',options:[{name:'First',value:'one'},{name:'Second',value:'two'}]}
  const send=x=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...x})+'\\n')
  require('readline').createInterface({input:process.stdin}).on('line',line=>{
  const {id,method,params}=JSON.parse(line)
  require('fs').appendFileSync(${JSON.stringify(wire)},line+'\\n')
+ if(mode==='events'&&id==='permission')return send({id:promptId,result:{stopReason:'end_turn'}})
  const reply=result=>send({id,result})
  if(method==='initialize'&&mode==='early')setTimeout(()=>send({method:'auth/status_update',params:{state:'unknown'}}),40)
  if(method==='initialize')return reply({protocolVersion:1,agentCapabilities:{loadSession:true,...(mode==='status'||mode==='early'?{auth:{status:{}},quota:{}}:{}),sessionCapabilities:mode==='legacy'?{}:{options:{},systemPrompt:{},resume:{},fork:{},list:{}}}})
@@ -39,6 +45,16 @@ async function fixture(mode = 'native', extra: Partial<ConstructorParameters<typ
  if(method==='session/list')send({method:'session/update',params:{sessionId:'bound',update:{sessionUpdate:'current_mode_update',currentModeId:'late'}}})
  if(method==='session/list')return reply(params.cursor?{sessions:[{sessionId:'bound',cwd:params.cwd,title:'private'}]}:{sessions:[],nextCursor:'opaque'})
  if(method==='session/load'&&mode==='status')return send({id,error:{code:-32602,message:'invalid session'}})
+ if(mode==='events'&&method==='session/prompt'){
+  promptId=id
+  for(const update of [
+   {sessionUpdate:'notice',severity:'info',title:'Test'},
+   {sessionUpdate:'compaction_update',compactionId:'test',status:'completed'},
+   {sessionUpdate:'subagent_update',sessionId:'child',state:{state:'running'}},
+   {sessionUpdate:'session_message',messageId:'m',senderSessionId:'s',recipientSessionId:'child'}
+  ])send({method:'session/update',params:{sessionId:'s',update}})
+  return send({id:'permission',method:'session/request_permission',params:{sessionId:'child',toolCall:{toolCallId:'t'},options:[{optionId:'id',name:'Allow',kind:'allow_once'}]}})
+ }
  if(method==='session/prompt'){
   send({method:'auth/status_update',params:{state:'unknown'}})
   send({method:'quota/status_update',params:{pools:[]}})
@@ -260,4 +276,78 @@ it('revokes host evidence even while the negotiated connection is awaiting its t
     },
   })
   await runtime.start()
+})
+
+it('negotiates session events explicitly and refuses child authority on the SDK wire', async () => {
+  const received: string[] = []
+  const { runtime, read } = await fixture('events', { enableSessionEvents: true, enablePlanUpdates: true })
+  await runtime.start()
+  await runtime.prompt([{ type: 'text', text: 'fixture' }], (n) => received.push(n.update.sessionUpdate))
+  expect(read()[0].params.clientCapabilities).toMatchObject({
+    plan: {},
+    session: { notices: {}, compaction: {}, cursors: {} },
+    subagents: {},
+  })
+  expect(received).toEqual(['notice', 'compaction_update', 'subagent_update', 'session_message'])
+  expect(read().find((m) => m.id === 'permission')?.result).toEqual({ outcome: { outcome: 'cancelled' } })
+})
+
+it('discards partial replay when load crashes and the next attempt succeeds', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'replay-'))
+  cleanup.push(() => rmSync(cwd, { recursive: true, force: true }))
+  const script = `
+  const send=x=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',...x})+'\\n')
+  require('readline').createInterface({input:process.stdin}).on('line',line=>{
+  const {id,method}=JSON.parse(line)
+  const reply=result=>send({id,result})
+  const event=update=>send({method:'session/update',params:{sessionId:'saved',update}})
+  if(method==='initialize')return reply({protocolVersion:1,agentCapabilities:{loadSession:true}})
+  if(method==='session/new')return reply({sessionId:'saved'})
+  if(method==='session/prompt')return reply({stopReason:'cancelled'})
+  if(method==='session/load'&&process.env.ATTEMPT==='2'){
+   event({sessionUpdate:'subagent_update',sessionId:'from-failed-replay',title:'failed child'})
+   event({sessionUpdate:'compaction_summary_chunk',compactionId:'c',content:{type:'text',text:'failed summary'}})
+   event({sessionUpdate:'plan_update',plan:{type:'markdown',planId:'plan',content:'failed plan'}})
+   return setTimeout(()=>process.exit(1),30)
+  }
+  if(method==='session/load'){
+   event({sessionUpdate:'compaction_update',compactionId:'c',status:'completed'})
+   return reply({})
+  }
+  reply({})
+  })
+ `
+  const argv = [process.execPath, '-e', script]
+  let attempt = 0
+  const runtime = new AcpSessionRuntime({
+    profileId: 'codebuddy',
+    ...codebuddySessionOptions('codebuddy'),
+    enableSessionEvents: true,
+    enablePlanUpdates: true,
+    cwd,
+    config: { command: process.execPath, args: argv.slice(1), env: {} },
+    subprocess: (await sharedTestSubprocess()).seam,
+    prepareLaunch: async () => {
+      const env = { ATTEMPT: String(++attempt) }
+      return { argv, env, spawnPlan: { argv, env } }
+    },
+  })
+  const sidecar = createAcpSidecar({ root: cwd })
+  try {
+    await runtime.start()
+    expect(await runtime.prompt([], () => {})).toMatchObject({ stopReason: 'cancelled' })
+    const binding = { agentSessionId: 'saved', profileId: 'codebuddy' }
+    const replay = stagePlanReplay('dsh', binding, sidecar, { planReplayAnchor: () => 'one' })
+    const method = await runtime.restore(binding, undefined, replay.observe)
+    expect(method).toBe('loaded')
+    expect(attempt).toBe(3)
+    await replay.commit(undefined, runtime)
+    const rows = await sidecar.activitySnapshot(SessionId('dsh'))
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.status).toBe('completed')
+    expect(JSON.stringify(rows)).not.toContain('failed')
+  } finally {
+    await runtime.close()
+    await sidecar.dispose()
+  }
 })
