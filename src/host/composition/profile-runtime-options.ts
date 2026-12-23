@@ -56,6 +56,7 @@ export interface ProfileRuntimeOptionsHost {
   sessionOf(sessionId: string): SessionLike | undefined
   probeSnapshot(routeId: string): AcpProbeCacheEntry | undefined
   admittedToolSchemas(sessionId: string): readonly ToolSchema[] | undefined
+  ownsEvents?(sessionId: string, live: AcpProfileRuntime): boolean
   runtimeForSession(sessionId: string): AcpProfileRuntime | undefined
   sessionModeId(sessionId: string, runtime?: AcpProfileRuntime): string | undefined
   launchIdentity(profile: AcpStubAgentConfig): string
@@ -244,6 +245,7 @@ export function buildProfileRuntimeOptions(
       const live = getRuntime?.()
       if (!live || host.runtimeForSession(sessionId) !== live || !live.acpSessionId) return
       const kind = notification.update.sessionUpdate
+      if ((kind === 'notice' || isSessionEvent(kind)) && host.ownsEvents?.(sessionId, live) === false) return
       // While a prompt is active the ordered response reducer owns all journal writes.
       if (enableSessionEvents && !live.isBusy && isSessionEvent(kind)) {
         const anchor = host.sessionOf(sessionId)?.planReplayAnchor?.(host.profileId, live.acpSessionId)

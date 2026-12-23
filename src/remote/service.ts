@@ -531,7 +531,7 @@ export class AcpRemoteService extends TypertRemoteService {
           throw acpRemoteFailure('user-rejected', 'ACP Agent session access is not authorized')
         if (signal.aborted) break
         // A disconnect, directory withdrawal or binding switch during the read supersedes this frame.
-        if (dirty && snapshot?.nativeCommands) continue
+        if (dirty && (snapshot?.nativeCommands || snapshot?.notice)) continue
         yield { type: previous === undefined ? 'opened' : 'changed', snapshot }
         previous = key
       }

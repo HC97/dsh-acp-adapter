@@ -779,16 +779,22 @@ export class AcpProfileAdapter extends LlmAdapter {
     })
   }
 
-  /** The actual command list lives on the committed runtime, falling back to verified probe discovery when cold. */
-  private nativeCommandView(sessionId: string): Pick<AgentSessionSnapshotView, 'nativeCommands'> {
+  /** Shared authority for live commands, notices and off-turn activity writes. */
+  private boundRuntime(sessionId: string, session = this.sessionOf(sessionId)): AcpProfileRuntime | undefined {
     const profile = this.readConfig()
-    const session = this.sessionOf(sessionId)
-    if (!profile || !session || this.closing) return {}
+    if (!profile || !session || this.closing) return
     const owner = session.identity ?? session
     const runtime = this.runtimes.get(`${sessionId}:${this.launchIdentity(profile)}`)
-    if (!runtime || this.runtimeOwners.get(runtime) !== owner || this.retiringRecoveryOwners.has(owner)) return {}
+    if (!runtime || this.runtimeOwners.get(runtime) !== owner || this.retiringRecoveryOwners.has(owner)) return
     const binding = this.runtimeBindings.get(runtime)
-    if (!binding || runtime.acpSessionId !== binding.agentSessionId || !runtime.nativeCommands) return {}
+    if (binding && runtime.acpSessionId === binding.agentSessionId) return runtime
+  }
+
+  /** The actual command list lives on the committed runtime, falling back to verified probe discovery when cold. */
+  private nativeCommandView(sessionId: string): Pick<AgentSessionSnapshotView, 'nativeCommands'> {
+    const session = this.sessionOf(sessionId)
+    const runtime = this.boundRuntime(sessionId, session)
+    if (!session || !runtime?.nativeCommands) return {}
     const normalized = this.commandsForDirectory(
       runtime.nativeCommands,
       session.workingDirectory ?? session.header?.cwd,
@@ -844,7 +850,7 @@ export class AcpProfileAdapter extends LlmAdapter {
       withDefaultPreselectionMode(
         {
           ...this.sessionControls.liveAgentSessionSnapshot(sessionId, source ?? {}),
-          ...liveNotice(runtime),
+          ...liveNotice(this.boundRuntime(sessionId)),
           ...(liveCommands.nativeCommands !== undefined ? liveCommands : this.probeCommandView(provider, sessionCwd)),
           preselection: true,
           preselectionRevision: Math.max(
@@ -935,7 +941,7 @@ export class AcpProfileAdapter extends LlmAdapter {
         )
     return {
       ...view,
-      ...liveNotice(this.runtimeForSession(sessionId)),
+      ...liveNotice(this.boundRuntime(sessionId)),
       ...(liveCommands.nativeCommands !== undefined
         ? liveCommands
         : coldSnapshotCommands !== undefined
@@ -4644,6 +4650,7 @@ export class AcpProfileAdapter extends LlmAdapter {
           probeSnapshot: (routeId) => this.probeSnapshot(routeId),
           admittedToolSchemas: (id) => this.admittedToolSchemas.get(id),
           runtimeForSession: (id) => this.runtimeForSession(id),
+          ownsEvents: (id, live) => this.boundRuntime(id) === live,
           sessionModeId: (id, live) =>
             effectiveAcpPermissionModeId(live ?? this.runtimeForSession(id)) ??
             this.sessionControls.fallbackPermissionModeId(id),

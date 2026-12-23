@@ -27,10 +27,10 @@
 | 0.3.0-rc.4    | `@zaimokuza/dsh-acp-adapter@0.3.0-rc.4.13`   |
 | 0.3.0-alpha.1 | `@zaimokuza/dsh-acp-adapter@0.3.0-alpha.1.1` |
 
-**本地候选包**　`@zaimokuza/dsh-acp-adapter@0.3.0-rc.4.15` 适用于 DSH `0.3.0-rc.4`。在安装包所在目录运行以下命令即可安装到 Web 配置。
+**本地候选包**　`@zaimokuza/dsh-acp-adapter@0.3.0-rc.4.16` 适用于 DSH `0.3.0-rc.4`。在安装包所在目录运行以下命令即可安装到 Web 配置。
 
 ```sh
-dsh plugin --profile web add ./zaimokuza-dsh-acp-adapter-0.3.0-rc.4.15.tgz --save-exact
+dsh plugin --profile web add ./zaimokuza-dsh-acp-adapter-0.3.0-rc.4.16.tgz --save-exact
 ```
 
 **通过 npm 包名安装后更新**　打开 **插件 → 已安装 → ACP 适配器 → 版本**，点击 **重新检查**。展开列表，勾选 **显示预发布版本**，在匹配的版本旁点击 **更新** 并确认。通过本地包或 Git 安装时，详情页没有这份版本列表。

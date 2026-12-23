@@ -112,7 +112,15 @@ export function AcpAgentControl({
     const agents = id ? iconProfiles(state) : undefined
     return id && agents && Object.hasOwn(agents, id) ? agents[id] : undefined
   })
-  const [dismissed, setDismissed] = useState<string>()
+  // The live frame can outlast the toast during reload. Retain only the last opaque id in this tab.
+  const dismissedKey = 'dsh-acp:last-dismissed-notice'
+  const [dismissed, setDismissed] = useState<string | undefined>(() => {
+    try {
+      return view?.sessionStorage.getItem(dismissedKey) ?? undefined
+    } catch {
+      return undefined
+    }
+  })
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<{ key: 'agentControlUnavailable' | 'actionSaveFailed'; detail?: string } | null>(
@@ -256,7 +264,14 @@ export function AcpAgentControl({
           key: notice.id,
           text: 'ACP · ' + notice.severity + ' · ' + notice.text,
           holdMs: 6500,
-          onDone: () => setDismissed(notice.id),
+          onDone: () => {
+            setDismissed(notice.id)
+            try {
+              view?.sessionStorage.setItem(dismissedKey, notice.id)
+            } catch {
+              // An isolated viewer may have no storage access.
+            }
+          },
         })
       : null
   if (groups.length === 0 && footer.length === 0 && error === null && !snapshot.preselected?.length && !intent)

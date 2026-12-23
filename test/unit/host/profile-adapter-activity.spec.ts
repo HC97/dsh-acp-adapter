@@ -3216,3 +3216,57 @@ describe('provider activity bridge', () => {
     }
   })
 })
+
+it('does not expose notices or accept idle events after a DSH owner replacement', async () => {
+  const { sidecar } = activitySidecar('dsh-acp-identity-')
+  const message = user('hello')
+  const fresh = () =>
+    Object.assign(session(message), { identity: {}, firstTurnAcpRoute: () => true, planReplayAnchor: () => 'anchor' })
+  let view = fresh()
+  let notify: NonNullable<AcpSessionRuntimeOptions['onSessionUpdate']> = () => {}
+  const adapter = new AcpProfileAdapter({
+    profileId: 'test',
+    readConfig: profile,
+    subprocess: seam(),
+    sessionOf: () => view,
+    ledgerStore: ledgerFor(sidecar),
+    controlsChanged: () => {},
+    runtimeFactory: (options) => {
+      notify = options.onSessionUpdate!
+      return {
+        acpSessionId: 'remote',
+        start: async () => {},
+        close: async () => {},
+        prompt: async (_content, update) => {
+          update({
+            sessionId: 'remote',
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } },
+          })
+          return { stopReason: 'end_turn' }
+        },
+      }
+    },
+    sidecar,
+  })
+  const event = (id: string) => {
+    notify({ sessionId: 'remote', update: { sessionUpdate: 'notice', severity: 'info', title: id } })
+    notify({
+      sessionId: 'remote',
+      update: { sessionUpdate: 'compaction_update', compactionId: id, status: 'completed' },
+    })
+  }
+  try {
+    await drain(adapter.stream(request('owned', message)))
+    event('current')
+    expect((await adapter.agentSessionSnapshot('owned')).notice?.text).toBe('current')
+    const before = await sidecar.activityHead('owned' as never)
+    expect(before).toBeGreaterThan(0)
+    view = fresh()
+    expect((await adapter.agentSessionSnapshot('owned')).notice).toBeUndefined()
+    event('retired')
+    expect((await adapter.agentSessionSnapshot('owned')).notice).toBeUndefined()
+    expect(await sidecar.activityHead('owned' as never)).toBe(before)
+  } finally {
+    await adapter.close()
+  }
+})

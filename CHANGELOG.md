@@ -4,6 +4,22 @@
 
 This log also covers release candidates. Check [GitHub Releases](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter/releases) for published installation commands, dates and package checksums.
 
+## 0.3.0-rc.4.16
+
+### 中文
+
+- 支持 ACP 原生会话选项、初始模型和追加式系统提示。以实际会话返回的配置为准，旧版 Agent 保留原有发现和切换路径。
+- 手动刷新时可用已绑定的空闲连接补充账户和额度信息。账户事件会使缓存失效，恢复遇到错误时可通过有界会话列表查询补充诊断。
+- 支持临时通知、压缩摘要、按 ID 更新的计划和只读子会话活动。恢复重试按次隔离回放，历史分叉识别压缩和会话消息游标。
+- 拆分输入准入、回复交付、指令确认和子会话投影。发送前复核会话归属和取消状态，避免向已替换的会话发出请求。
+
+### English
+
+- Negotiate ACP session options, initial model selection and appended system instructions. The returned session configuration remains authoritative. Older Agents keep their existing discovery and switching paths.
+- Manual refresh can supplement account and quota information from a bound, idle connection. Account events invalidate cached data. Bounded session listing adds context to restore errors.
+- Present temporary notices, compaction summaries, identified plans and read-only child activity. Isolate replay across restore attempts and recognize compaction and session message cursors for historical forks.
+- Separate input admission, reply delivery, instruction confirmation and child projection. Recheck session ownership and cancellation before sending prompts or steering.
+
 ## 0.3.0-rc.4.15
 
 ### 中文

@@ -148,7 +148,7 @@ describe('Agent controls snapshot stream', () => {
     await iterator.next()
   })
 
-  it('skips a superseded command directory when the connection changes during a read', async () => {
+  it.each(['commands', 'notice'])('skips superseded %s when ownership changes during a read', async (kind) => {
     const state = setup()
     state.bind()
     const reading = Promise.withResolvers<AcpAgentSessionSnapshotView>()
@@ -161,7 +161,9 @@ describe('Agent controls snapshot stream', () => {
     state.update({ nativeCommands })
     reading.resolve({
       ...snapshot(),
-      nativeCommands: { connectionId: 'old', commands: [{ name: 'gone', description: '' }] },
+      ...(kind === 'commands'
+        ? { nativeCommands: { connectionId: 'old', commands: [{ name: 'gone', description: '' }] } }
+        : { notice: { id: 'old', text: 'expired', severity: 'info' as const } }),
     })
     expect((await opening).value).toMatchObject({ type: 'opened', snapshot: { nativeCommands } })
     abort.abort()

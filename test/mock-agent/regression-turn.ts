@@ -81,6 +81,35 @@ export async function regressionTurn(
     return waitForFileGate(directory, 'release-steering-ack', 'steering acknowledgement', signal)
   }
   try {
+    if (prompt.includes('E2E_NATIVE_EVENTS')) {
+      const child = 'child-of-' + session.id
+      sendUpdate(session.id, { sessionUpdate: 'notice', severity: 'warning', title: 'CHECK_NOTICE' })
+      sendUpdate(session.id, {
+        sessionUpdate: 'compaction_summary_chunk',
+        compactionId: 'one',
+        content: { type: 'text', text: 'CHECK_' },
+      })
+      sendUpdate(session.id, {
+        sessionUpdate: 'compaction_summary_chunk',
+        compactionId: 'one',
+        content: { type: 'text', text: 'SUMMARY' },
+      })
+      sendUpdate(session.id, { sessionUpdate: 'compaction_update', compactionId: 'one', status: 'completed' })
+      sendUpdate(session.id, {
+        sessionUpdate: 'subagent_update',
+        sessionId: child,
+        title: 'Research fixture',
+        state: { state: 'running' },
+      })
+      sendUpdate(child, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'CHILD_ONLY' } })
+      sendUpdate(session.id, {
+        sessionUpdate: 'subagent_update',
+        sessionId: child,
+        state: { state: 'idle', stopReason: 'end_turn' },
+      })
+      say('MAIN_REPLY')
+      return respond(msg.id, { stopReason: 'end_turn' })
+    }
     if (prompt.includes('E2E_CODEBUDDY_BASH_REPLAY')) {
       const directory = process.env.MOCK_BASH_GATE_DIR
       if (directory === undefined) throw new Error('Bash replay requires a fixture gate directory')
