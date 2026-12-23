@@ -21,6 +21,8 @@ Drag a chat into the composer to insert a reference or onto the sidebar to open 
 
 The session panel displays sessions and tasks known to DSH. Agents manage their own subtasks. DSH can show activity the Agent reports.
 
+Forking starts a separate conversation and leaves the original conversation and workspace files intact. To restore a session, the adapter verifies its local binding and uses `session/resume` or requests replay with `session/load`. A session list alone cannot establish identity or prove deletion.
+
 <details>
 <summary>How session bindings, forks and history are verified</summary>
 

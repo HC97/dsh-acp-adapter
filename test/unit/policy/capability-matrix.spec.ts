@@ -1,7 +1,7 @@
 // capability-matrix.spec.ts — 端到端能力矩阵纯函数
 // （src/domain/policy/capability-matrix.ts）的真值表：
 //   行集/顺序恒定（九广告行）；每行三列事实齐备；
-//   广告门控行（loadSession/sessionList/sessionClose/sessionDelete）：
+//   广告门控行（loadSession/sessionClose/sessionDelete）：
 //     advertised true → supported；false → unsupported（close/delete 带进程
 //     拆除兜底 note）；null（无握手数据）→ unsupported + 统一未知说明；
 //   promptImage：Agent 广告与 DSH attachment seam 同时在场才 supported；
@@ -70,7 +70,7 @@ describe('acpCapabilityMatrix（端到端能力矩阵）', () => {
 
   it('广告门控行：advertised true → supported；false → unsupported', () => {
     const supported = acpCapabilityMatrix(ALL_ADVERTISED)
-    for (const id of ['loadSession', 'sessionList', 'sessionClose', 'sessionDelete']) {
+    for (const id of ['loadSession', 'sessionClose', 'sessionDelete']) {
       expect(rowOf(supported, id).status, id).toBe('supported')
     }
     const unsupported = acpCapabilityMatrix(NONE_ADVERTISED)
@@ -78,7 +78,18 @@ describe('acpCapabilityMatrix（端到端能力矩阵）', () => {
       expect(rowOf(unsupported, id).status, id).toBe('unsupported')
     }
     expect(rowOf(unsupported, 'loadSession').adapterPath).toBe('resume-staging')
-    expect(rowOf(unsupported, 'sessionList').adapterPath).toBe('resume-precheck')
+    expect(rowOf(supported, 'sessionList')).toMatchObject({
+      status: 'degraded',
+      advertised: true,
+      adapterPath: 'protocol-only',
+    })
+    expect(rowOf(unsupported, 'sessionList').adapterPath).toBe('protocol-only')
+  })
+  it('distinguishes resume, replay and fork without treating discovery as authorization', () => {
+    const rows = acpCapabilityMatrix(NONE_ADVERTISED, undefined, { resume: true, fork: false })
+    expect(rowOf(rows, 'sessionResume').status).toBe('supported')
+    expect(rowOf(rows, 'loadSession').status).toBe('unsupported')
+    expect(rowOf(rows, 'sessionFork').status).toBe('unsupported')
   })
 
   it('sessionClose/sessionDelete 未广告：unsupported + 进程拆除兜底 note', () => {
