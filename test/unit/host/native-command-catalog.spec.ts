@@ -30,6 +30,71 @@ describe('normalizeAcpNativeCommandDirectory', () => {
     }
   })
 
+  it('matches explicit invocation flags without turning malformed headers into menu entries', () => {
+    const cwd = makeTempDir('synthetic-repo-')
+    const homedir = makeTempDir('synthetic-home-')
+    fs.mkdirSync(path.join(cwd, '.git'))
+    const base = path.join(cwd, '.agents', 'skills')
+    for (const [name, flag] of Object.entries({
+      visible: 'yes',
+      quoted: '"TrUe"',
+      numeric: '1',
+      visibleOn: 'ON',
+      hidden: 'off',
+      denied: '"no"',
+      zero: '0',
+      bad: '[',
+      invalid: 'maybe',
+    })) {
+      writeSkill(base, name, '\uFEFF---\nname: ' + name + '\nuser-invocable: ' + flag + '\n---\nbody')
+    }
+    writeSkill(base, 'empty-header', '---\n# no metadata\n---\nbody')
+    writeSkill(base, 'null-header', '---\nnull\n---\nbody')
+    const menu = normalizeAcpNativeCommandDirectory({
+      profileId: 'codex',
+      profile: undefined,
+      cwd,
+      homedir,
+      env: {},
+      directory: undefined,
+      enrichFromFilesystem: true,
+    })
+    expect(menu?.commands.map((c) => c.name).sort()).toEqual(['$numeric', '$quoted', '$visible', '$visibleOn'])
+  })
+  it.each(['codex', 'antigravity'] as const)('does not synthesize a hidden %s skill with long metadata', (runtime) => {
+    const cwd = makeTempDir('synthetic-repo-')
+    const homedir = makeTempDir('synthetic-home-')
+    fs.mkdirSync(path.join(cwd, '.git'))
+    const base = path.join(cwd, '.agents', 'skills')
+    for (const [name, n] of [
+      ['short-hidden', 1],
+      ['long-hidden', 8500],
+    ] as const) {
+      writeSkill(
+        base,
+        name,
+        [
+          '---',
+          'name: ' + name,
+          'user-invocable: false',
+          'description: hidden',
+          '#' + 'x'.repeat(n),
+          '---',
+          'private body',
+        ].join('\n'),
+      )
+    }
+    const result = normalizeAcpNativeCommandDirectory({
+      profileId: runtime,
+      profile: { runtime, command: runtime, name: runtime, args: [], env: {} },
+      cwd,
+      homedir,
+      env: {},
+      directory: undefined,
+      enrichFromFilesystem: true,
+    })
+    expect(result?.commands ?? []).toEqual([])
+  })
   it.each([
     ['codex', '$local-sample'],
     ['antigravity', 'local-sample'],

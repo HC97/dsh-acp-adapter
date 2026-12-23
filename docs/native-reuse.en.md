@@ -67,7 +67,7 @@ Context usage, speed and token totals are separate from subscription limits. Tot
 <details>
 <summary>Account isolation and data sources</summary>
 
-- Only Devin and Codex can reuse an in-memory Host preview. The scope includes the Agent, registration generation, launch configuration and sign-in file revision. The adapter verifies sign-in before display and rechecks metadata every 30 seconds while reusing visible results without launching a CLI. A login or access change invalidates reuse.
+- Devin, Codex and Antigravity can reuse a Host memory preview for the same profile. Devin and Codex verify the sign-in file revision on preview. Antigravity uses memory caching. The page expires a snapshot at the first window reset or after ten minutes without polling. Refresh after switching accounts.
 - Devin checks `auth status` and the standard `devin/credentials.toml`. Usage requests go only to `https://server.codeium.com` using Host proxy settings with redirects blocked. The user, team and plan must match. Only a temporary transport failure with all three still verified can retain a stale value with a warning. On-demand balances are signed USD amounts. For custom logins or failed queries, check [Devin usage](https://app.devin.ai/settings/usage).
 - Codex takes the plan from the ChatGPT quota response and can fall back to the current account response on failure. Claude Agent’s `get_usage` and OpenCode’s `experimental.usage.limits` send no chat prompt.
 

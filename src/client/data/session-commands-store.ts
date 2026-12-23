@@ -36,16 +36,93 @@ function sameDirectory(
  */
 export class AcpSessionCommandStore {
   private readonly entries = new Map<string, AcpNativeCommandDirectory | undefined>()
+  private readonly pending = new Map<
+    string,
+    { abort: AbortController; result: Promise<AcpNativeCommandDirectory | undefined> }
+  >()
   private readonly listeners = new Set<(sessionId: string) => void>()
+
+  private readonly owners = new Map<string, object>()
+  constructor(private readonly scopeOf?: (id: string) => { effect(setup: () => () => void): unknown } | undefined) {}
+
+  private own(sessionId: string) {
+    const scope = this.scopeOf?.(sessionId)
+    if (!scope) return this.scopeOf === undefined ? this : undefined
+    if (this.owners.get(sessionId) !== scope) {
+      this.owners.set(sessionId, scope)
+      this.clearSession(sessionId)
+      scope.effect(() => () => {
+        if (this.owners.get(sessionId) !== scope) return
+        this.owners.delete(sessionId)
+        this.clearSession(sessionId)
+      })
+    }
+    return scope
+  }
+
+  publisher(sessionId: string, provider: string) {
+    const owner = this.own(sessionId)
+    return (directory: AcpNativeCommandDirectory | undefined) => {
+      if (owner && owner === this.own(sessionId)) this.publish(sessionId, provider, directory)
+    }
+  }
 
   get(sessionId: string, provider: string): SessionCommandRecord {
     const key = keyOf(sessionId, provider)
-    if (!this.entries.has(key)) return { settled: false, directory: undefined }
+    if (!this.own(sessionId) || !this.entries.has(key)) return { settled: false, directory: undefined }
     return { settled: true, directory: this.entries.get(key) }
+  }
+
+  /** A live publication (including an empty directory) or invalidation supersedes any older read. */
+  async load(
+    sessionId: string,
+    provider: string,
+    read: (signal: AbortSignal) => Promise<AcpNativeCommandDirectory | undefined>,
+    caller?: AbortSignal,
+  ) {
+    const owner = this.own(sessionId)
+    if (!owner) return undefined
+    const key = keyOf(sessionId, provider)
+    const current = () => this.entries.get(key)
+    if (current() || caller?.aborted) return current()
+    let job = this.pending.get(key)
+    if (!job) {
+      const abort = new AbortController()
+      const result = Promise.resolve().then(async () => {
+        if (abort.signal.aborted) return current()
+        try {
+          const directory = await read(abort.signal)
+          if (!abort.signal.aborted && owner === this.own(sessionId)) this.publish(sessionId, provider, directory)
+        } catch {
+          // A failed read never replaces a live directory.
+        } finally {
+          if (this.pending.get(key)?.abort === abort) this.pending.delete(key)
+        }
+        return current()
+      })
+      job = { abort, result }
+      this.pending.set(key, job)
+    }
+    if (!caller) return job.result
+    const cancelled = Promise.withResolvers<AcpNativeCommandDirectory | undefined>()
+    const onAbort = () => cancelled.resolve(current())
+    caller.addEventListener('abort', onAbort, { once: true })
+    try {
+      return await Promise.race([job.result, cancelled.promise])
+    } finally {
+      caller.removeEventListener('abort', onAbort)
+    }
+  }
+
+  private invalidate(key: string) {
+    const job = this.pending.get(key)
+    this.pending.delete(key)
+    job?.abort.abort()
   }
 
   publish(sessionId: string, provider: string, directory: AcpNativeCommandDirectory | undefined): void {
     const key = keyOf(sessionId, provider)
+    this.invalidate(key)
     const had = this.entries.has(key)
     const previous = this.entries.get(key)
     if (had && sameDirectory(previous, directory)) return
@@ -55,6 +132,7 @@ export class AcpSessionCommandStore {
 
   clearSession(sessionId: string): void {
     const prefix = `${sessionId}\0`
+    for (const key of this.pending.keys()) if (key.startsWith(prefix)) this.invalidate(key)
     let removed = false
     for (const key of [...this.entries.keys()]) {
       if (key.startsWith(prefix)) {
@@ -66,6 +144,7 @@ export class AcpSessionCommandStore {
   }
 
   clearAll(): void {
+    for (const key of this.pending.keys()) this.invalidate(key)
     if (this.entries.size === 0) return
     const sessionIds = new Set<string>()
     for (const key of this.entries.keys()) {

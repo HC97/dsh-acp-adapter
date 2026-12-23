@@ -48,6 +48,8 @@ class FakeInputTriggerService extends Service {
   }
 
   registerSource(src: InputTriggerSourceLike): () => void {
+    if (this.live.sources.some((s) => s.name === src.name && s.trigger === src.trigger))
+      throw new Error('already registered')
     this.live.sources.push(src)
     return () => {
       const idx = this.live.sources.indexOf(src)
@@ -129,7 +131,9 @@ async function createTriggerHarness(options?: {
     lexicon: () => dshSkillRows.map((r) => r.name),
   }
 
-  const fakeController: FakeController = {
+  const offLexicon = vi.fn()
+  const fakeController: FakeController & { lexiconOffs: Map<InputTriggerSourceLike, () => void> } = {
+    lexiconOffs: new Map([[origCommandSource, offLexicon]]),
     sourceRemoved: vi.fn(),
     sourceAdded: vi.fn(),
     refreshOpenMenu: vi.fn(),
@@ -146,7 +150,7 @@ async function createTriggerHarness(options?: {
       }),
     },
   }
-  service.registerSource(origCommandSource)
+  const offCommand = service.registerSource(origCommandSource)
   service.registerSource(origSkillSource)
 
   let currentProvider = options?.provider
@@ -275,6 +279,10 @@ async function createTriggerHarness(options?: {
     ctx,
     service,
     fakeController,
+    offLexicon,
+    offCommand,
+    origCommandSource,
+    origSkillSource,
     remote,
     commandStore,
     followFrames,
@@ -313,6 +321,77 @@ describe('installAcpInputTriggers', () => {
     position: 'leading' as const,
     drilled: false,
     signal: new AbortController().signal,
+  })
+
+  it('renews lexicon subscriptions without dropping the sole group of an open native launcher', async () => {
+    const h = await createTriggerHarness({ provider: 'deepseek-account' })
+    expect(h.offLexicon).toHaveBeenCalledOnce()
+    expect(h.fakeController.sourceAdded).toHaveBeenCalledWith(h.origCommandSource)
+    expect(h.fakeController.sourceRemoved).not.toHaveBeenCalled()
+    await h.ctx.fiber.dispose()
+    expect(h.fakeController.sourceRemoved).not.toHaveBeenCalled()
+  })
+
+  it('preserves native registration identity across early and late unloads', async () => {
+    const h = await createTriggerHarness({ provider: 'acp-codex' })
+    h.offCommand()
+    expect(h.getCommandSource()).toBeUndefined()
+    const off = h.service.registerSource(h.origCommandSource)
+    expect(h.getCommandSource()).toBe(h.origCommandSource)
+    expect((await h.getCommandSource().candidates(session, baseReq())).map((r) => r.name)).not.toContain('plan')
+    off()
+    expect(h.getCommandSource()).toBeUndefined()
+    expect(h.getSkillSource()).toBe(h.origSkillSource)
+    h.service.registerSource(h.origCommandSource)
+    await h.ctx.fiber.dispose()
+    expect(h.origCommandSource.onPick).toBe(h.origCommandPick)
+  })
+
+  it.each(['live', 'reset', 'release'] as const)('discards a late menu read after %s', async (action) => {
+    const h = await createTriggerHarness({ provider: 'acp-codex' })
+    const gate = Promise.withResolvers<void>()
+    const start = Promise.withResolvers<void>()
+    h.remote.agentSessionFollow.mockImplementationOnce(async function* () {
+      start.resolve()
+      await gate.promise
+      yield {
+        type: 'opened',
+        snapshot: {
+          sessionId: 's-1',
+          profileId: 'codex',
+          nativeCommands: { connectionId: 'old', commands: [{ name: 'old', description: '' }] },
+        },
+      } as never
+    })
+    const pending = h.getCommandSource().candidates(session, baseReq())
+    await start.promise
+    if (action === 'live')
+      h.commandStore.publish('s-1', 'acp-codex', { connectionId: 'new', commands: [{ name: 'new', description: '' }] })
+    else if (action === 'reset') h.commandStore.clearAll()
+    else h.commandStore.clearSession('s-1')
+    gate.resolve()
+    const menu = await pending
+    expect(h.commandStore.get('s-1', 'acp-codex').directory?.connectionId).toBe(action === 'live' ? 'new' : undefined)
+    expect(menu.map((r) => r.name)).not.toContain('old')
+    if (action === 'live') expect(menu.map((r) => r.name)).toContain('new')
+  })
+
+  it('keeps a replacement session independent of a retired publisher and its disposer', () => {
+    const off: Array<() => void> = []
+    const scope = () => ({ effect: (setup: () => () => void) => off.push(setup()) })
+    let current = scope()
+    const store = new AcpSessionCommandStore(() => current)
+    const old = store.publisher('s', 'p')
+    old({ connectionId: 'first', commands: [] })
+    current = scope()
+    const fresh = store.publisher('s', 'p')
+    expect(store.get('s', 'p').settled).toBe(false)
+    fresh({ connectionId: 'second', commands: [] })
+    old(undefined)
+    off[0]!()
+    expect(store.get('s', 'p').directory?.connectionId).toBe('second')
+    off[1]!()
+    expect(store.get('s', 'p').settled).toBe(false)
   })
 
   it('notifies a live menu when only kind or skill origin changes on the same connection', () => {

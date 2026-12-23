@@ -47,6 +47,7 @@ export interface AccountQuotaController {
   subscribe(listener: () => void): () => void
   activate(): void
   syncTargets(targets: readonly AccountQuotaTarget[]): void
+  expire(): void
   refresh(target: AccountQuotaTarget): void
   refreshAll(targets: readonly AccountQuotaTarget[]): void
   dispose(): void
@@ -68,7 +69,7 @@ function isReusableSnapshot(view: AcpAccountUsageView | null | undefined, provid
 
 /**
  * Mount- and click-driven quota loader for Settings -> Account & Balance.
- * Never schedules background timers or window focus polling.
+ * Local expiration can hide stale data, but never schedules a new query.
  */
 export function createAccountQuotaController(readAccountUsage: AcpSectionWire['accountUsage']): AccountQuotaController {
   const entries = new Map<string, AccountQuotaEntry>()
@@ -77,7 +78,21 @@ export function createAccountQuotaController(readAccountUsage: AcpSectionWire['a
   let active = true
   let snapshot: Readonly<Record<string, AccountQuotaEntry>> = {}
 
+  let timer: ReturnType<typeof setTimeout> | undefined
   const publish = () => {
+    clearTimeout(timer)
+    const now = Date.now()
+    let nextExpiry = Infinity
+    for (const [id, entry] of entries) {
+      const view = entry.view
+      if (!view || view.checkedAt === null || !(view.windows.length || view.plan !== null || view.credits !== null))
+        continue
+      const expiry = accountPreviewExpiresAt(view)
+      if (expiry <= now || view.checkedAt > now)
+        entries.set(id, { configKey: entry.configKey, phase: entry.phase === 'reading' ? 'reading' : 'expired' })
+      else nextExpiry = Math.min(nextExpiry, expiry)
+    }
+    if (Number.isFinite(nextExpiry)) timer = setTimeout(publish, nextExpiry - now)
     const next: Record<string, AccountQuotaEntry> = {}
     for (const [id, entry] of entries) next[id] = entry
     snapshot = next
@@ -160,6 +175,9 @@ export function createAccountQuotaController(readAccountUsage: AcpSectionWire['a
         listeners.delete(listener)
       }
     },
+    expire() {
+      if (active) publish()
+    },
     activate() {
       active = true
     },
@@ -190,6 +208,7 @@ export function createAccountQuotaController(readAccountUsage: AcpSectionWire['a
     },
     dispose() {
       active = false
+      clearTimeout(timer)
       for (const id of [...generations.keys()]) bumpGeneration(id)
       entries.clear()
       snapshot = {}
@@ -283,7 +302,13 @@ export function ExternalAgentsQuotaSection({
   useEffect(() => {
     controller.activate()
     controller.syncTargets(targetsRef.current)
+    const page = typeof document === 'undefined' ? undefined : document
+    const resume = () => {
+      if (!page?.hidden) controller.expire()
+    }
+    page?.addEventListener('visibilitychange', resume)
     return () => {
+      page?.removeEventListener('visibilitychange', resume)
       controller.dispose()
     }
   }, [controller])

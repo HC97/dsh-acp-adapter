@@ -790,7 +790,7 @@ async function registerUi(ctx: ClientContext): Promise<void> {
       AcpRecoveryDock,
     ),
   )
-  const sessionCommandStore = new AcpSessionCommandStore()
+  const sessionCommandStore = new AcpSessionCommandStore((id) => sessions.binding(id as SessionId)?.ctx)
   installAcpInputTriggers(ctx, {
     sessions,
     routes: managedRoutes,

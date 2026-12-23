@@ -162,33 +162,45 @@ function normalizeDescription(raw: unknown, fallback: string): string {
   return compact.length > MAX_SKILL_DESCRIPTION_CHARS ? compact.slice(0, MAX_SKILL_DESCRIPTION_CHARS) : compact
 }
 
+// Match rc.4 skill-filesystem boolean spellings without coercing objects.
+function enabledInvocation(value: unknown) {
+  return value === true || value === 1 || (typeof value === 'string' && /^(1|true|yes|on)$/i.test(value))
+}
+
 function parseSkillDirectoryEntry(
   skillDirPath: string,
   fallbackName: string,
   origin: AcpNativeCommandOrigin,
 ): { readonly skill: DiscoveredFilesystemSkill; readonly aliases: readonly string[] } | undefined {
   const skillFile = path.join(skillDirPath, 'SKILL.md')
-  const head = readBoundedPrefix(skillFile, FRONTMATTER_READ_BYTES)
+  const head = readBoundedPrefix(skillFile, FRONTMATTER_READ_BYTES)?.replace(/^\uFEFF/, '')
   if (head === undefined) return undefined
 
   let resolvedName = fallbackName
   let description = fallbackName
   const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(head)
+  // A truncated header may hide an invocation restriction. Only a file
+  // without frontmatter can safely use the folder-name fallback.
+  if (!match && /^---(?:\r?\n|$)/u.test(head)) return undefined
   if (match?.[1] !== undefined) {
     try {
       const parsed = parseYaml(match[1]) as unknown
       if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
         const record = parsed as Record<string, unknown>
-        if (record['user-invocable'] === false || record.userInvocable === false) {
+        if (
+          ['user-invocable', 'userInvocable'].some(
+            (key) => Object.hasOwn(record, key) && !enabledInvocation(record[key]),
+          )
+        ) {
           return undefined
         }
         if (typeof record.name === 'string' && record.name.trim().length > 0) {
           resolvedName = record.name.trim()
         }
         description = normalizeDescription(record.description, resolvedName)
-      }
+      } else return undefined
     } catch {
-      /* tolerate malformed YAML frontmatter and fall back to folder name */
+      return undefined
     }
   }
 

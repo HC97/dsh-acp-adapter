@@ -94,6 +94,7 @@ vi.mock('react', async (importOriginal) => ({
 }))
 
 import {
+  createAccountQuotaController,
   ExternalAgentsQuotaSection,
   installAcpAccountSettingsSection,
   type AcpAccountSettingsDeps,
@@ -245,12 +246,7 @@ describe('AcpAccountSettingsSection', () => {
     ])
     expect(calls.some((call) => call.id === 'codebuddy' || call.id === 'kimi')).toBe(false)
 
-    // No background polling over 30 minutes.
     const callsAfterMount = calls.length
-    await vi.advanceTimersByTimeAsync(30 * 60_000)
-    expect(calls).toHaveLength(callsAfterMount)
-    expect(vi.getTimerCount()).toBe(0)
-
     // Rendered UI displays loaded quota details without "CLI 未提供套餐名称" for Antigravity, with zero undefined component types.
     const mountedTree = render()
     expect(allNodes(mountedTree).every((node) => node.type !== undefined)).toBe(true)
@@ -262,8 +258,16 @@ describe('AcpAccountSettingsSection', () => {
     expect(mountedText).toContain('Gemini · 5 小时')
     expect(mountedText).not.toContain(zh.accountPlanNotReported)
 
+    // Expiry invalidates the UI without starting background requests.
+    await vi.advanceTimersByTimeAsync(30 * 60_000)
+    expect(calls).toHaveLength(callsAfterMount)
+    expect(vi.getTimerCount()).toBe(0)
+    const expired = allText(render())
+    expect(expired).toContain(zh.accountExpired)
+    expect(expired).not.toContain('Gemini · 5 小时')
+
     // Clicking Refresh All triggers refresh=true for all queryable agents.
-    const refreshAllButton = allNodes(mountedTree).find(
+    const refreshAllButton = allNodes(render()).find(
       (node) => node.type === 'Button' && allText(node).includes(zh.externalAgentsQuotaRefreshAll),
     )
     expect(refreshAllButton).toBeDefined()
@@ -308,6 +312,31 @@ describe('AcpAccountSettingsSection', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
+  it('drops the old quota on reset, including during a manual refresh', async () => {
+    const view: AcpAccountUsageView = {
+      provider: 'codex',
+      status: 'ready',
+      checkedAt: Date.now(),
+      credits: null,
+      plan: 'Pro',
+      windows: [{ key: 'primary', minutes: 300, resetsAt: Date.now() + 5000, remainingPercent: 10 }],
+    }
+    const next = Promise.withResolvers<AcpAccountUsageView>()
+    const read = vi.fn().mockResolvedValueOnce(view).mockReturnValueOnce(next.promise)
+    const c = createAccountQuotaController(read)
+    const target = { id: 'one', provider: 'codex', configKey: 'first' } as const
+    c.syncTargets([target])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(c.getSnapshot().one?.view).toEqual(view)
+    c.refresh(target)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(c.getSnapshot().one).toEqual({ configKey: 'first', phase: 'reading' })
+    next.resolve({ ...view, checkedAt: Date.now(), windows: [] })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(c.getSnapshot().one?.view?.plan).toBe('Pro')
+    c.dispose()
+    expect(vi.getTimerCount()).toBe(0)
+  })
   it.each([
     ['zh', zh],
     ['en', en],

@@ -163,6 +163,7 @@ export interface InputTriggerSourceLike {
 }
 
 interface InputTriggerControllerLike {
+  readonly lexiconOffs?: Map<InputTriggerSourceLike, () => void>
   sourceRemoved?(source: InputTriggerSourceLike): void
   sourceAdded?(source: InputTriggerSourceLike): void
   refreshOpenMenu?(): void
@@ -575,60 +576,32 @@ export function installAcpInputTriggers(ctx: ClientContext, deps: AcpInputTrigge
     return resolveRouteWithDefault(sessionId, cachedDefaultProvider)
   }
 
-  const inflightCommandFetches = new Map<string, Promise<AcpNativeCommandDirectory | undefined>>()
-
-  const ensureSessionCommands = async (
-    sessionId: SessionId,
-    provider: string,
-    callerSignal?: AbortSignal,
-  ): Promise<AcpNativeCommandDirectory | undefined> => {
-    // Ensure model/command probe discovery is kicked off for blank conversations.
+  const ensureSessionCommands = (sessionId: SessionId, provider: string, callerSignal?: AbortSignal) => {
     void deps.loadModelCatalog().catch(() => undefined)
-    const cached = deps.commandStore.get(sessionId, provider)
-    if (cached.settled && cached.directory !== undefined) return cached.directory
-
-    const key = `${sessionId}\0${provider}`
-    let shared = inflightCommandFetches.get(key)
-    if (shared === undefined) {
-      shared = (async () => {
+    return deps.commandStore.load(
+      sessionId,
+      provider,
+      async (signal) => {
         const abort = new AbortController()
         const timer = setTimeout(() => abort.abort(), COMMAND_FETCH_TIMEOUT_MS)
+        const lifetime = AbortSignal.any([signal, abort.signal])
         try {
-          const stream = deps.remote.agentSessionFollow({ sessionId, provider }, abort.signal)
+          const stream = deps.remote.agentSessionFollow({ sessionId, provider }, lifetime)
           const iterator = stream[Symbol.asyncIterator]()
           try {
             const first = await iterator.next()
-            if (!first.done) {
-              const directory = first.value.snapshot?.nativeCommands
-              deps.commandStore.publish(sessionId, provider, directory)
-              return directory
-            }
+            lifetime.throwIfAborted()
+            return first.done ? undefined : first.value.snapshot?.nativeCommands
           } finally {
             abort.abort()
             void iterator.return?.().catch(() => undefined)
           }
-        } catch {
-          /* fall back to whatever is already in commandStore */
         } finally {
           clearTimeout(timer)
         }
-        return deps.commandStore.get(sessionId, provider).directory
-      })().finally(() => {
-        if (inflightCommandFetches.get(key) === shared) inflightCommandFetches.delete(key)
-      })
-      inflightCommandFetches.set(key, shared)
-    }
-
-    if (callerSignal === undefined) return await shared
-    if (callerSignal.aborted) return cached.directory
-    return await Promise.race([
-      shared,
-      new Promise<AcpNativeCommandDirectory | undefined>((resolve) => {
-        callerSignal.addEventListener('abort', () => resolve(deps.commandStore.get(sessionId, provider).directory), {
-          once: true,
-        })
-      }),
-    ])
+      },
+      callerSignal,
+    )
   }
 
   const hasExternalCommandSync = (sessionId: SessionId, provider: string, typedLower: string): boolean => {
@@ -696,13 +669,14 @@ export function installAcpInputTriggers(ctx: ClientContext, deps: AcpInputTrigge
       const launcherOnly = isCommandLauncherMenu(session.sessionId)
       const route = await resolveRouteAsync(session.sessionId)
       if (route === undefined) return orig.candidates(session, req)
-      const [dshRows, directory] = await Promise.all([
+      const [dshRows] = await Promise.all([
         orig.candidates(session, { ...req, query: '' }).catch(() => [] as readonly TriggerCandidateLike[]),
         ensureSessionCommands(session.sessionId, route.provider, req.signal),
       ])
       if (req.signal.aborted) return []
+      if (resolveRouteSync(session.sessionId)?.provider !== route.provider) return []
       return buildAcpCommandCandidates({
-        directory,
+        directory: deps.commandStore.get(session.sessionId, route.provider).directory,
         dshRows,
         profileId: route.profileId,
         profile: route.profile,
@@ -798,7 +772,7 @@ export function installAcpInputTriggers(ctx: ClientContext, deps: AcpInputTrigge
     async candidates(session, req) {
       const route = await resolveRouteAsync(session.sessionId)
       if (route === undefined) return orig.candidates(session, req)
-      const [dshSkillRows, directory, hasComputerUse] = await Promise.all([
+      const [dshSkillRows, , hasComputerUse] = await Promise.all([
         isPtc(session.sessionId)
           ? []
           : orig.candidates(session, { ...req, query: '' }).catch(() => [] as readonly TriggerCandidateLike[]),
@@ -828,8 +802,9 @@ export function installAcpInputTriggers(ctx: ClientContext, deps: AcpInputTrigge
         const cua = fresh?.ok && fresh.value?.skills.find((item) => item.name === 'computer-use')
         if (cua) rows = [...rows, { name: cua.name, description: cua.description }]
       }
+      if (resolveRouteSync(session.sessionId)?.provider !== route.provider) return []
       return buildAcpSkillCandidates({
-        directory,
+        directory: deps.commandStore.get(session.sessionId, route.provider).directory,
         dshSkillRows: rows,
         profileId: route.profileId,
         profile: route.profile,
@@ -899,15 +874,22 @@ export function installAcpInputTriggers(ctx: ClientContext, deps: AcpInputTrigge
       return undefined
     }
 
-    const activeWrappers = new Map<InputTriggerSourceLike, InputTriggerSourceLike>()
+    const restorers = new Map<InputTriggerSourceLike, () => void>()
     const controllers = (): readonly InputTriggerControllerLike[] =>
       live?.controllers?.values === undefined ? [] : [...live.controllers.values]
 
-    const replaceInControllers = (from: InputTriggerSourceLike, to: InputTriggerSourceLike): void => {
+    const rebindLexicon = (source: InputTriggerSourceLike): void => {
       for (const controller of controllers()) {
         try {
-          controller.sourceRemoved?.(from)
-          controller.sourceAdded?.(to)
+          // rc.4 sourceRemoved also dismisses the only group of an open +
+          // menu. The source stays registered, so just renew its subscription.
+          const offs = controller.lexiconOffs
+          if (offs instanceof Map && controller.sourceAdded) {
+            const off = offs.get(source)
+            offs.delete(source)
+            off?.()
+          } else controller.sourceRemoved?.(source)
+          controller.sourceAdded?.(source)
           controller.refreshOpenMenu?.()
         } catch {
           /* isolate controller refresh errors */
@@ -925,30 +907,61 @@ export function installAcpInputTriggers(ctx: ClientContext, deps: AcpInputTrigge
       }
     }
 
-    for (let index = 0; index < sources.length; index++) {
-      const orig = sources[index]!
-      const wrapped = wrapIfTarget(orig)
-      if (wrapped === undefined) continue
-      sources[index] = wrapped
-      activeWrappers.set(wrapped, orig)
-      replaceInControllers(orig, wrapped)
+    // rc.4 unregisters by source identity. Decorate only methods, never replace a
+    // registered object. Restore only our own descriptors when another plugin intervened.
+    const decorate = (src: InputTriggerSourceLike) => {
+      if (restorers.has(src)) return
+      const original = { ...src }
+      const wrapped = wrapIfTarget(original)
+      if (!wrapped) return
+      const undo: Array<() => void> = []
+      const restore = () => {
+        for (const fn of undo) fn()
+        restorers.delete(src)
+      }
+      try {
+        for (const key of Object.keys(wrapped) as (keyof InputTriggerSourceLike)[]) {
+          const method = wrapped[key]
+          if (typeof method !== 'function' || method === original[key]) continue
+          const prior = Object.getOwnPropertyDescriptor(src, key)
+          Object.defineProperty(src, key, { value: method, writable: true, configurable: true, enumerable: true })
+          undo.push(() => {
+            if (src[key] !== method) return
+            if (prior) Object.defineProperty(src, key, prior)
+            else Reflect.deleteProperty(src, key)
+          })
+        }
+      } catch {
+        restore()
+        return
+      }
+      restorers.set(src, restore)
+      return restore
     }
+    for (const src of sources) if (decorate(src)) rebindLexicon(src)
 
-    const origRegisterSource = service.registerSource.bind(service)
+    const origRegisterSource = service.registerSource
+    const previous = Object.getOwnPropertyDescriptor(service, 'registerSource')
     const patchedRegisterSource = (src: InputTriggerSourceLike): (() => void) => {
-      const wrapped = wrapIfTarget(src)
-      if (wrapped === undefined) return origRegisterSource(src)
-      activeWrappers.set(wrapped, src)
-      const unregister = origRegisterSource(wrapped)
-      return () => {
-        activeWrappers.delete(wrapped)
-        unregister()
+      const restore = decorate(src)
+      try {
+        const unregister = origRegisterSource.call(service, src)
+        return () => {
+          try {
+            unregister()
+          } finally {
+            restore?.()
+          }
+        }
+      } catch (error) {
+        restore?.()
+        throw error
       }
     }
     try {
-      ;(service as { registerSource: typeof patchedRegisterSource }).registerSource = patchedRegisterSource
+      service.registerSource = patchedRegisterSource
     } catch {
-      /* read-only proxy fallback: already-registered sources remain wrapped in live.sources */
+      // A read-only proxy still permits decorating existing mutable sources.
     }
 
     const invalidateCua = (): void => {
@@ -971,20 +984,18 @@ export function installAcpInputTriggers(ctx: ClientContext, deps: AcpInputTrigge
         offReset()
         offCommands()
         try {
-          if ((service as { registerSource: unknown }).registerSource === patchedRegisterSource) {
-            ;(service as { registerSource: typeof origRegisterSource }).registerSource = origRegisterSource
+          if (Object.getOwnPropertyDescriptor(service, 'registerSource')?.value === patchedRegisterSource) {
+            if (previous) Object.defineProperty(service, 'registerSource', previous)
+            else Reflect.deleteProperty(service, 'registerSource')
           }
         } catch {
-          /* ignore */
+          /* read-only proxy */
         }
-        for (const [wrapped, orig] of activeWrappers.entries()) {
-          const at = sources.indexOf(wrapped)
-          if (at >= 0) {
-            sources[at] = orig
-            replaceInControllers(wrapped, orig)
-          }
+        for (const [src, restore] of restorers) {
+          restore()
+          if (sources.includes(src)) rebindLexicon(src)
         }
-        activeWrappers.clear()
+        deps.commandStore.clearAll()
       },
       'dsh-acp: input trigger integration',
     )

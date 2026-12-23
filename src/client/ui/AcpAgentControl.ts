@@ -130,6 +130,7 @@ export function AcpAgentControl({
     if (selectedProvider === undefined || sessionId === undefined) return
     const abort = new AbortController()
     viewSignal.current = abort
+    const publishCommands = commandStore?.publisher(sessionId, selectedProvider)
     const stream = agentSessionStream(
       remote,
       streamFactory,
@@ -146,9 +147,9 @@ export function AcpAgentControl({
         )
           finishFirstTurnIntent(intentKey, pending)
         if (value === null) {
-          commandStore?.publish(sessionId, selectedProvider, undefined)
+          publishCommands?.(undefined)
         } else if (value.sessionId === sessionId && `acp-${value.profileId}` === selectedProvider) {
-          commandStore?.publish(sessionId, selectedProvider, value.nativeCommands)
+          publishCommands?.(value.nativeCommands)
         }
         setSnapshot(value)
         setError(null)
