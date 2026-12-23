@@ -44,7 +44,7 @@ import {
   writeDevinLiveCredentials,
 } from './devin-live-auth.ts'
 import { DEVIN_LIVE_BUNDLES, devinLiveProfilePatch } from './devin-live-profile.ts'
-import { assertDevinLiveCatalog } from './devin-live-catalog.ts'
+import { assertNativeDevinCatalog } from './devin-live-catalog.ts'
 import type {} from '@deepseek-ai/dsh-permission-presets'
 import type {} from '@deepseek-ai/dsh-settings'
 import { projectToolSchema } from '@deepseek-ai/dsh-tools'
@@ -908,7 +908,7 @@ try {
       const tool = projectToolSchema(definition, false)
       return { name: tool.name, schema: tool.parameters }
     })
-    assertDevinLiveCatalog(catalog, catalog)
+    assertNativeDevinCatalog(catalog)
   }
   traceEvent('phase/completed', { phaseCode: 'NATIVE_CATALOG_VERIFIED' })
   const membersByLead = new Map<SessionId, SessionId>()

@@ -17,6 +17,7 @@ import { PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
 import type { PtcRunRequest } from '@deepseek-ai/dsh-ptc-runtime'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { createDshToolBridge, createDshToolBridgeKey } from '../../../src/host/tools/bridge.ts'
+import { createFixtureToolBridge, createFixtureToolBridgeKey } from '../../support/fixture-tool-lease.ts'
 import { installStepToolAdmissions } from '../../../src/host/tools/step-tool-admissions.ts'
 import type { AcpMcpLease } from '../../../src/runtime/session/mcp-lease.ts'
 import type { CreateElicitationRequest } from '@agentclientprotocol/sdk'
@@ -79,7 +80,7 @@ async function fixture(mode: 'native' | 'ptc' = 'native') {
       ? ctx.tools.setRoot(new NativeRoot.NativeToolRegistry())
       : new PtcToolRegistry(ctx, { name: 'run_code' }).mountRoot()
   const readAdmission = installStepToolAdmissions(ctx)
-  const key = createDshToolBridgeKey(readAdmission)
+  const key = createFixtureToolBridgeKey(readAdmission)
   const registry = new AgentToolRegistry()
   ctx.tools.include(registry)
   const execute = vi.fn(async () => 'ran')
@@ -108,7 +109,7 @@ async function fixture(mode: 'native' | 'ptc' = 'native') {
   const agent = await ctx.agentLoop.create(SessionId(`step-${mode}`), { provider: 'bridge-step', model: 'fixture' })
   registry.set(agent, ['conditional'])
   const connect = async (options: GenerateOptions, wireProfile?: string) => {
-    const lease = await createDshToolBridge(
+    const lease = await createFixtureToolBridge(
       ctx,
       agent.id,
       { mcpCapabilities: { http: true } },
@@ -148,6 +149,28 @@ async function fixture(mode: 'native' | 'ptc' = 'native') {
 }
 
 describe('Host admission reaches the MCP executor', () => {
+  it('withholds PTC from ACP even when all optional supplements are enabled', async () => {
+    const f = await fixture('ptc')
+    const readPolicy = () => ({
+      runtime: 'codex' as const,
+      createAgentSessionEnabled: true,
+      supportsSessionFork: true,
+      supplements: { schedule: true, cordisInspect: true },
+    })
+    const key = createDshToolBridgeKey(f.readAdmission)
+    const inspect = vi.fn(async (options: GenerateOptions) => {
+      expect(options.tools?.map((t) => t.name)).toEqual(['run_code'])
+      expect(key(f.ctx, f.agent.id, options.tools, readPolicy)).toBeUndefined()
+      expect(
+        await createDshToolBridge(f.ctx, f.agent.id, {}, 'codex', options.tools, f.readAdmission, readPolicy),
+      ).toBeUndefined()
+    })
+    f.adapter.run = inspect
+    await f.send()
+    expect(inspect).toHaveBeenCalledOnce()
+    expect(f.execute).not.toHaveBeenCalled()
+  })
+
   it.each(['native', 'ptc'] as const)(
     'borrows the exact %s step admission without repeating conditions or restarting a stable directory',
     async (mode) => {

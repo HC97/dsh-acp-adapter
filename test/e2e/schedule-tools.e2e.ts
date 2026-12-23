@@ -1,4 +1,4 @@
-import { projectToolSchema } from '@deepseek-ai/dsh-tools'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import type {} from '@deepseek-ai/dsh-schedule'
 import type {} from '@deepseek-ai/dsh-agent-team'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
@@ -27,6 +27,7 @@ async function setup() {
     const fixtureLog = join(ownedHost.workspaceCwd, 'schedule-agent.jsonl')
     const activeDueFile = join(ownedHost.workspaceCwd, 'schedule-active-due')
     await ownedHost.ctx.settings.replace('dsh-acp-adapter', {
+      acpSupplements: { schedule: true },
       agents: {
         devin: {
           name: 'ACP Schedule fixture',
@@ -292,13 +293,29 @@ it('preserves a pending Schedule task when the native plugin is disabled and rem
     const { createDshToolBridge } = (await host.ctx.loader.import(
       pathToFileURL(join(installedAdapterDirectory, 'lib/host/tools/bridge.js')).href,
     )) as typeof import('../../src/host/tools/bridge.ts')
+    const toolStep = ToolStep.capture(host.ctx.tools, lead)
+    const admission = {
+      agent: lead,
+      toolStep,
+      turn: 0,
+      step: 0,
+      signal: new AbortController().signal,
+      isActive: () => true,
+    }
     const lease = required(
       await createDshToolBridge(
         host.ctx,
         recoverySessionId,
         { mcpCapabilities: { http: true } },
         'devin',
-        host.ctx.tools.getAll(lead).map((tool) => projectToolSchema(tool, false)),
+        toolStep.declarations,
+        () => admission,
+        () => ({
+          runtime: 'devin',
+          supportsSessionFork: false,
+          supplements: { schedule: true, cordisInspect: false },
+          createAgentSessionEnabled: false,
+        }),
       ),
     )
     const client = new Client({ name: 'schedule-remount-e2e', version: '1' })

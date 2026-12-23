@@ -417,19 +417,20 @@ describe('bridgeDefinitions and hot-refresh key integration with supplement poli
     })
     const step = ToolStep.capture(ctx.tools, agent)
     const schemas: readonly ToolSchema[] = step.declarations
-    const keyOf = createDshToolBridgeKey(() => ({
+    const readAdmission = () => ({
       agent,
       toolStep: step,
       signal: new AbortController().signal,
       turn: 1,
       step: 1,
       isActive: () => true,
-    }))
+    })
+    const keyOf = createDshToolBridgeKey(readAdmission)
 
     let policy = makePolicy({ runtime: 'antigravity', supportsSessionFork: false })
     const readPolicy = () => policy
 
-    const agyBase = bridgeDefinitions(ctx, agent.id, schemas, undefined, readPolicy)
+    const agyBase = bridgeDefinitions(ctx, agent.id, schemas, readAdmission, readPolicy)
     expect([...agyBase!.definitions.keys()].sort()).toEqual(['mcp__playwright__click', 'present', 'skill'])
     const keyBase = keyOf(ctx, agent.id, schemas, readPolicy)
 
@@ -442,7 +443,7 @@ describe('bridgeDefinitions and hot-refresh key integration with supplement poli
       runtime: 'antigravity',
       supplements: resolveAcpSupplements({ schedule: true }),
     })
-    const agySchedule = bridgeDefinitions(ctx, agent.id, schemas, undefined, readPolicy)
+    const agySchedule = bridgeDefinitions(ctx, agent.id, schemas, readAdmission, readPolicy)
     expect([...agySchedule!.definitions.keys()].sort()).toEqual([
       'mcp__playwright__click',
       'present',
@@ -455,7 +456,7 @@ describe('bridgeDefinitions and hot-refresh key integration with supplement poli
 
     // Switching to Codex with fork support exposes web_fetch and enter_worktree
     policy = makePolicy({ runtime: 'codex', supportsSessionFork: true })
-    const codexFork = bridgeDefinitions(ctx, agent.id, schemas, undefined, readPolicy)
+    const codexFork = bridgeDefinitions(ctx, agent.id, schemas, readAdmission, readPolicy)
     expect([...codexFork!.definitions.keys()].sort()).toEqual([
       'enter_worktree',
       'mcp__playwright__click',

@@ -35,13 +35,17 @@ describe('ACP supplement MCP bridge enforcement', () => {
     await ctx.plugin(AgentLoop)
 
     let nativeSource = false
+    let probe: (() => Promise<void>) | undefined
     ctx.provide(
       'skills' as never,
       {
-        list: async () => [
-          { name: 'dsh-doc', source: 'builtin' },
-          { name: 'custom-host-skill', source: nativeSource ? 'project-agents' : 'builtin' },
-        ],
+        list: async () => {
+          await probe?.()
+          return [
+            { name: 'dsh-doc', source: 'builtin' },
+            { name: 'custom-host-skill', source: nativeSource ? 'project-agents' : 'builtin' },
+          ]
+        },
       } as never,
     )
     const skillExecute = vi.fn(async (args: { name: string }) => `loaded:${args.name}`)
@@ -54,7 +58,15 @@ describe('ACP supplement MCP bridge enforcement', () => {
         execute: (args) => skillExecute(args as { name: string }),
       }),
     )
+    const connectors = Array.from({ length: 100 }, (_, i) => 'mcp__example__item' + i)
     for (const name of [
+      ...connectors,
+      'send_message',
+      'wait_agent',
+      'write',
+      'edit',
+      'apply_patch',
+      'read_image',
       'present',
       'bash',
       'cordis_inspect',
@@ -105,7 +117,7 @@ describe('ACP supplement MCP bridge enforcement', () => {
       supplements: resolveAcpSupplements(),
       createAgentSessionEnabled: false,
     }
-    const readPolicy = () => policy
+    const readPolicy = vi.fn(() => policy)
 
     const openClient = async () => {
       const lease = (await createDshToolBridge(
@@ -128,9 +140,29 @@ describe('ACP supplement MCP bridge enforcement', () => {
     }
 
     // 1. Default AGY lease: bash/document_convert/enter_worktree hidden; skill("office") blocked
+    const missing = undefined as never
+    for (const [admission, policy] of [
+      [missing, readPolicy],
+      [readAdmission, missing],
+    ] as const) {
+      await expect(
+        createDshToolBridge(ctx, agent.id, {}, 'antigravity', step.declarations, admission, policy),
+      ).rejects.toThrow('ACP_BRIDGE_POLICY_REQUIRED')
+    }
+    const wrongOwner = { ...admission, agent: { ...agent } as typeof agent }
+    expect(
+      await createDshToolBridge(ctx, agent.id, {}, 'antigravity', step.declarations, () => wrongOwner, readPolicy),
+    ).toBeUndefined()
     const first = await openClient()
+    readPolicy.mockClear()
     const listed1 = (await first.client.listTools()).tools.map((tool) => tool.name).sort()
-    expect(listed1).toEqual(['cua_run_code', 'mcp__playwright__open', 'present', 'skill'])
+    expect(listed1).toEqual([...connectors, 'cua_run_code', 'mcp__playwright__open', 'present', 'skill'].sort())
+
+    expect(listed1).toHaveLength(104)
+    expect(readPolicy).toHaveBeenCalledTimes(1)
+    readPolicy.mockClear()
+    expect(first.lease.needsRefresh?.()).toBe(false)
+    expect(readPolicy).toHaveBeenCalledTimes(1)
 
     const blockedOffice = await first.client.callTool({ name: 'skill', arguments: { name: 'office' } })
     expect(blockedOffice.isError).toBe(true)
@@ -167,17 +199,30 @@ describe('ACP supplement MCP bridge enforcement', () => {
     // 3. Refreshed lease exposes cordis_inspect and permits skill("dsh-doc")
     const second = await openClient()
     const listed2 = (await second.client.listTools()).tools.map((tool) => tool.name).sort()
-    expect(listed2).toEqual(['cordis_inspect', 'mcp__playwright__open', 'present', 'skill'])
+    expect(listed2).toEqual([...connectors, 'cordis_inspect', 'mcp__playwright__open', 'present', 'skill'].sort())
 
     const okDoc = await second.client.callTool({ name: 'skill', arguments: { name: 'dsh-doc' } })
     expect(okDoc.isError).not.toBe(true)
     expect(skillExecute).toHaveBeenCalledWith({ name: 'dsh-doc' })
 
+    // An async skill lookup may settle after the setting changes.
+    const gate = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    probe = () => {
+      started.resolve()
+      return gate.promise
+    }
+    skillExecute.mockClear()
+    const delayed = second.client.callTool({ name: 'skill', arguments: { name: 'dsh-doc' } })
+    await started.promise
     // 4. Turning dsh-doc back OFF revokes cordis_inspect live on the running lease
     policy = { ...policy, supplements: resolveAcpSupplements() }
+    gate.resolve()
+    expect((await delayed).isError).toBe(true)
+    expect(skillExecute).not.toHaveBeenCalled()
     expect(second.lease.needsRefresh?.()).toBe(true)
     const listedAfterDisable = (await second.client.listTools()).tools.map((tool) => tool.name).sort()
-    expect(listedAfterDisable).toEqual(['mcp__playwright__open', 'present', 'skill'])
+    expect(listedAfterDisable).toEqual([...connectors, 'mcp__playwright__open', 'present', 'skill'].sort())
     const rejectedDoc = await second.client.callTool({ name: 'cordis_inspect', arguments: {} })
     expect(rejectedDoc.isError).toBe(true)
   })

@@ -1,7 +1,6 @@
-import { randomBytes, randomUUID } from 'node:crypto'
-import { createServer } from 'node:http'
+import { listenForToolRequests } from './bridge-transport.ts'
+import { randomUUID } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
-import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import type * as acp from '@agentclientprotocol/sdk'
 import type { ToolSchema } from '@deepseek-ai/dsh-llm'
@@ -12,12 +11,9 @@ import {
   ToolBatchExecutionError,
   ToolRegistryUnavailableError,
   type ToolBatchResult,
-  type ToolDefinition,
   type ToolExecutionResult,
 } from '@deepseek-ai/dsh-tools'
 import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
-import { NodeStreamableHTTPServerTransport } from '@modelcontextprotocol/node'
-import { Server } from '@modelcontextprotocol/server'
 import { antigravityToolIdentity } from '../../agents/antigravity.ts'
 import { codeBuddyConflictsWithTool, exactCodeBuddyDeferredArguments } from '../../agents/codebuddy.ts'
 import { codexConflictsWithTool, exactCodexMcpArguments } from '../../agents/codex.ts'
@@ -28,7 +24,7 @@ import type {
   LiveDiagnosticTool,
   LiveDiagnosticTrace,
 } from '../../contract/live-diagnostic-trace.ts'
-import { hostToolMcpAnnotations } from '../../contract/supplements.ts'
+import { hostToolMcpAnnotations, isInteractiveSupplement } from '../../contract/supplements.ts'
 import { toolFilesRecord } from '../../contract/tool-files.ts'
 import { createAcpLogger } from '../../domain/observability/logging.ts'
 import { uniqueOpenCodeProjectTools } from '../../runtime/process/opencode-project-permissions.ts'
@@ -36,7 +32,7 @@ import { waitWithin } from '../../runtime/process/timeout.ts'
 import { AcpHostSettlementError, type AcpMcpLease } from '../../runtime/session/mcp-lease.ts'
 import { generatedContextBlock } from '../../runtime/text-block-boundary.ts'
 import type {} from '../composition/live-diagnostics.ts'
-import { bridgeDefinitions, bridgeInstructions } from './bridge-catalog.ts'
+import { resolveToolDirectory, acpBridgeAccess, type BridgeAccess, bridgeInstructions } from './bridge-catalog.ts'
 import {
   diagnosticErrorKind,
   diagnosticInboxCounts,
@@ -57,13 +53,7 @@ import { dshPatchSyntaxError, hasDynamicToolHost, registersFileTool } from './na
 import { nativeToolProvider } from './native-tool-provider.ts'
 import { isProgramTool, ProgramCallReceipts } from './program-call-receipts.ts'
 import type { ReadStepToolAdmission } from './step-tool-admissions.ts'
-import {
-  ANTIGRAVITY_EAGER_HOST_TOOLS,
-  acpSupplementPolicyKey,
-  blockedAcpSkillReason,
-  isToolAllowedByAcpSupplementPolicy,
-  type ReadAcpSupplementPolicy,
-} from './supplement-policy.ts'
+import { blockedAcpSkillReason, type ReadAcpSupplementPolicy } from './supplement-policy.ts'
 import { toolContent } from './tool-content.ts'
 import { ToolDirectoryOwner } from './tool-directory-owner.ts'
 import { ToolExecutionScheduler } from './tool-execution-scheduler.ts'
@@ -85,12 +75,34 @@ export async function createDshToolBridge(
   ctx: Context,
   sessionId: string,
   capabilities: acp.AgentCapabilities | undefined,
-  wireProfile?: string,
-  schemas?: readonly ToolSchema[],
-  readAdmission?: ReadStepToolAdmission,
-  readSupplementPolicy?: ReadAcpSupplementPolicy,
+  wireProfile: string | undefined,
+  schemas: readonly ToolSchema[] | undefined,
+  readAdmission: ReadStepToolAdmission,
+  readSupplementPolicy: ReadAcpSupplementPolicy,
   readOpenCodeProjectTools?: () => readonly string[],
 ): Promise<AcpMcpLease | undefined> {
+  return openToolLease(
+    ctx,
+    sessionId,
+    capabilities,
+    wireProfile,
+    schemas,
+    acpBridgeAccess(readAdmission, readSupplementPolicy),
+    readOpenCodeProjectTools,
+  )
+}
+
+/** Transport and settlement use a directory policy supplied explicitly by their owner. */
+export async function openToolLease(
+  ctx: Context,
+  sessionId: string,
+  capabilities: acp.AgentCapabilities | undefined,
+  wireProfile: string | undefined,
+  schemas: readonly ToolSchema[] | undefined,
+  access: BridgeAccess,
+  readOpenCodeProjectTools?: () => readonly string[],
+): Promise<AcpMcpLease | undefined> {
+  const { readAdmission, readRules } = access
   const trace = ctx.get('acpLiveDiagnostics', false)
   const liveDiagnosticTraceEnabled = () => trace?.enabled() === true
   const liveDiagnosticId = (kind: string, value: unknown) => trace?.id(kind, value)
@@ -98,20 +110,13 @@ export async function createDshToolBridge(
   const collectLiveDiagnostic = <T>(factory: () => T): T | undefined => trace?.collect(factory)
   const emitLiveDiagnostic = (event: Parameters<LiveDiagnosticTrace['emit']>[0]) => trace?.emit(event)
   const agents = ctx.get('agents', false)
-  const bridge = bridgeDefinitions(
-    ctx,
-    sessionId,
-    schemas,
-    readAdmission,
-    readSupplementPolicy,
-    readOpenCodeProjectTools,
-  )
+  const bridge = resolveToolDirectory(ctx, sessionId, schemas, access, readOpenCodeProjectTools)
   if (bridge === undefined || agents === undefined) return undefined
   const { tools, agent, teamContext, definitions, visible } = bridge
   const hasTeams = teamContext !== undefined && TEAM_TOOLS.some((name) => definitions.has(name))
-  const initialPolicy = readSupplementPolicy?.()
+  const initialPolicy = bridge.supplements
   const omitPromptInstructions =
-    readSupplementPolicy !== undefined &&
+    initialPolicy !== undefined &&
     (NATIVE_MCP_HANDSHAKE_PROFILES.has(wireProfile ?? '') ||
       (wireProfile === undefined && initialPolicy?.nativeMcpHandshake === true))
   const lifetime = new AbortController()
@@ -129,10 +134,7 @@ export async function createDshToolBridge(
     ...(projectGrants.size > 0 && {
       isProjectGrantWithdrawn: (name: string) => projectGrants.has(name) && !bridge.readProjectTools().includes(name),
     }),
-    ...(readSupplementPolicy && {
-      isToolAllowed: (definition: ToolDefinition) =>
-        isToolAllowedByAcpSupplementPolicy(definition.name, readSupplementPolicy()),
-    }),
+    readRules,
     ...(readAdmission === undefined ? {} : { readAdmission }),
     // Cordis service lookup proxies do not establish actual owner identity.
     isConnectionAvailable: () =>
@@ -187,7 +189,6 @@ export async function createDshToolBridge(
 
   const serverName = wireProfile === 'devin' ? 'dsh' : DSH_HOST_MCP_SERVER_NAME
   const fileDiffReceipts = new FileDiffReceipts(serverName)
-  const path = `/${randomBytes(32).toString('hex')}`
   // The connection owns caller identity. Keep native tool names intact so
   // upstream prompts, descriptions and plugin instructions share one contract.
   const scopedInstructions = bridgeInstructions(definitions)
@@ -214,14 +215,10 @@ export async function createDshToolBridge(
     waitCallsWithOtherContent,
   })
 
-  const sessions = new Set<Server>()
   const calls = new Set<Promise<unknown>>()
   const waitForAcceptedCalls = async (): Promise<void> => {
     while (calls.size > 0) await Promise.allSettled([...calls])
   }
-  // MCP GET streams can stay open indefinitely. Only admitted POST response
-  // tails carry a request result that must drain before transport disposal.
-  const responseTails = new Set<Promise<void>>()
   const executionScheduler = new ToolExecutionScheduler()
   // Legacy cancellation is a separate stateless HTTP request handled by another Server instance.
   // Keep only active lease-local calls here so that notification can reach the executing request.
@@ -234,10 +231,10 @@ export async function createDshToolBridge(
   const cancelWithdrawnToolCalls = (): void => {
     queueMicrotask(() => {
       if (lifetime.signal.aborted) return
-      const livePolicy = readSupplementPolicy?.()
+      const livePolicy = readRules()
       for (const [name, running] of callsByTool) {
         try {
-          const policyAllowed = livePolicy === undefined || isToolAllowedByAcpSupplementPolicy(name, livePolicy)
+          const policyAllowed = livePolicy.allows(name)
           if (policyAllowed && tools.get(name, agent) !== undefined) continue
         } catch (error) {
           // Root removal retires the directory, but the Host keeps an accepted batch's root.
@@ -275,685 +272,631 @@ export async function createDshToolBridge(
     await pipelineOwner.dispose()
     return undefined
   }
-  const http = createServer((request, response) => {
-    if (
-      !directory.isLive(false) ||
-      request.url !== path ||
-      request.headers.origin !== undefined ||
-      request.headers.host !== `127.0.0.1:${port}`
-    ) {
-      response.writeHead(403).end()
-      return
-    }
-    if (request.method === 'POST') {
-      let resolve!: () => void
-      const tail = new Promise<void>((done) => {
-        resolve = done
+  const transport = await listenForToolRequests(
+    serverName,
+    scopedInstructions,
+    capabilities,
+    () => directory.isLive(false),
+    (server) => {
+      server.setNotificationHandler('notifications/cancelled', async (notification) => {
+        const requestId = notification.params.requestId
+        if (requestId !== undefined) activeCalls.get(requestId)?.abort()
       })
-      responseTails.add(tail)
-      const settled = (): void => {
-        response.off('finish', settled)
-        response.off('close', settled)
-        responseTails.delete(tail)
-        resolve()
-      }
-      response.once('finish', settled)
-      response.once('close', settled)
-    }
-    const server = new Server(
-      { name: 'DSH tools', version: '1.0.0' },
-      {
-        capabilities: { tools: {} },
-        instructions: scopedInstructions,
-      },
-    )
-    sessions.add(server)
-    server.setNotificationHandler('notifications/cancelled', async (notification) => {
-      const requestId = notification.params.requestId
-      if (requestId !== undefined) activeCalls.get(requestId)?.abort()
-    })
-    server.setRequestHandler('tools/list', async () => {
-      const antigravityPeer =
-        wireProfile === 'antigravity' ||
-        (wireProfile === undefined && readSupplementPolicy?.().runtime === 'antigravity')
-      const tools = [...definitions]
-        .filter(([, definition]) => directory.isDefinitionLive(definition, false))
-        .map(([name]) => {
-          const annotations = hostToolMcpAnnotations(name)
-          return {
-            name,
-            description: visible.get(name)!.description,
-            inputSchema: {
-              ...visible.get(name)!.parameters,
-              type: 'object' as const,
-            },
-            ...(annotations === undefined ? {} : { annotations }),
-            ...(antigravityPeer && ANTIGRAVITY_EAGER_HOST_TOOLS.has(name)
-              ? { _meta: { 'antigravity/alwaysLoad': true } }
-              : {}),
-          }
-        })
-      if (liveDiagnosticTraceEnabled()) {
-        collectLiveDiagnostic(() =>
-          emitLiveDiagnostic({
-            type: 'mcp/tools/list',
-            sessionId: liveDiagnosticId('dsh-session', sessionId) ?? 'unavailable',
-            leaseId: diagnosticLeaseId ?? 'unavailable',
-            toolCount: tools.length,
-            catalogBytes: Buffer.byteLength(JSON.stringify(tools)),
-          }),
-        )
-      }
-      return { tools }
-    })
-    server.setRequestHandler('tools/call', async (request, context) => {
-      const requestId = context.mcpReq.id
-      let diagnosticHandlerBase:
-        | {
-            sessionId: string
-            leaseId: string
-            leasePromptOrdinal: number
-            adapterPromptOrdinal?: number
-            mcpRequestId: string
-            hostCallId?: string
-            tool: LiveDiagnosticTool
-          }
-        | undefined
-      if (requestId === undefined)
-        return { isError: true, content: [{ type: 'text' as const, text: 'ACP_TEAM_REQUEST_ID_MISSING' }] }
-      if (activeCalls.has(requestId)) {
-        if (liveDiagnosticTraceEnabled()) {
-          emitLiveDiagnostic({
-            type: 'mcp/tool/rejected',
-            sessionId: liveDiagnosticId('dsh-session', sessionId) ?? 'unavailable',
-            leaseId: diagnosticLeaseId ?? 'unavailable',
-            leasePromptOrdinal,
-            mcpRequestId: liveDiagnosticId('mcp-request', requestId) ?? 'unavailable',
-            tool: diagnosticTool(request.params.name),
-            argsHmac: 'unavailable',
-            argsBytes: null,
-            argsFingerprintComplete: false,
-            inboxCountStatus: 'unavailable',
-            mcpRequestIdScope: 'lease-local',
-            mcpRequestHistoryTruncated: requestHistoryTruncated,
-            sameArgsAsPreviousToolCall: 'unavailable',
-            idReusedWithinLease: true,
-            transportRetryRelation: 'unavailable',
-            rejectionReason: 'request-id-collision',
+      server.setRequestHandler('tools/list', async () => {
+        const rules = readRules()
+        const antigravityPeer =
+          wireProfile === 'antigravity' || (wireProfile === undefined && rules.supplements?.runtime === 'antigravity')
+        const tools = [...definitions]
+          .filter(([, definition]) => directory.isDefinitionLive(definition, false, rules))
+          .map(([name]) => {
+            const annotations = hostToolMcpAnnotations(name)
+            return {
+              name,
+              description: visible.get(name)!.description,
+              inputSchema: {
+                ...visible.get(name)!.parameters,
+                type: 'object' as const,
+              },
+              ...(annotations === undefined ? {} : { annotations }),
+              ...(antigravityPeer && isInteractiveSupplement(name)
+                ? { _meta: { 'antigravity/alwaysLoad': true } }
+                : {}),
+            }
           })
+        if (liveDiagnosticTraceEnabled()) {
+          collectLiveDiagnostic(() =>
+            emitLiveDiagnostic({
+              type: 'mcp/tools/list',
+              sessionId: liveDiagnosticId('dsh-session', sessionId) ?? 'unavailable',
+              leaseId: diagnosticLeaseId ?? 'unavailable',
+              toolCount: tools.length,
+              catalogBytes: Buffer.byteLength(JSON.stringify(tools)),
+            }),
+          )
         }
-        return {
-          isError: true,
-          content: [{ type: 'text' as const, text: 'ACP_TEAM_REQUEST_ID_COLLISION' }],
+        return { tools }
+      })
+      server.setRequestHandler('tools/call', async (request, context) => {
+        const requestId = context.mcpReq.id
+        let diagnosticHandlerBase:
+          | {
+              sessionId: string
+              leaseId: string
+              leasePromptOrdinal: number
+              adapterPromptOrdinal?: number
+              mcpRequestId: string
+              hostCallId?: string
+              tool: LiveDiagnosticTool
+            }
+          | undefined
+        if (requestId === undefined)
+          return { isError: true, content: [{ type: 'text' as const, text: 'ACP_TEAM_REQUEST_ID_MISSING' }] }
+        if (activeCalls.has(requestId)) {
+          if (liveDiagnosticTraceEnabled()) {
+            emitLiveDiagnostic({
+              type: 'mcp/tool/rejected',
+              sessionId: liveDiagnosticId('dsh-session', sessionId) ?? 'unavailable',
+              leaseId: diagnosticLeaseId ?? 'unavailable',
+              leasePromptOrdinal,
+              mcpRequestId: liveDiagnosticId('mcp-request', requestId) ?? 'unavailable',
+              tool: diagnosticTool(request.params.name),
+              argsHmac: 'unavailable',
+              argsBytes: null,
+              argsFingerprintComplete: false,
+              inboxCountStatus: 'unavailable',
+              mcpRequestIdScope: 'lease-local',
+              mcpRequestHistoryTruncated: requestHistoryTruncated,
+              sameArgsAsPreviousToolCall: 'unavailable',
+              idReusedWithinLease: true,
+              transportRetryRelation: 'unavailable',
+              rejectionReason: 'request-id-collision',
+            })
+          }
+          return {
+            isError: true,
+            content: [{ type: 'text' as const, text: 'ACP_TEAM_REQUEST_ID_COLLISION' }],
+          }
         }
-      }
-      const cancellation = new AbortController()
-      activeCalls.set(requestId, cancellation)
-      const callPrompt = promptExecution
-      if (callPrompt === undefined || !callPrompt.accepting) {
-        activeCalls.delete(requestId)
-        return { isError: true, content: [{ type: 'text' as const, text: 'ACP_TEAM_PROMPT_INACTIVE' }] }
-      }
-      const callAdmission = readAdmission?.(agent)
-      const sameAdmission = () =>
-        readAdmission === undefined || (readAdmission(agent) === callAdmission && callAdmission?.isActive() === true)
-      const callRecord: ToolCallRecord = {}
-      callPrompt.calls.add(callRecord)
-      const call = (async () => {
-        const definition = definitions.get(request.params.name)
-        if (!directory.isLive() || !sameAdmission() || directory.prompt === undefined || directory.prompt.aborted)
-          throw new Error('ACP_TEAM_PROMPT_INACTIVE')
-        if (definition === undefined || !directory.isDefinitionLive(definition))
-          throw new Error('ACP_TEAM_TOOL_UNAVAILABLE')
-        const args = request.params.arguments ?? {}
-        const skillBlock = () =>
-          definition.name === 'skill' && readSupplementPolicy
-            ? blockedAcpSkillReason(args.name, readSupplementPolicy(), {
+        const cancellation = new AbortController()
+        activeCalls.set(requestId, cancellation)
+        const callPrompt = promptExecution
+        if (callPrompt === undefined || !callPrompt.accepting) {
+          activeCalls.delete(requestId)
+          return { isError: true, content: [{ type: 'text' as const, text: 'ACP_TEAM_PROMPT_INACTIVE' }] }
+        }
+        const callAdmission = readAdmission?.(agent)
+        const sameAdmission = () =>
+          readAdmission === undefined || (readAdmission(agent) === callAdmission && callAdmission?.isActive() === true)
+        const callRecord: ToolCallRecord = {}
+        callPrompt.calls.add(callRecord)
+        const call = (async () => {
+          const definition = definitions.get(request.params.name)
+          if (!directory.isLive() || !sameAdmission() || directory.prompt === undefined || directory.prompt.aborted)
+            throw new Error('ACP_TEAM_PROMPT_INACTIVE')
+          if (definition === undefined || !directory.isDefinitionLive(definition))
+            throw new Error('ACP_TEAM_TOOL_UNAVAILABLE')
+          const args = request.params.arguments ?? {}
+          const skillBlock = () => {
+            if (definition.name !== 'skill') return
+            const policy = readRules().supplements
+            if (policy)
+              return blockedAcpSkillReason(args.name, policy, {
                 has(name) {
                   const paired = definitions.get(name)
                   return paired !== undefined && directory.isDefinitionLive(paired)
                 },
               })
-            : undefined
-        const blocked = skillBlock()
-        if (blocked) return { isError: true, content: [{ type: 'text' as const, text: blocked }] }
-        const running = callsByTool.get(definition.name) ?? new Set()
-        callsByTool.set(definition.name, running.add(cancellation))
-        const membership = definition.name === 'send_message' ? teamContext?.membership() : undefined
-        const membershipRole = membership?.role
-        const membershipId = membership?.id
-        const membershipRoot = membership?.root
-        const executedPrompt = directory.prompt
-        const executedGeneration = directory.generation
-        const hostCallId = `acp-team-${randomUUID()}`
-        const dispatchSignal = AbortSignal.any([
-          lifetime.signal,
-          executedPrompt,
-          callPrompt.queueAbort.signal,
-          context.mcpReq.signal,
-          cancellation.signal,
-        ])
-        const bodySignal = AbortSignal.any([
-          lifetime.signal,
-          ...(callPrompt.bodySignal === undefined ? [] : [callPrompt.bodySignal]),
-          context.mcpReq.signal,
-          cancellation.signal,
-        ])
-        let releaseExecution: (() => void) | undefined
-        try {
-          const diagnosticEnabled = liveDiagnosticTraceEnabled()
-          const diagnosticSessionId = diagnosticEnabled
-            ? (liveDiagnosticId('dsh-session', sessionId) ?? 'unavailable')
-            : 'unavailable'
-          const diagnosticMcpRequestId = diagnosticEnabled
-            ? (liveDiagnosticId('mcp-request', requestId) ?? 'unavailable')
-            : 'unavailable'
-          const diagnosticHostCallId = diagnosticEnabled
-            ? (liveDiagnosticId('host-call', hostCallId) ?? 'unavailable')
-            : 'unavailable'
-          const diagnosticArgs = diagnosticEnabled ? liveDiagnosticFingerprint('mcp-tool-arguments', args) : undefined
-          const rawMessage =
-            diagnosticEnabled && definition.name === 'send_message'
-              ? collectLiveDiagnostic(() => args.message)
-              : undefined
-          const diagnosticBody =
-            diagnosticEnabled && typeof rawMessage === 'string'
-              ? liveDiagnosticFingerprint('team-message-body', rawMessage)
-              : undefined
-          const idReusedWithinLease =
-            diagnosticEnabled && !requestHistoryTruncated ? (seenRequestIds?.has(requestId) ?? false) : undefined
-          if (diagnosticEnabled) {
-            seenRequestIds ??= new Set()
-            seenRequestIds.add(requestId)
-            if (seenRequestIds.size > 4096) {
-              const first = seenRequestIds.values().next().value
-              if (first !== undefined) seenRequestIds.delete(first)
-              requestHistoryTruncated = true
-            }
           }
-          if (diagnosticEnabled) previousArgsByTool ??= new Map()
-          const argsFingerprint =
-            diagnosticArgs?.complete === true && /^h:[a-f0-9]{24}$/.test(diagnosticArgs.hmac)
-              ? diagnosticArgs.hmac
-              : undefined
-          const previousFingerprint = previousArgsByTool?.get(definition.name)
-          const sameArgsAsPreviousToolCall: 'same' | 'different' | 'unavailable' =
-            argsFingerprint === undefined
-              ? 'unavailable'
-              : previousFingerprint === undefined
-                ? 'unavailable'
-                : previousFingerprint === argsFingerprint
-                  ? 'same'
-                  : 'different'
-          if (diagnosticEnabled) previousArgsByTool?.set(definition.name, argsFingerprint)
-          let diagnosticTargetRole: LiveDiagnosticTargetRole | undefined
-          if (diagnosticEnabled && definition.name === 'send_message') {
-            try {
-              diagnosticTargetRole = teamContext?.isLeadReference(args.agent) === true ? 'lead' : 'unknown'
-            } catch {
-              diagnosticTargetRole = 'unknown'
-            }
-          }
-          releaseExecution = await executionScheduler.acquire(
-            () =>
-              executionPipeline.executionMode({
-                callId: hostCallId as never,
-                name: definition.name,
-                arguments: args,
-                agent,
-                ...(callAdmission === undefined ? {} : { toolStep: callAdmission.toolStep }),
-                signal: dispatchSignal,
-              }).kind,
-            dispatchSignal,
-          )
-          if (
-            releaseExecution === undefined ||
-            dispatchSignal.aborted ||
-            !callPrompt.accepting ||
-            directory.prompt !== executedPrompt ||
-            directory.generation !== executedGeneration ||
-            !sameAdmission() ||
-            !directory.isLive()
-          ) {
-            // The request was admitted to this prompt but never crossed the
-            // Host ToolRuntime boundary. A natural terminal must report this
-            // known non-execution rather than treating it as settled success.
-            callRecord.abortedBeforeDispatch = true
-            throw new Error('ACP_TEAM_PROMPT_INACTIVE')
-          }
-          const runtime = readSupplementPolicy?.().runtime
-          const hostOwnsSource =
-            definition.name !== 'skill' ||
-            (runtime !== 'codex' && runtime !== 'antigravity') ||
-            (typeof args.name === 'string' && (await isCurrentHostSkill(ctx, agent, args.name, dispatchSignal)))
-          if (
-            !hostOwnsSource ||
-            skillBlock() ||
-            !directory.isDefinitionLive(definition) ||
-            dispatchSignal.aborted ||
-            !sameAdmission()
-          ) {
-            // Replaced or revoked while queued: a known non-execution of this tool only.
-            callRecord.abortedBeforeDispatch = true
-            throw new Error('ACP_TEAM_TOOL_UNAVAILABLE')
-          }
-          const inboxCounts = diagnosticEnabled ? diagnosticInboxCounts(agent) : undefined
-          const diagnosticBase =
-            diagnosticEnabled && diagnosticLeaseId !== undefined && diagnosticArgs !== undefined
-              ? {
-                  sessionId: diagnosticSessionId,
-                  leaseId: diagnosticLeaseId,
-                  leasePromptOrdinal,
-                  ...(adapterPromptOrdinal === undefined ? {} : { adapterPromptOrdinal }),
-                  mcpRequestId: diagnosticMcpRequestId,
-                  hostCallId: diagnosticHostCallId,
-                  tool: diagnosticTool(definition.name),
-                  ...(diagnosticTargetRole === undefined ? {} : { targetRole: diagnosticTargetRole }),
-                  argsHmac: diagnosticArgs.hmac,
-                  argsBytes: diagnosticArgs.bytes,
-                  argsFingerprintComplete: diagnosticArgs.complete,
-                  ...(diagnosticBody === undefined
-                    ? {}
-                    : {
-                        bodyHmac: diagnosticBody.hmac,
-                        bodyBytes: diagnosticBody.bytes,
-                        bodyFingerprintComplete: diagnosticBody.complete,
-                      }),
-                  ...(inboxCounts ?? {}),
-                  inboxCountStatus: inboxCounts === undefined ? ('unavailable' as const) : ('available' as const),
-                  inboxSnapshotStage:
-                    inboxCounts === undefined ? ('unavailable' as const) : ('before-host-call' as const),
-                  mcpRequestIdScope: 'lease-local' as const,
-                  mcpRequestIdStatus: 'available' as const,
-                  modelToolCallIdStatus: 'unavailable' as const,
-                  clientReceiptStatus: 'unavailable' as const,
-                  transportRetryRelation: 'unavailable' as const,
-                  ...(idReusedWithinLease === undefined ? {} : { idReusedWithinLease }),
-                  mcpRequestHistoryTruncated: requestHistoryTruncated,
-                  sameArgsAsPreviousToolCall,
-                }
-              : undefined
-          if (diagnosticBase !== undefined) diagnosticHandlerBase = diagnosticBase
-          const queuedTeamMessage = definition.name === 'wait_agent' && agent.inbox.nextStep.some(isPendingPeerMessage)
-          if (queuedTeamMessage) {
-            if (callPrompt.handoff !== 'concluded') callPrompt.handoff = 'yield'
-            const text = DEFERRED_WAIT_TEXT
-            if (diagnosticEnabled && diagnosticBase !== undefined) {
-              // This is an MCP-level deferred error, not a Host call; omit hostCallId and host-execute events.
-              const { hostCallId: notExecutedHostCall, ...withoutHostCall } = diagnosticBase
-              void notExecutedHostCall
-              const queuedCounts = collectLiveDiagnostic(() => diagnosticInboxCounts(agent))
-              emitLiveDiagnostic({
-                type: 'mcp-handler/returned',
-                ...withoutHostCall,
-                ...(queuedCounts ?? {}),
-                inboxCountStatus: queuedCounts === undefined ? 'unavailable' : 'available',
-                inboxSnapshotStage: queuedCounts === undefined ? 'unavailable' : 'before-host-call',
-                resultStatus: 'error',
-                handlerIsError: true,
-              })
-            }
-            const receipt = wireProfile === 'codex' ? deferredWaitReceipts.issue() : undefined
-            return {
-              isError: true,
-              content: [{ type: 'text' as const, text }],
-              ...(receipt === undefined ? {} : { _meta: receipt }),
-            }
-          }
-          const dispatchStartedAt = performance.now()
-          let cancellationObserved = false
-          const onDispatchAbort = (): void => {
-            if (!diagnosticEnabled || diagnosticBase === undefined || cancellationObserved) return
-            cancellationObserved = true
-            emitLiveDiagnostic({
-              type: 'mcp/tool/cancelled',
-              ...diagnosticBase,
-              durationMs: Math.max(0, Math.round(performance.now() - dispatchStartedAt)),
-              resultStatus: 'cancelled',
-            })
-          }
-          if (diagnosticEnabled && diagnosticBase !== undefined) {
-            emitLiveDiagnostic({ type: 'host-execute/start', ...diagnosticBase })
-            bodySignal.addEventListener('abort', onDispatchAbort, { once: true })
-            if (bodySignal.aborted) onDispatchAbort()
-          }
-          // Only the Host program scope can produce DSH PTC child events.
-          const programTool = isProgramTool(definition.name) ? definition.name : undefined
-          const programStart = programTool && callAdmission ? agent.session.seq : undefined
-          let result: ToolExecutionResult
-          let batch: ToolBatchResult
+          const blocked = skillBlock()
+          if (blocked) return { isError: true, content: [{ type: 'text' as const, text: blocked }] }
+          const running = callsByTool.get(definition.name) ?? new Set()
+          callsByTool.set(definition.name, running.add(cancellation))
+          const membership = definition.name === 'send_message' ? teamContext?.membership() : undefined
+          const membershipRole = membership?.role
+          const membershipId = membership?.id
+          const membershipRoot = membership?.root
+          const executedPrompt = directory.prompt
+          const executedGeneration = directory.generation
+          const hostCallId = `acp-team-${randomUUID()}`
+          const dispatchSignal = AbortSignal.any([
+            lifetime.signal,
+            executedPrompt,
+            callPrompt.queueAbort.signal,
+            context.mcpReq.signal,
+            cancellation.signal,
+          ])
+          const bodySignal = AbortSignal.any([
+            lifetime.signal,
+            ...(callPrompt.bodySignal === undefined ? [] : [callPrompt.bodySignal]),
+            context.mcpReq.signal,
+            cancellation.signal,
+          ])
+          let releaseExecution: (() => void) | undefined
           try {
-            batch = await agents.withInitiator(agent, () =>
-              tools.execute({
-                calls: [
-                  {
-                    type: 'tool-call',
-                    id: hostCallId as never,
-                    name: definition.name,
-                    arguments: JSON.stringify(args),
-                  },
-                ],
-                agent,
-                ...(callAdmission === undefined ? {} : { toolStep: callAdmission.toolStep }),
-                signal: bodySignal,
-              }),
-            )
-            if (batch.results.length !== 1 || batch.results[0]?.callId !== hostCallId) {
-              throw new ToolBatchExecutionError(new Error('ACP_HOST_TOOL_RESULT_MISMATCH'), batch)
+            const diagnosticEnabled = liveDiagnosticTraceEnabled()
+            const diagnosticSessionId = diagnosticEnabled
+              ? (liveDiagnosticId('dsh-session', sessionId) ?? 'unavailable')
+              : 'unavailable'
+            const diagnosticMcpRequestId = diagnosticEnabled
+              ? (liveDiagnosticId('mcp-request', requestId) ?? 'unavailable')
+              : 'unavailable'
+            const diagnosticHostCallId = diagnosticEnabled
+              ? (liveDiagnosticId('host-call', hostCallId) ?? 'unavailable')
+              : 'unavailable'
+            const diagnosticArgs = diagnosticEnabled ? liveDiagnosticFingerprint('mcp-tool-arguments', args) : undefined
+            const rawMessage =
+              diagnosticEnabled && definition.name === 'send_message'
+                ? collectLiveDiagnostic(() => args.message)
+                : undefined
+            const diagnosticBody =
+              diagnosticEnabled && typeof rawMessage === 'string'
+                ? liveDiagnosticFingerprint('team-message-body', rawMessage)
+                : undefined
+            const idReusedWithinLease =
+              diagnosticEnabled && !requestHistoryTruncated ? (seenRequestIds?.has(requestId) ?? false) : undefined
+            if (diagnosticEnabled) {
+              seenRequestIds ??= new Set()
+              seenRequestIds.add(requestId)
+              if (seenRequestIds.size > 4096) {
+                const first = seenRequestIds.values().next().value
+                if (first !== undefined) seenRequestIds.delete(first)
+                requestHistoryTruncated = true
+              }
             }
-            result = batch.results[0].result
-            if (!result.isError && !bodySignal.aborted && sameAdmission() && directory.isDefinitionLive(definition)) {
-              if (callAdmission && directory.prompt === executedPrompt)
-                revisitForgePanel(ctx, agent, definition, args.command, result, bodySignal)
-            }
-            if (toolErrorInfoCode(result.error) === TOOL_ABORTED_BEFORE_DISPATCH)
-              callRecord.abortedBeforeDispatch = true
-            if (diagnosticEnabled && diagnosticBase !== undefined) {
-              const diagnosticOutcome = collectLiveDiagnostic(() => ({
-                hostResultIsError: result.isError === true,
-                errorKind: diagnosticErrorKind(result.error, trace),
-              }))
-              emitLiveDiagnostic({
-                type: 'host-execute/settled',
-                ...diagnosticBase,
-                durationMs: Math.max(0, Math.round(performance.now() - dispatchStartedAt)),
-                ...(diagnosticOutcome === undefined
-                  ? { resultStatus: 'unknown' as const }
-                  : {
-                      resultStatus: diagnosticOutcome.hostResultIsError ? ('error' as const) : ('success' as const),
-                      hostResultIsError: diagnosticOutcome.hostResultIsError,
-                      ...(diagnosticOutcome.errorKind === undefined ? {} : { errorKind: diagnosticOutcome.errorKind }),
-                    }),
-              })
-            }
-          } catch (error) {
-            if (error instanceof ToolBatchExecutionError) {
-              // The wrapper's message is fixed; only its cause names the failure.
+            if (diagnosticEnabled) previousArgsByTool ??= new Map()
+            const argsFingerprint =
+              diagnosticArgs?.complete === true && /^h:[a-f0-9]{24}$/.test(diagnosticArgs.hmac)
+                ? diagnosticArgs.hmac
+                : undefined
+            const previousFingerprint = previousArgsByTool?.get(definition.name)
+            const sameArgsAsPreviousToolCall: 'same' | 'different' | 'unavailable' =
+              argsFingerprint === undefined
+                ? 'unavailable'
+                : previousFingerprint === undefined
+                  ? 'unavailable'
+                  : previousFingerprint === argsFingerprint
+                    ? 'same'
+                    : 'different'
+            if (diagnosticEnabled) previousArgsByTool?.set(definition.name, argsFingerprint)
+            let diagnosticTargetRole: LiveDiagnosticTargetRole | undefined
+            if (diagnosticEnabled && definition.name === 'send_message') {
               try {
-                if (ctx.logger !== undefined)
-                  createAcpLogger(ctx.logger).warn(`dsh-acp: ${toolFailureText(error)}`, {
-                    dshSessionId: sessionId,
-                    operation: 'tool-execute',
-                    result: 'batch-failed',
-                  })
+                diagnosticTargetRole = teamContext?.isLeadReference(args.agent) === true ? 'lead' : 'unknown'
               } catch {
-                // Logging cannot change the settlement of an accepted call.
+                diagnosticTargetRole = 'unknown'
               }
-              callPrompt.batchFailed = true
-              callPrompt.accepting = false
-              callPrompt.queueAbort.abort(error)
-              await feedback.injectFeedback(error.partial.additionalContexts, callPrompt)
+            }
+            releaseExecution = await executionScheduler.acquire(
+              () =>
+                executionPipeline.executionMode({
+                  callId: hostCallId as never,
+                  name: definition.name,
+                  arguments: args,
+                  agent,
+                  ...(callAdmission === undefined ? {} : { toolStep: callAdmission.toolStep }),
+                  signal: dispatchSignal,
+                }).kind,
+              dispatchSignal,
+            )
+            if (
+              releaseExecution === undefined ||
+              dispatchSignal.aborted ||
+              !callPrompt.accepting ||
+              directory.prompt !== executedPrompt ||
+              directory.generation !== executedGeneration ||
+              !sameAdmission() ||
+              !directory.isLive()
+            ) {
+              // The request was admitted to this prompt but never crossed the
+              // Host ToolRuntime boundary. A natural terminal must report this
+              // known non-execution rather than treating it as settled success.
+              callRecord.abortedBeforeDispatch = true
+              throw new Error('ACP_TEAM_PROMPT_INACTIVE')
+            }
+            const runtime = definition.name === 'skill' ? readRules().supplements?.runtime : undefined
+            const hostOwnsSource =
+              definition.name !== 'skill' ||
+              (runtime !== 'codex' && runtime !== 'antigravity') ||
+              (typeof args.name === 'string' && (await isCurrentHostSkill(ctx, agent, args.name, dispatchSignal)))
+            if (
+              !hostOwnsSource ||
+              skillBlock() ||
+              !directory.isDefinitionLive(definition) ||
+              dispatchSignal.aborted ||
+              !sameAdmission()
+            ) {
+              // Replaced or revoked while queued: a known non-execution of this tool only.
+              callRecord.abortedBeforeDispatch = true
+              throw new Error('ACP_TEAM_TOOL_UNAVAILABLE')
+            }
+            const inboxCounts = diagnosticEnabled ? diagnosticInboxCounts(agent) : undefined
+            const diagnosticBase =
+              diagnosticEnabled && diagnosticLeaseId !== undefined && diagnosticArgs !== undefined
+                ? {
+                    sessionId: diagnosticSessionId,
+                    leaseId: diagnosticLeaseId,
+                    leasePromptOrdinal,
+                    ...(adapterPromptOrdinal === undefined ? {} : { adapterPromptOrdinal }),
+                    mcpRequestId: diagnosticMcpRequestId,
+                    hostCallId: diagnosticHostCallId,
+                    tool: diagnosticTool(definition.name),
+                    ...(diagnosticTargetRole === undefined ? {} : { targetRole: diagnosticTargetRole }),
+                    argsHmac: diagnosticArgs.hmac,
+                    argsBytes: diagnosticArgs.bytes,
+                    argsFingerprintComplete: diagnosticArgs.complete,
+                    ...(diagnosticBody === undefined
+                      ? {}
+                      : {
+                          bodyHmac: diagnosticBody.hmac,
+                          bodyBytes: diagnosticBody.bytes,
+                          bodyFingerprintComplete: diagnosticBody.complete,
+                        }),
+                    ...(inboxCounts ?? {}),
+                    inboxCountStatus: inboxCounts === undefined ? ('unavailable' as const) : ('available' as const),
+                    inboxSnapshotStage:
+                      inboxCounts === undefined ? ('unavailable' as const) : ('before-host-call' as const),
+                    mcpRequestIdScope: 'lease-local' as const,
+                    mcpRequestIdStatus: 'available' as const,
+                    modelToolCallIdStatus: 'unavailable' as const,
+                    clientReceiptStatus: 'unavailable' as const,
+                    transportRetryRelation: 'unavailable' as const,
+                    ...(idReusedWithinLease === undefined ? {} : { idReusedWithinLease }),
+                    mcpRequestHistoryTruncated: requestHistoryTruncated,
+                    sameArgsAsPreviousToolCall,
+                  }
+                : undefined
+            if (diagnosticBase !== undefined) diagnosticHandlerBase = diagnosticBase
+            const queuedTeamMessage =
+              definition.name === 'wait_agent' && agent.inbox.nextStep.some(isPendingPeerMessage)
+            if (queuedTeamMessage) {
+              if (callPrompt.handoff !== 'concluded') callPrompt.handoff = 'yield'
+              const text = DEFERRED_WAIT_TEXT
+              if (diagnosticEnabled && diagnosticBase !== undefined) {
+                // This is an MCP-level deferred error, not a Host call; omit hostCallId and host-execute events.
+                const { hostCallId: notExecutedHostCall, ...withoutHostCall } = diagnosticBase
+                void notExecutedHostCall
+                const queuedCounts = collectLiveDiagnostic(() => diagnosticInboxCounts(agent))
+                emitLiveDiagnostic({
+                  type: 'mcp-handler/returned',
+                  ...withoutHostCall,
+                  ...(queuedCounts ?? {}),
+                  inboxCountStatus: queuedCounts === undefined ? 'unavailable' : 'available',
+                  inboxSnapshotStage: queuedCounts === undefined ? 'unavailable' : 'before-host-call',
+                  resultStatus: 'error',
+                  handlerIsError: true,
+                })
+              }
+              const receipt = wireProfile === 'codex' ? deferredWaitReceipts.issue() : undefined
+              return {
+                isError: true,
+                content: [{ type: 'text' as const, text }],
+                ...(receipt === undefined ? {} : { _meta: receipt }),
+              }
+            }
+            const dispatchStartedAt = performance.now()
+            let cancellationObserved = false
+            const onDispatchAbort = (): void => {
+              if (!diagnosticEnabled || diagnosticBase === undefined || cancellationObserved) return
+              cancellationObserved = true
+              emitLiveDiagnostic({
+                type: 'mcp/tool/cancelled',
+                ...diagnosticBase,
+                durationMs: Math.max(0, Math.round(performance.now() - dispatchStartedAt)),
+                resultStatus: 'cancelled',
+              })
             }
             if (diagnosticEnabled && diagnosticBase !== undefined) {
-              const errorKind = collectLiveDiagnostic(() => diagnosticErrorKind(error, trace))
-              emitLiveDiagnostic({
-                type: 'host-execute/settled',
-                ...diagnosticBase,
-                durationMs: Math.max(0, Math.round(performance.now() - dispatchStartedAt)),
-                resultStatus: 'error',
-                ...(errorKind === undefined ? {} : { errorKind }),
-              })
+              emitLiveDiagnostic({ type: 'host-execute/start', ...diagnosticBase })
+              bodySignal.addEventListener('abort', onDispatchAbort, { once: true })
+              if (bodySignal.aborted) onDispatchAbort()
             }
-            throw error
-          } finally {
-            bodySignal.removeEventListener('abort', onDispatchAbort)
-          }
-          const additionalContexts = batch.additionalContexts
-          if (additionalContexts.length > 0 && !(await feedback.injectFeedback(additionalContexts, callPrompt)))
-            throw new AcpHostSettlementError('ACP_HOST_FEEDBACK_COMMIT_FAILED', {
-              remoteOutcomeKnown: callPrompt.remoteOutcomeKnown,
-            })
-          const content = await toolContent(
-            result.content,
-            bodySignal,
-            capabilities?.promptCapabilities?.image === true,
-            ctx.get('attachments', false),
-          )
-          if (
-            result.isError !== true &&
-            executedPrompt !== undefined &&
-            !executedPrompt.aborted &&
-            !bodySignal.aborted &&
-            !context.mcpReq.signal.aborted &&
-            !cancellation.signal.aborted &&
-            directory.prompt === executedPrompt &&
-            directory.generation === executedGeneration &&
-            sameAdmission() &&
-            directory.isLive()
-          )
-            onSuccessfulToolResult?.()
-          const currentMembership = teamContext?.membership()
-          if (
-            definition.name === 'send_message' &&
-            teamContext?.isLeadReference(args.agent) === true &&
-            typeof args.message === 'string' &&
-            args.message.trim().length > 0 &&
-            result.isError !== true &&
-            membershipRole === 'teammate' &&
-            currentMembership?.role === 'teammate' &&
-            currentMembership.id === membershipId &&
-            currentMembership.root === membershipRoot &&
-            executedPrompt !== undefined &&
-            !executedPrompt.aborted &&
-            !context.mcpReq.signal.aborted &&
-            !cancellation.signal.aborted &&
-            directory.prompt === executedPrompt &&
-            directory.generation === executedGeneration &&
-            sameAdmission() &&
-            directory.isLive()
-          ) {
-            onTeamReport?.()
-          }
-          if (
-            result.isError !== true &&
-            batch.concluded &&
-            executedPrompt !== undefined &&
-            !executedPrompt.aborted &&
-            !context.mcpReq.signal.aborted &&
-            !cancellation.signal.aborted &&
-            directory.prompt === executedPrompt &&
-            directory.generation === executedGeneration &&
-            sameAdmission() &&
-            directory.isLive()
-          )
-            onTurnConcluded?.()
-          // A tool can fold queued input into its result. Read the native inbox at return time,
-          // after async content conversion, and only retract guidance issued by this prompt.
-          const nextStep = agent.inbox.nextStep
-          const shouldYield = !batch.concluded && callPrompt.handoff !== 'concluded' && nextStep.length > 0
-          const repeatToolReminderPending =
-            shouldYield &&
-            additionalContexts.some(
-              (context) =>
-                hasSourceKind(context, 'repeat-tool-reminder') && nextStep.some((message) => message.id === context.id),
-            )
-          if (batch.concluded) {
-            callPrompt.handoff = 'concluded'
-            content.push({
-              type: 'text',
-              text: generatedContextBlock(
-                'This DSH tool requests the end of the current turn. Finish this ACP response now without further tool calls.',
-              ),
-            })
-          } else if (shouldYield) {
-            callPrompt.handoff = 'yield'
-            content.push({
-              type: 'text',
-              text: generatedContextBlock(
-                repeatToolReminderPending
-                  ? 'DSH has queued feedback because this tool was repeated. Stop repeating the tool call and end this ACP response now so DSH can deliver the pending feedback. Then continue based on that feedback.'
-                  : 'DSH has queued input for your next step. End this ACP response now with a brief progress update, without a final answer; DSH will deliver the pending input and continue the turn.',
-              ),
-            })
-          } else if (callPrompt.handoff === 'yield') {
-            callPrompt.handoff = 'none'
-            content.push({
-              type: 'text',
-              text: generatedContextBlock(
-                'DSH no longer has queued input for this step. Continue any unfinished work in this ACP response.',
-              ),
-            })
-          }
-          if (diagnosticEnabled && diagnosticBase !== undefined)
-            collectLiveDiagnostic(() => {
-              const returnInbox = diagnosticInboxCounts(agent)
-              let repeatReminderContextCount = 0
-              for (const additionalContext of additionalContexts) {
-                if (hasSourceKind(additionalContext, 'repeat-tool-reminder')) repeatReminderContextCount += 1
-              }
-              const handlerIsError = result.isError === true
-              emitLiveDiagnostic({
-                type: 'mcp-handler/returned',
-                ...diagnosticBase,
-                ...(returnInbox ?? {}),
-                inboxCountStatus: returnInbox === undefined ? ('unavailable' as const) : ('available' as const),
-                inboxSnapshotStage: returnInbox === undefined ? ('unavailable' as const) : ('handler-return' as const),
-                additionalContextsCount: additionalContexts.length,
-                repeatReminderContextCount,
-                pendingYieldAppended: shouldYield && !repeatToolReminderPending,
-                concludesTurnReminderAppended: batch.concluded,
-                durationMs: Math.max(0, Math.round(performance.now() - dispatchStartedAt)),
-                handlerIsError,
-                resultStatus: handlerIsError ? 'error' : 'success',
-              })
-            })
-          // PTC already committed its children to the DSH session. Writing a root
-          // tool/result here would also insert an unmatched tool response into
-          // model history. Send only an opaque receipt, and let the existing
-          // ACP display row own these children if the peer echoes the receipt.
-          const programEvents =
-            programStart === undefined ? undefined : await agent.session.readEvents(programStart).catch(() => undefined)
-          let fileMeta: Record<string, string> | undefined
-          if (
-            callAdmission &&
-            directory.prompt === executedPrompt &&
-            sameAdmission() &&
-            (programEvents || ['write', 'edit', 'apply_patch'].includes(definition.name)) &&
-            !bodySignal.aborted &&
-            directory.isDefinitionLive(definition) &&
-            !hasDynamicToolHost(definition) &&
-            agent.session.header.origin !== 'subagent' &&
-            !agent.session.header.delegationDepth
-          ) {
+            // Only the Host program scope can produce DSH PTC child events.
+            const programTool = isProgramTool(definition.name) ? definition.name : undefined
+            const programStart = programTool && callAdmission ? agent.session.seq : undefined
+            let result: ToolExecutionResult
+            let batch: ToolBatchResult
             try {
-              const workspace = ctx.get('workingDirectory', false)?.get(agent.session)
-              const files =
-                workspace &&
-                confirmedToolFiles(callAdmission.turn, workspace, definition.name, result, hostCallId, programEvents)
-              if (files) appendPluginRecord(agent.session, toolFilesRecord, files)
-              const name = definition.name
-              if (
-                workspace &&
-                files &&
-                !executedPrompt.aborted &&
-                result.isError === false &&
-                (name === 'edit' || name === 'write') &&
-                nativeToolProvider(ctx, agent, definition, '@deepseek-ai/dsh-tool-fs', (owner) =>
-                  registersFileTool(owner, name),
-                )
+              batch = await agents.withInitiator(agent, () =>
+                tools.execute({
+                  calls: [
+                    {
+                      type: 'tool-call',
+                      id: hostCallId as never,
+                      name: definition.name,
+                      arguments: JSON.stringify(args),
+                    },
+                  ],
+                  agent,
+                  ...(callAdmission === undefined ? {} : { toolStep: callAdmission.toolStep }),
+                  signal: bodySignal,
+                }),
               )
-                fileMeta = fileDiffReceipts.issue(workspace, name, args, result.meta, content, result.value)
-            } catch {
-              // A display failure must never invite a retry of a committed write.
+              if (batch.results.length !== 1 || batch.results[0]?.callId !== hostCallId) {
+                throw new ToolBatchExecutionError(new Error('ACP_HOST_TOOL_RESULT_MISMATCH'), batch)
+              }
+              result = batch.results[0].result
+              if (!result.isError && !bodySignal.aborted && sameAdmission() && directory.isDefinitionLive(definition)) {
+                if (callAdmission && directory.prompt === executedPrompt)
+                  revisitForgePanel(ctx, agent, definition, args.command, result, bodySignal)
+              }
+              if (toolErrorInfoCode(result.error) === TOOL_ABORTED_BEFORE_DISPATCH)
+                callRecord.abortedBeforeDispatch = true
+              if (diagnosticEnabled && diagnosticBase !== undefined) {
+                const diagnosticOutcome = collectLiveDiagnostic(() => ({
+                  hostResultIsError: result.isError === true,
+                  errorKind: diagnosticErrorKind(result.error, trace),
+                }))
+                emitLiveDiagnostic({
+                  type: 'host-execute/settled',
+                  ...diagnosticBase,
+                  durationMs: Math.max(0, Math.round(performance.now() - dispatchStartedAt)),
+                  ...(diagnosticOutcome === undefined
+                    ? { resultStatus: 'unknown' as const }
+                    : {
+                        resultStatus: diagnosticOutcome.hostResultIsError ? ('error' as const) : ('success' as const),
+                        hostResultIsError: diagnosticOutcome.hostResultIsError,
+                        ...(diagnosticOutcome.errorKind === undefined
+                          ? {}
+                          : { errorKind: diagnosticOutcome.errorKind }),
+                      }),
+                })
+              }
+            } catch (error) {
+              if (error instanceof ToolBatchExecutionError) {
+                // The wrapper's message is fixed; only its cause names the failure.
+                try {
+                  if (ctx.logger !== undefined)
+                    createAcpLogger(ctx.logger).warn(`dsh-acp: ${toolFailureText(error)}`, {
+                      dshSessionId: sessionId,
+                      operation: 'tool-execute',
+                      result: 'batch-failed',
+                    })
+                } catch {
+                  // Logging cannot change the settlement of an accepted call.
+                }
+                callPrompt.batchFailed = true
+                callPrompt.accepting = false
+                callPrompt.queueAbort.abort(error)
+                await feedback.injectFeedback(error.partial.additionalContexts, callPrompt)
+              }
+              if (diagnosticEnabled && diagnosticBase !== undefined) {
+                const errorKind = collectLiveDiagnostic(() => diagnosticErrorKind(error, trace))
+                emitLiveDiagnostic({
+                  type: 'host-execute/settled',
+                  ...diagnosticBase,
+                  durationMs: Math.max(0, Math.round(performance.now() - dispatchStartedAt)),
+                  resultStatus: 'error',
+                  ...(errorKind === undefined ? {} : { errorKind }),
+                })
+              }
+              throw error
+            } finally {
+              bodySignal.removeEventListener('abort', onDispatchAbort)
             }
+            const additionalContexts = batch.additionalContexts
+            if (additionalContexts.length > 0 && !(await feedback.injectFeedback(additionalContexts, callPrompt)))
+              throw new AcpHostSettlementError('ACP_HOST_FEEDBACK_COMMIT_FAILED', {
+                remoteOutcomeKnown: callPrompt.remoteOutcomeKnown,
+              })
+            const content = await toolContent(
+              result.content,
+              bodySignal,
+              capabilities?.promptCapabilities?.image === true,
+              ctx.get('attachments', false),
+            )
+            if (
+              result.isError !== true &&
+              executedPrompt !== undefined &&
+              !executedPrompt.aborted &&
+              !bodySignal.aborted &&
+              !context.mcpReq.signal.aborted &&
+              !cancellation.signal.aborted &&
+              directory.prompt === executedPrompt &&
+              directory.generation === executedGeneration &&
+              sameAdmission() &&
+              directory.isLive()
+            )
+              onSuccessfulToolResult?.()
+            const currentMembership = teamContext?.membership()
+            if (
+              definition.name === 'send_message' &&
+              teamContext?.isLeadReference(args.agent) === true &&
+              typeof args.message === 'string' &&
+              args.message.trim().length > 0 &&
+              result.isError !== true &&
+              membershipRole === 'teammate' &&
+              currentMembership?.role === 'teammate' &&
+              currentMembership.id === membershipId &&
+              currentMembership.root === membershipRoot &&
+              executedPrompt !== undefined &&
+              !executedPrompt.aborted &&
+              !context.mcpReq.signal.aborted &&
+              !cancellation.signal.aborted &&
+              directory.prompt === executedPrompt &&
+              directory.generation === executedGeneration &&
+              sameAdmission() &&
+              directory.isLive()
+            ) {
+              onTeamReport?.()
+            }
+            if (
+              result.isError !== true &&
+              batch.concluded &&
+              executedPrompt !== undefined &&
+              !executedPrompt.aborted &&
+              !context.mcpReq.signal.aborted &&
+              !cancellation.signal.aborted &&
+              directory.prompt === executedPrompt &&
+              directory.generation === executedGeneration &&
+              sameAdmission() &&
+              directory.isLive()
+            )
+              onTurnConcluded?.()
+            // A tool can fold queued input into its result. Read the native inbox at return time,
+            // after async content conversion, and only retract guidance issued by this prompt.
+            const nextStep = agent.inbox.nextStep
+            const shouldYield = !batch.concluded && callPrompt.handoff !== 'concluded' && nextStep.length > 0
+            const repeatToolReminderPending =
+              shouldYield &&
+              additionalContexts.some(
+                (context) =>
+                  hasSourceKind(context, 'repeat-tool-reminder') &&
+                  nextStep.some((message) => message.id === context.id),
+              )
+            if (batch.concluded) {
+              callPrompt.handoff = 'concluded'
+              content.push({
+                type: 'text',
+                text: generatedContextBlock(
+                  'This DSH tool requests the end of the current turn. Finish this ACP response now without further tool calls.',
+                ),
+              })
+            } else if (shouldYield) {
+              callPrompt.handoff = 'yield'
+              content.push({
+                type: 'text',
+                text: generatedContextBlock(
+                  repeatToolReminderPending
+                    ? 'DSH has queued feedback because this tool was repeated. Stop repeating the tool call and end this ACP response now so DSH can deliver the pending feedback. Then continue based on that feedback.'
+                    : 'DSH has queued input for your next step. End this ACP response now with a brief progress update, without a final answer; DSH will deliver the pending input and continue the turn.',
+                ),
+              })
+            } else if (callPrompt.handoff === 'yield') {
+              callPrompt.handoff = 'none'
+              content.push({
+                type: 'text',
+                text: generatedContextBlock(
+                  'DSH no longer has queued input for this step. Continue any unfinished work in this ACP response.',
+                ),
+              })
+            }
+            if (diagnosticEnabled && diagnosticBase !== undefined)
+              collectLiveDiagnostic(() => {
+                const returnInbox = diagnosticInboxCounts(agent)
+                let repeatReminderContextCount = 0
+                for (const additionalContext of additionalContexts) {
+                  if (hasSourceKind(additionalContext, 'repeat-tool-reminder')) repeatReminderContextCount += 1
+                }
+                const handlerIsError = result.isError === true
+                emitLiveDiagnostic({
+                  type: 'mcp-handler/returned',
+                  ...diagnosticBase,
+                  ...(returnInbox ?? {}),
+                  inboxCountStatus: returnInbox === undefined ? ('unavailable' as const) : ('available' as const),
+                  inboxSnapshotStage:
+                    returnInbox === undefined ? ('unavailable' as const) : ('handler-return' as const),
+                  additionalContextsCount: additionalContexts.length,
+                  repeatReminderContextCount,
+                  pendingYieldAppended: shouldYield && !repeatToolReminderPending,
+                  concludesTurnReminderAppended: batch.concluded,
+                  durationMs: Math.max(0, Math.round(performance.now() - dispatchStartedAt)),
+                  handlerIsError,
+                  resultStatus: handlerIsError ? 'error' : 'success',
+                })
+              })
+            // PTC already committed its children to the DSH session. Writing a root
+            // tool/result here would also insert an unmatched tool response into
+            // model history. Send only an opaque receipt, and let the existing
+            // ACP display row own these children if the peer echoes the receipt.
+            const programEvents =
+              programStart === undefined
+                ? undefined
+                : await agent.session.readEvents(programStart).catch(() => undefined)
+            let fileMeta: Record<string, string> | undefined
+            if (
+              callAdmission &&
+              directory.prompt === executedPrompt &&
+              sameAdmission() &&
+              (programEvents || ['write', 'edit', 'apply_patch'].includes(definition.name)) &&
+              !bodySignal.aborted &&
+              directory.isDefinitionLive(definition) &&
+              !hasDynamicToolHost(definition) &&
+              agent.session.header.origin !== 'subagent' &&
+              !agent.session.header.delegationDepth
+            ) {
+              try {
+                const workspace = ctx.get('workingDirectory', false)?.get(agent.session)
+                const files =
+                  workspace &&
+                  confirmedToolFiles(callAdmission.turn, workspace, definition.name, result, hostCallId, programEvents)
+                if (files) appendPluginRecord(agent.session, toolFilesRecord, files)
+                const name = definition.name
+                if (
+                  workspace &&
+                  files &&
+                  !executedPrompt.aborted &&
+                  result.isError === false &&
+                  (name === 'edit' || name === 'write') &&
+                  nativeToolProvider(ctx, agent, definition, '@deepseek-ai/dsh-tool-fs', (owner) =>
+                    registersFileTool(owner, name),
+                  )
+                )
+                  fileMeta = fileDiffReceipts.issue(workspace, name, args, result.meta, content, result.value)
+              } catch {
+                // A display failure must never invite a retry of a committed write.
+              }
+            }
+            const programMeta =
+              programTool && programEvents && directory.prompt === executedPrompt && sameAdmission()
+                ? programCallReceipts.issue(programTool, hostCallId, programEvents)
+                : undefined
+            const responseMeta = programMeta ?? fileMeta
+            return { content, isError: result.isError, ...(responseMeta && { _meta: responseMeta }) }
+          } finally {
+            releaseExecution?.()
           }
-          const programMeta =
-            programTool && programEvents && directory.prompt === executedPrompt && sameAdmission()
-              ? programCallReceipts.issue(programTool, hostCallId, programEvents)
-              : undefined
-          const responseMeta = programMeta ?? fileMeta
-          return { content, isError: result.isError, ...(responseMeta && { _meta: responseMeta }) }
+        })()
+        callRecord.promise = call
+        calls.add(call)
+        try {
+          return await call
+        } catch (error) {
+          if (liveDiagnosticTraceEnabled() && diagnosticHandlerBase !== undefined) {
+            const errorKind = diagnosticErrorKind(error, trace)
+            emitLiveDiagnostic({
+              type: 'mcp-handler/returned',
+              ...diagnosticHandlerBase,
+              resultStatus: 'error',
+              handlerIsError: true,
+              ...(errorKind === undefined ? {} : { errorKind }),
+            })
+          }
+          return {
+            isError: true,
+            content: [{ type: 'text' as const, text: toolFailureText(error) }],
+          }
         } finally {
-          releaseExecution?.()
+          calls.delete(call)
+          callPrompt.calls.delete(callRecord)
+          if (activeCalls.get(requestId) === cancellation) activeCalls.delete(requestId)
+          callsByTool.get(request.params.name)?.delete(cancellation)
         }
-      })()
-      callRecord.promise = call
-      calls.add(call)
-      try {
-        return await call
-      } catch (error) {
-        if (liveDiagnosticTraceEnabled() && diagnosticHandlerBase !== undefined) {
-          const errorKind = diagnosticErrorKind(error, trace)
-          emitLiveDiagnostic({
-            type: 'mcp-handler/returned',
-            ...diagnosticHandlerBase,
-            resultStatus: 'error',
-            handlerIsError: true,
-            ...(errorKind === undefined ? {} : { errorKind }),
-          })
-        }
-        return {
-          isError: true,
-          content: [{ type: 'text' as const, text: toolFailureText(error) }],
-        }
-      } finally {
-        calls.delete(call)
-        callPrompt.calls.delete(callRecord)
-        if (activeCalls.get(requestId) === cancellation) activeCalls.delete(requestId)
-        callsByTool.get(request.params.name)?.delete(cancellation)
-      }
-    })
-    const transport = new NodeStreamableHTTPServerTransport({ enableJsonResponse: true })
-    response.on('close', () => {
-      sessions.delete(server)
-      void server.close().catch(() => undefined)
-    })
-    void server
-      .connect(transport)
-      .then(() => transport.handleRequest(request, response))
-      .catch(() => {
-        if (!response.headersSent) response.writeHead(500).end()
-        else response.end()
       })
-  })
-  let port = 0
-  await new Promise<void>((resolve, reject) => {
-    http.once('error', reject)
-    http.listen(0, '127.0.0.1', () => {
-      http.off('error', reject)
-      const address = http.address()
-      if (address === null || typeof address === 'string') return reject(new Error('ACP_TEAM_LISTEN_FAILED'))
-      port = address.port
-      resolve()
-    })
-  }).catch(async (error) => {
+    },
+  ).catch(async (error) => {
     await pipelineOwner.dispose()
     throw error
   })
-  const url = `http://127.0.0.1:${port}${path}`
-  const servers: acp.McpServer[] =
-    capabilities?.mcpCapabilities?.http === true
-      ? [{ type: 'http', name: serverName, url, headers: [] }]
-      : [
-          {
-            name: serverName,
-            command: process.execPath,
-            args: [fileURLToPath(new URL('../../runtime/session/team-mcp-stdio.js', import.meta.url))],
-            env: [
-              { name: 'DSH_ACP_TEAM_MCP_URL', value: url },
-              { name: 'ELECTRON_RUN_AS_NODE', value: '1' },
-            ],
-          },
-        ]
   let closing: Promise<void> | undefined
   const listeners: Array<() => unknown> = []
   const lease: AcpMcpLease = {
     signal: lifetime.signal,
     ...(projectGrants.size > 0 && {
-      openCodeProjectToolNames: () =>
-        [...projectGrants].filter((name) => directory.isDefinitionLive(definitions.get(name)!, false)),
+      openCodeProjectToolNames: () => {
+        const rules = readRules()
+        return [...projectGrants].filter((name) => directory.isDefinitionLive(definitions.get(name)!, false, rules))
+      },
     }),
     needsRefresh: () => {
-      if (directory.needsRefresh()) return true
-      if (readSupplementPolicy === undefined) return false
-      return acpSupplementPolicyKey(readSupplementPolicy()) !== bridge.policyKey
+      const rules = readRules()
+      return rules.key !== bridge.policyKey || directory.needsRefresh(rules)
     },
     ...(omitPromptInstructions
       ? { omitPromptInstructions: true }
       : {
           instructions: `Current DSH tools connection: MCP server ${serverName}. ${toolDiscoveryInstructions(wireProfile)} ${scopedInstructions} Keep this address and caller identity within this session.${hasTeams ? ' Agent names resolve within the caller’s subagent tree.' : ''} To yield, give a brief progress update and end your response to receive pending DSH messages.`,
         }),
-    servers,
+    servers: transport.servers,
     ...(diagnosticLeaseId === undefined ? {} : { diagnosticLeaseId }),
     beginPrompt(signal, reportCallback, promptOrdinal, concludedCallback, bodySignal, successfulToolResultCallback) {
       if ([...drainingPrompts].some((scope) => scope.batchFailed))
@@ -1139,13 +1082,7 @@ export async function createDshToolBridge(
         // HTTP responses alive until their handlers have delivered settlement.
         // Destroying sockets first loses the cancellation/result tail even
         // when the native tool has already observed the revoked lifetime.
-        const closed = new Promise<void>((resolve) => {
-          http.close(() => resolve())
-        })
-        await waitWithin(Promise.allSettled([...responseTails]), graceMs)
-        http.closeAllConnections()
-        await waitWithin(closed, graceMs)
-        await waitWithin(Promise.allSettled([...sessions].map((server) => server.close())), graceMs)
+        await transport.close(graceMs)
         await waitWithin(waitForAcceptedCalls(), graceMs)
       })()
       return closing.then(async () => {
@@ -1183,7 +1120,7 @@ export async function createDshToolBridge(
         if (session === agent.session && event.type === 'workspace-root/change') refreshDirectory()
       }),
     )
-  if (readSupplementPolicy !== undefined || projectGrants.size > 0)
+  if (initialPolicy !== undefined || projectGrants.size > 0)
     listeners.push(ctx.on('loader/volatile-update', refreshDirectory))
   listeners.push(
     ctx.on('agent/disposed', ({ agent: disposed }) => {

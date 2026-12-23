@@ -1,3 +1,4 @@
+import { HOST_MCP_RESOURCE_TOOLS } from '../../contract/supplements.ts'
 import type { GenerateOptions, RequestMessage } from '@deepseek-ai/dsh-llm'
 
 export interface HostSystemPromptFilter {
@@ -73,7 +74,7 @@ export function shouldKeepHostSystemSection(
   if (name === 'browser-use:stagehand-native') return hasToolPrefix(allowedTools, 'stagehand_')
   if (name === 'timeline:planning') return hasToolPrefix(allowedTools, 'timeline_')
   if (name === 'mcp-resource-servers') {
-    return hasAnyTool(allowedTools, ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'])
+    return hasAnyTool(allowedTools, [...HOST_MCP_RESOURCE_TOOLS])
   }
 
   if (name.startsWith('tool:')) {

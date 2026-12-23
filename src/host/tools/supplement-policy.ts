@@ -1,10 +1,8 @@
 import { effectiveRuntimeOf, type AcpAgentId, type AcpStubAgentConfig } from '../../contract/agent-config.ts'
 import {
+  supplementGate,
   ACP_AUTO_APPROVE_HOST_SUPPLEMENT_MODES,
-  ACTION_VERIFIED_HOST_SUPPLEMENT_TOOLS,
   ALWAYS_EXCLUDED_ACP_SKILLS,
-  AUTO_APPROVED_VERIFIED_HOST_TOOLS,
-  READ_ONLY_VERIFIED_HOST_SUPPLEMENT_TOOLS,
   excludedAcpBuiltInSkills,
   hasNativeAgentsSkills,
   isActionVerifiedHostSupplementTool,
@@ -17,10 +15,7 @@ import {
 
 export {
   ACP_AUTO_APPROVE_HOST_SUPPLEMENT_MODES,
-  ACTION_VERIFIED_HOST_SUPPLEMENT_TOOLS,
   ALWAYS_EXCLUDED_ACP_SKILLS,
-  AUTO_APPROVED_VERIFIED_HOST_TOOLS,
-  READ_ONLY_VERIFIED_HOST_SUPPLEMENT_TOOLS,
   excludedAcpBuiltInSkills,
   hasNativeAgentsSkills,
   isActionVerifiedHostSupplementTool,
@@ -30,33 +25,7 @@ export {
   type VerifiedHostToolAutoApprovalScope,
 }
 
-/** Layer 1: Always-on DSH host base tools exposed to every ACP route (skill is dynamically gated on hasHostSkills). */
-export const ALWAYS_ON_HOST_TOOLS: ReadonlySet<string> = new Set(['present', 'ask_user_question', 'todo_write'])
-
-/**
- * Lightweight Layer-1 DSH UI and skill tools marked `_meta["antigravity/alwaysLoad"] = true`
- * on Antigravity MCP `tools/list` so `agy 1.6.1+` exposes their schemas eagerly alongside
- * native tools without forcing bulk external `mcp__*` connectors or optional groups eager.
- */
-export const ANTIGRAVITY_EAGER_HOST_TOOLS: ReadonlySet<string> = AUTO_APPROVED_VERIFIED_HOST_TOOLS
-
-/** Layer 1: DSH MCP resource tools registered by @deepseek-ai/dsh-mcp-resources. */
-export const HOST_MCP_RESOURCE_TOOLS: ReadonlySet<string> = new Set([
-  'list_mcp_resources',
-  'list_mcp_resource_templates',
-  'read_mcp_resource',
-])
-
-/** Layer 3A: Persistent schedule supplement tools (gated by acpSupplements.schedule). */
-export const SCHEDULE_SUPPLEMENT_TOOLS: ReadonlySet<string> = new Set([
-  'schedule_create',
-  'schedule_list',
-  'schedule_view',
-  'schedule_edit',
-])
-
-/** Layer 3B: Worktree tools (host plugin + session/fork capability gated). */
-export const WORKTREE_SUPPLEMENT_TOOLS: ReadonlySet<string> = new Set(['enter_worktree', 'exit_worktree'])
+export { HOST_MCP_RESOURCE_TOOLS } from '../../contract/supplements.ts'
 
 /** Runtime and user-configured inputs governing the ACP route-level three-layer tool whitelist. */
 export interface AcpSupplementPolicyState {
@@ -79,7 +48,8 @@ export type ReadAcpSupplementPolicy = () => AcpSupplementPolicyState
  * MCP resource tools. All of them pass through Layer 1 unmodified.
  */
 export function isHostMcpTool(name: string): boolean {
-  return name.startsWith('mcp__') || HOST_MCP_RESOURCE_TOOLS.has(name)
+  const gate = supplementGate(name)
+  return gate === 'connector' || gate === 'resource'
 }
 
 /**
@@ -88,23 +58,28 @@ export function isHostMcpTool(name: string): boolean {
  * so ACP backends keep native priority for file/shell/search/web-search/plan/goal/subagent work.
  */
 export function isToolAllowedByAcpSupplementPolicy(name: string, policy: AcpSupplementPolicyState): boolean {
-  // Layer 1: Always-on host base + dynamically gated skill loader + external MCP connector tools
-  if (ALWAYS_ON_HOST_TOOLS.has(name) || isHostMcpTool(name)) return true
-  if (name === 'skill') return policy.hasHostSkills !== false
-
-  // Layer 2: Automatic backend-gap supplements
-  if (name === 'web_fetch') return policy.runtime !== 'antigravity'
-  // Layer 3A: Plugin-settings optional enhancements (all off by default)
-  if (SCHEDULE_SUPPLEMENT_TOOLS.has(name)) return policy.supplements.schedule
-  if (name === 'cordis_inspect') return policy.supplements.cordisInspect
-
-  // Layer 3B: Host-linked features & protocol capability gates
-  if (name === 'create_agent_session') return policy.createAgentSessionEnabled
-  if (name === 'cua_run_code') return true
-  if (name.startsWith('forge_')) return true
-  if (WORKTREE_SUPPLEMENT_TOOLS.has(name)) return policy.supportsSessionFork
-
-  return false
+  switch (supplementGate(name)) {
+    case 'base':
+    case 'connector':
+    case 'resource':
+    case 'forge':
+    case 'cua':
+      return true
+    case 'skill':
+      return policy.hasHostSkills !== false
+    case 'web':
+      return policy.runtime !== 'antigravity'
+    case 'schedule':
+      return policy.supplements.schedule
+    case 'inspect':
+      return policy.supplements.cordisInspect
+    case 'session':
+      return policy.createAgentSessionEnabled
+    case 'worktree':
+      return policy.supportsSessionFork
+    default:
+      return false
+  }
 }
 
 // PTC exposes a single unrestricted program root. Its private bindings cannot be

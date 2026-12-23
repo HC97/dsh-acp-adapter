@@ -17,7 +17,7 @@ import WebRuntime from '@deepseek-ai/dsh-web'
 import * as webApi from '@deepseek-ai/dsh-web-deepseek-api'
 import * as toolWeb from '@deepseek-ai/dsh-tool-web'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
-import { createDshToolBridge } from '../../../src/host/tools/bridge.ts'
+import { createFixtureToolBridge } from '../../support/fixture-tool-lease.ts'
 
 // fetch is intercepted below; no external request is allowed through.
 const apiBase = 'https://api.deepseek.com/v1/tools'
@@ -154,7 +154,7 @@ async function harness(
       isActive: () => true,
     }
     const assembly = await ctx.systemPrompt.assemble({ scope: agent, agent, modelSelection, signal, toolStep })
-    const lease = await createDshToolBridge(
+    const lease = await createFixtureToolBridge(
       ctx,
       id,
       { mcpCapabilities: { http: true } },

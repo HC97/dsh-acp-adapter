@@ -1,3 +1,8 @@
+import {
+  AGY_BUILTIN_SLASH_COMMANDS,
+  DEFAULT_CODEX_CURATED_REMOTE_PLUGINS,
+  CODEX_CLOUD_UI_ONLY_SKILLS,
+} from '../../contract/native-commands.ts'
 import type { ComponentType } from 'react'
 import type { Context as ClientContext } from '@deepseek-ai/cordis'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -36,63 +41,6 @@ export const ACP_HIDDEN_DSH_TOKENS: ReadonlySet<string> = new Set([
   '计划',
   '压缩',
   '权限',
-])
-
-/** Client-side fallback set of Antigravity built-in CLI slash commands when `entry.kind` is absent. */
-const CLIENT_FALLBACK_AGY_COMMANDS: ReadonlySet<string> = new Set([
-  'agents',
-  'boost',
-  'browser',
-  'bug',
-  'clear',
-  'compact',
-  'credits',
-  'doctor',
-  'exit',
-  'feedback',
-  'goal',
-  'grill-me',
-  'help',
-  'hooks',
-  'ide',
-  'init',
-  'learn',
-  'login',
-  'logout',
-  'mcp',
-  'memory',
-  'model',
-  'permissions',
-  'plan',
-  'quit',
-  'resume',
-  'rewind',
-  'schedule',
-  'settings',
-  'skills',
-  'stats',
-  'status',
-  'swarm',
-  'teamwork',
-  'usage',
-  'vim',
-])
-
-/** Fallback curated-remote Codex cloud plugins hidden if an un-normalized directory reaches the client. */
-const CLIENT_FALLBACK_CODEX_HIDDEN_PLUGINS: ReadonlySet<string> = new Set([
-  'gmail',
-  'openai-templates',
-  'pages',
-  'plugin-management',
-  'sites',
-  'video-tool',
-  'visualize',
-  'work-pets',
-])
-
-const CLIENT_FALLBACK_CODEX_HIDDEN_SKILLS: ReadonlySet<string> = new Set([
-  'spreadsheets:excel-live-control',
-  'visualize:visualize',
 ])
 
 const COMMAND_FETCH_TIMEOUT_MS = 1_500
@@ -239,7 +187,7 @@ export function isExternalSkillCommand(
   if (cmd.name.startsWith('$')) return true
   const runtime = effectiveRuntimeOf(profileId, profile)
   if (runtime === 'antigravity') {
-    return !CLIENT_FALLBACK_AGY_COMMANDS.has(cmd.name.trim().toLowerCase())
+    return !AGY_BUILTIN_SLASH_COMMANDS.has(cmd.name.trim().toLowerCase())
   }
   return false
 }
@@ -251,10 +199,10 @@ function isHiddenClientFallbackSkill(
 ): boolean {
   if (effectiveRuntimeOf(profileId, profile) !== 'codex') return false
   const bare = cmd.name.startsWith('$') ? cmd.name.slice(1) : cmd.name
-  if (CLIENT_FALLBACK_CODEX_HIDDEN_SKILLS.has(bare)) return true
+  if (CODEX_CLOUD_UI_ONLY_SKILLS.has(bare)) return true
   const colonIdx = bare.indexOf(':')
   if (colonIdx <= 0) return false
-  return CLIENT_FALLBACK_CODEX_HIDDEN_PLUGINS.has(bare.slice(0, colonIdx))
+  return DEFAULT_CODEX_CURATED_REMOTE_PLUGINS.has(bare.slice(0, colonIdx))
 }
 
 /**

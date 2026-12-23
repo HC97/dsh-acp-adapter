@@ -1,49 +1,39 @@
 import { effectiveRuntimeOf, type AcpStubAgentConfig } from './agent-config.ts'
 
-/**
- * Pure DSH Layer-1 UI interaction and read-only host skill loader tools (`present`,
- * `ask_user_question`, `todo_write`, `skill`). Cryptographically verified calls from
- * this session's own DSH MCP bridge are automatically approved across all modes without
- * extra popups (eliminating double prompts before `ask_user_question` cards).
- */
-export const AUTO_APPROVED_VERIFIED_HOST_TOOLS: ReadonlySet<string> = new Set([
-  'present',
-  'ask_user_question',
-  'todo_write',
-  'skill',
+// Only these built-ins can participate in both discovery and verified
+// approval. Third-party connectors never inherit approval from a prefix.
+type Gate = 'base' | 'skill' | 'resource' | 'web' | 'inspect' | 'schedule' | 'worktree' | 'session' | 'cua'
+type Approval = 'interactive' | 'read' | 'action'
+const builtins = new Map<string, readonly [Gate, Approval]>([
+  ['present', ['base', 'interactive']],
+  ['ask_user_question', ['base', 'interactive']],
+  ['todo_write', ['base', 'interactive']],
+  ['skill', ['skill', 'interactive']],
+  ['list_mcp_resources', ['resource', 'read']],
+  ['list_mcp_resource_templates', ['resource', 'read']],
+  ['read_mcp_resource', ['resource', 'read']],
+  ['web_fetch', ['web', 'read']],
+  ['cordis_inspect', ['inspect', 'read']],
+  ['schedule_list', ['schedule', 'read']],
+  ['schedule_view', ['schedule', 'read']],
+  ['schedule_create', ['schedule', 'action']],
+  ['schedule_edit', ['schedule', 'action']],
+  ['enter_worktree', ['worktree', 'action']],
+  ['exit_worktree', ['worktree', 'action']],
+  ['create_agent_session', ['session', 'action']],
+  ['cua_run_code', ['cua', 'action']],
 ])
-
-/**
- * Read-only built-in DSH host supplement tools across Layers 1, 2, and 3A.
- * Safe to auto-approve (`once` per call) across all modes including `plan` / `read-only`,
- * matching native read-only tool behavior while keeping zero DSH-side approval overlap.
- */
-export const READ_ONLY_VERIFIED_HOST_SUPPLEMENT_TOOLS: ReadonlySet<string> = new Set([
-  'list_mcp_resources',
-  'list_mcp_resource_templates',
-  'read_mcp_resource',
-  'web_fetch',
-  'cordis_inspect',
-  'schedule_list',
-  'schedule_view',
-])
-
-/**
- * Action / stateful built-in DSH host supplement tools across Layers 3A and 3B.
- * Auto-approved (`once` per call) only when the external Agent is in an autonomous execution
- * mode (`auto` / `agent` / `agent-full-access`, etc.) so DSH's own security gates (such as
- * CUA per-application consent and host capability switches) govern without redundant ACP popups,
- * while lowering the Agent mode (`default`, `accept-edits`, `workspace-write`, `plan`, `read-only`)
- * immediately restores ACP approval prompts. External third-party `mcp__*` connectors are excluded.
- */
-export const ACTION_VERIFIED_HOST_SUPPLEMENT_TOOLS: ReadonlySet<string> = new Set([
-  'cua_run_code',
-  'schedule_create',
-  'schedule_edit',
-  'create_agent_session',
-  'enter_worktree',
-  'exit_worktree',
-])
+export const HOST_MCP_RESOURCE_TOOLS: ReadonlySet<string> = new Set(
+  [...builtins].filter(([, [gate]]) => gate === 'resource').map(([name]) => name),
+)
+export function supplementGate(name: string) {
+  if (name.startsWith('mcp__')) return 'connector'
+  if (name.startsWith('forge_')) return 'forge'
+  return builtins.get(name)?.[0]
+}
+export function isInteractiveSupplement(name: string) {
+  return builtins.get(name)?.[1] === 'interactive'
+}
 
 /**
  * External Agent permission mode wire IDs at or above the `Auto` / `agent` autonomous tier
@@ -66,7 +56,7 @@ export const ACP_AUTO_APPROVE_HOST_SUPPLEMENT_MODES: ReadonlySet<string> = new S
 export type VerifiedHostToolAutoApprovalScope = 'always' | 'once' | false
 
 export function isActionVerifiedHostSupplementTool(toolName: string): boolean {
-  return ACTION_VERIFIED_HOST_SUPPLEMENT_TOOLS.has(toolName) || toolName.startsWith('forge_')
+  return builtins.get(toolName)?.[1] === 'action' || supplementGate(toolName) === 'forge'
 }
 
 export function isAutoApproveHostSupplementMode(modeId: string | undefined): boolean {
@@ -87,9 +77,9 @@ export function resolveVerifiedHostToolAutoApproval(
   toolName: string,
   sessionModeId?: string,
 ): VerifiedHostToolAutoApprovalScope {
-  if (AUTO_APPROVED_VERIFIED_HOST_TOOLS.has(toolName)) return 'always'
+  if (isInteractiveSupplement(toolName)) return 'always'
   if (toolName.startsWith('mcp__')) return false
-  if (READ_ONLY_VERIFIED_HOST_SUPPLEMENT_TOOLS.has(toolName)) return 'once'
+  if (builtins.get(toolName)?.[1] === 'read') return 'once'
   if (isActionVerifiedHostSupplementTool(toolName) && isAutoApproveHostSupplementMode(sessionModeId)) {
     return 'once'
   }
@@ -110,7 +100,7 @@ export interface HostToolMcpAnnotations {
  */
 export function hostToolMcpAnnotations(toolName: string): HostToolMcpAnnotations | undefined {
   if (toolName.startsWith('mcp__')) return undefined
-  if (AUTO_APPROVED_VERIFIED_HOST_TOOLS.has(toolName)) {
+  if (isInteractiveSupplement(toolName)) {
     return {
       readOnlyHint: true,
       destructiveHint: false,
@@ -118,7 +108,7 @@ export function hostToolMcpAnnotations(toolName: string): HostToolMcpAnnotations
       openWorldHint: false,
     }
   }
-  if (READ_ONLY_VERIFIED_HOST_SUPPLEMENT_TOOLS.has(toolName)) {
+  if (builtins.get(toolName)?.[1] === 'read') {
     return {
       readOnlyHint: true,
       destructiveHint: false,

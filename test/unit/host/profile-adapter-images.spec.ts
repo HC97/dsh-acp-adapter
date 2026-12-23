@@ -20,7 +20,7 @@ import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { AcpProfileAdapter } from '../../../src/host/composition/profile-adapter.ts'
 import { ACP_CURRENT_CONFIG_MODEL_ID } from '../../../src/contract/model-selection.ts'
-import { createDshToolBridge } from '../../../src/host/tools/bridge.ts'
+import { createFixtureToolBridge } from '../../support/fixture-tool-lease.ts'
 import type { AcpSidecar } from '../../../src/persistence/sidecar.ts'
 import type { DispatchLedgerStore, DispatchRecord } from '../../../src/runtime/session/dispatch-ledger.ts'
 import { withSessionFacts } from '../../support/session-facts.ts'
@@ -342,7 +342,7 @@ describe('session-scoped ACP image capability', () => {
     )
     const connect = async (agent: Agent, imageSupported = true) => {
       const assembly = await h.ctx.systemPrompt.assemble({ scope: agent })
-      const lease = (await createDshToolBridge(
+      const lease = (await createFixtureToolBridge(
         h.ctx as never,
         agent.id,
         { mcpCapabilities: { http: true }, promptCapabilities: { image: imageSupported } },

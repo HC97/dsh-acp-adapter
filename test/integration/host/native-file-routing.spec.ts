@@ -25,7 +25,7 @@ import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { afterEach, expect, it } from 'vitest'
-import { createDshToolBridge, createDshToolBridgeKey } from '../../../src/host/tools/bridge.ts'
+import { createFixtureToolBridge, createFixtureToolBridgeKey } from '../../support/fixture-tool-lease.ts'
 import { AcpSessionFacts } from '../../../src/host/composition/session-facts.ts'
 
 const cleanup: Array<() => Promise<unknown>> = []
@@ -80,7 +80,7 @@ async function localHost(Filesystem = OfficialLocalFileSystem, Subprocess = Loca
   const readStep = () => step
   let projectTools: string[] = []
   const readProjectTools = () => projectTools
-  const key = createDshToolBridgeKey(readStep)
+  const key = createFixtureToolBridgeKey(readStep)
   return {
     ctx,
     agent,
@@ -92,7 +92,7 @@ async function localHost(Filesystem = OfficialLocalFileSystem, Subprocess = Loca
     },
     key: () => key(ctx, agent.id, step.toolStep.declarations, undefined, readProjectTools),
     async open(wireProfile?: string) {
-      const lease = (await createDshToolBridge(
+      const lease = (await createFixtureToolBridge(
         ctx,
         agent.id,
         { mcpCapabilities: { http: true } },

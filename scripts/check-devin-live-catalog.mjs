@@ -12,7 +12,7 @@ import { runProfile } from '@deepseek-ai/dsh/profile-boot'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { devinLiveProfilePatch } from './devin-live-profile.ts'
-import { assertDevinLiveCatalog } from './devin-live-catalog.ts'
+import { assertNativeDevinCatalog, assertBridgeCatalog } from './devin-live-catalog.ts'
 
 // Inspect the exact built bridge and generic stdio transport used by the mounted plugin.
 const { createDshToolBridge } = await import(new URL('../lib/host/tools/bridge.js', import.meta.url).href)
@@ -83,9 +83,39 @@ try {
     step: 0,
     isActive: () => false,
   }
+  const policy = () => ({
+    runtime: 'devin',
+    supportsSessionFork: false,
+    supplements: { schedule: false, cordisInspect: false },
+    createAgentSessionEnabled: false,
+  })
+  const defaultNames = new Set([
+    'present',
+    'ask_user_question',
+    'todo_write',
+    'skill',
+    'web_fetch',
+    'list_mcp_resources',
+    'list_mcp_resource_templates',
+    'read_mcp_resource',
+    'cua_run_code',
+  ])
+  const expected = schemas.filter(
+    (t) => defaultNames.has(t.name) || t.name.startsWith('mcp__') || t.name.startsWith('forge_'),
+  )
+  const native = schemas.map((tool) => ({ name: tool.name, schema: tool.parameters }))
+  assertNativeDevinCatalog(native)
   const transports = []
   for (const http of [true, false]) {
-    lease = await createDshToolBridge(ctx, agent.id, { mcpCapabilities: { http } }, 'devin', schemas, () => admission)
+    lease = await createDshToolBridge(
+      ctx,
+      agent.id,
+      { mcpCapabilities: { http } },
+      'devin',
+      schemas,
+      () => admission,
+      policy,
+    )
     assert.ok(lease, 'LIVE_CATALOG_BRIDGE_UNAVAILABLE')
     const server = lease.servers[0]
     assert.equal(server?.name, 'dsh')
@@ -103,16 +133,17 @@ try {
           })
     await client.connect(transport)
     const remote = await client.listTools()
-    assertDevinLiveCatalog(
-      schemas.map((tool) => ({ name: tool.name, schema: tool.parameters })),
+    assertBridgeCatalog(
+      expected.map((tool) => ({ name: tool.name, schema: tool.parameters })),
       remote.tools.map((tool) => ({ name: tool.name, schema: tool.inputSchema })),
     )
-    for (const tool of schemas)
+    for (const tool of expected) {
       assert.equal(
         remote.tools.find((candidate) => candidate.name === tool.name)?.description,
         tool.description,
         'LIVE_CATALOG_DESCRIPTION_MISMATCH',
       )
+    }
     transports.push({
       type: http ? 'http' : 'stdio',
       mcpTools: remote.tools.length,

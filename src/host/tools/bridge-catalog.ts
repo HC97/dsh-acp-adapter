@@ -4,7 +4,12 @@ import { RUN_CODE_NAME, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { hasLocalToolHost } from '../handoff/execution-host.ts'
 import { currentTool } from './current-tool.ts'
 import type { ReadStepToolAdmission } from './step-tool-admissions.ts'
-import { acpSupplementPolicyKey, resolveAcpSupplementTools, type ReadAcpSupplementPolicy } from './supplement-policy.ts'
+import {
+  acpSupplementPolicyKey,
+  isToolAllowedByAcpSupplementPolicy,
+  type AcpSupplementPolicyState,
+  type ReadAcpSupplementPolicy,
+} from './supplement-policy.ts'
 import { createTeamToolContext } from '../subagent/tree.ts'
 
 export function bridgeInstructions(names: ReadonlyMap<string, ToolSchema>): string {
@@ -33,20 +38,70 @@ function schemaValueKey(schemas: readonly ToolSchema[]): string {
   return JSON.stringify(schemas.map(stable))
 }
 
+export interface DirectoryRules {
+  readonly key: string
+  readonly supplements?: AcpSupplementPolicyState
+  allows(name: string): boolean
+}
+
+export interface BridgeAccess {
+  readonly readAdmission: ReadStepToolAdmission | undefined
+  readRules(): DirectoryRules
+}
+
+/** The ACP entry always requires both the Host step and the route policy. */
+export function acpBridgeAccess(
+  readAdmission: ReadStepToolAdmission,
+  readPolicy: ReadAcpSupplementPolicy,
+): BridgeAccess {
+  if (typeof readAdmission !== 'function' || typeof readPolicy !== 'function')
+    throw new Error('ACP_BRIDGE_POLICY_REQUIRED')
+  return {
+    readAdmission,
+    readRules() {
+      const supplements = readPolicy()
+      return {
+        supplements,
+        get key() {
+          return acpSupplementPolicyKey(supplements)
+        },
+        allows: (name) => isToolAllowedByAcpSupplementPolicy(name, supplements),
+      }
+    },
+  }
+}
+
 export function bridgeDefinitions(
   ctx: Context,
   sessionId: string,
   schemas: readonly ToolSchema[] | undefined,
-  readAdmission?: ReadStepToolAdmission,
-  readSupplementPolicy?: ReadAcpSupplementPolicy,
+  readAdmission: ReadStepToolAdmission,
+  readPolicy: ReadAcpSupplementPolicy,
+  readOpenCodeProjectTools?: () => readonly string[],
+) {
+  return resolveToolDirectory(
+    ctx,
+    sessionId,
+    schemas,
+    acpBridgeAccess(readAdmission, readPolicy),
+    readOpenCodeProjectTools,
+  )
+}
+
+export function resolveToolDirectory(
+  ctx: Context,
+  sessionId: string,
+  schemas: readonly ToolSchema[] | undefined,
+  access: BridgeAccess,
   readOpenCodeProjectTools?: () => readonly string[],
 ) {
   if (schemas === undefined) return undefined
   const agent = ctx.get('agents', false)?.get(sessionId as never)
   const tools = ctx.get('tools', false)
   if (agent === undefined || tools === undefined) return undefined
+  const { readAdmission } = access
   const admission = readAdmission?.(agent)
-  if (readAdmission !== undefined && admission === undefined) return undefined
+  if (readAdmission !== undefined && (!admission || admission.agent !== agent)) return undefined
   const teamContext = createTeamToolContext(ctx, agent)
   const visible = new Map<string, ToolSchema>()
   const duplicates = new Set<string>()
@@ -55,38 +110,46 @@ export function bridgeDefinitions(
     else visible.set(schema.name, schema)
   }
   const definitions = new Map<string, ToolDefinition>()
-  // The selected root owns every callable entry, including PTC's run_code transport.
+  const rules = access.readRules()
   for (const name of [...visible.keys()].sort()) {
-    if (duplicates.has(name)) continue
+    if (duplicates.has(name) || !rules.allows(name)) continue
     const definition = currentTool(tools, name, agent)
     if (definition !== undefined && (admission === undefined || admission.toolStep.declares(definition))) {
       definitions.set(name, definition)
     }
   }
   if (definitions.size === 0) return undefined
-  const policy = readSupplementPolicy?.()
-  const policyKey = policy === undefined ? undefined : acpSupplementPolicyKey(policy)
-  const advertised = new Map<string, ToolDefinition>()
-  if (policy === undefined) {
-    for (const [name, definition] of definitions) advertised.set(name, definition)
-  } else {
-    const allowed = resolveAcpSupplementTools(definitions.keys(), policy)
-    for (const [name, definition] of definitions) {
-      if (allowed.has(name)) advertised.set(name, definition)
-    }
-  }
-  if (advertised.size === 0) return undefined
   // SSH retains the local workspace path, including for host-independent tools.
   // Consult the current selection both for the cache key and on every lease check.
   const readProjectTools = () => {
     const selected = readOpenCodeProjectTools?.()
     return selected?.length && hasLocalToolHost(ctx, agent.session) ? selected : []
   }
-  return { agent, tools, teamContext, definitions: advertised, visible, policyKey, readProjectTools }
+  return {
+    agent,
+    tools,
+    teamContext,
+    definitions,
+    visible,
+    policyKey: rules.key,
+    supplements: rules.supplements,
+    readProjectTools,
+  }
 }
 
 /** Registry-owned identity keys track scoped tool and visible schema changes. */
-export function createDshToolBridgeKey(readAdmission?: ReadStepToolAdmission) {
+export function createDshToolBridgeKey(readAdmission: ReadStepToolAdmission) {
+  const key = createToolDirectoryKey()
+  return (
+    ctx: Context,
+    sessionId: string,
+    schemas: readonly ToolSchema[] | undefined,
+    readPolicy: ReadAcpSupplementPolicy,
+    readOpenCodeProjectTools?: () => readonly string[],
+  ) => key(ctx, sessionId, schemas, acpBridgeAccess(readAdmission, readPolicy), readOpenCodeProjectTools)
+}
+
+export function createToolDirectoryKey() {
   const identities = new WeakMap<object, number>()
   let nextIdentity = 0
   const identity = (value: object): number => {
@@ -100,23 +163,16 @@ export function createDshToolBridgeKey(readAdmission?: ReadStepToolAdmission) {
   return (
     ctx: Context,
     sessionId: string,
-    schemas?: readonly ToolSchema[],
-    readSupplementPolicy?: ReadAcpSupplementPolicy,
+    schemas: readonly ToolSchema[] | undefined,
+    access: BridgeAccess,
     readOpenCodeProjectTools?: () => readonly string[],
   ): unknown => {
-    const bridge = bridgeDefinitions(
-      ctx,
-      sessionId,
-      schemas,
-      readAdmission,
-      readSupplementPolicy,
-      readOpenCodeProjectTools,
-    )
+    const bridge = resolveToolDirectory(ctx, sessionId, schemas, access, readOpenCodeProjectTools)
     return bridge === undefined
       ? undefined
       : JSON.stringify([
           identity(bridge.agent),
-          ...(bridge.policyKey === undefined ? [] : [bridge.policyKey]),
+          bridge.policyKey,
           ...(readOpenCodeProjectTools ? [bridge.readProjectTools()] : []),
           schemaValueKey([...bridge.definitions.keys()].map((name) => bridge.visible.get(name)!)),
           ...[...bridge.definitions].map(([name, definition]) => [name, identity(definition)]),

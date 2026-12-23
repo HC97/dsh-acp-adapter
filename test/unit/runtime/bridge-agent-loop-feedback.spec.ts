@@ -15,7 +15,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
-import { createDshToolBridge } from '../../../src/host/tools/bridge.ts'
+import { createFixtureToolBridge } from '../../support/fixture-tool-lease.ts'
 
 declare module '@deepseek-ai/dsh-llm' {
   interface MessageSourceMap {
@@ -186,7 +186,7 @@ async function createHarness(sessionId: string) {
     }),
   )
   const assembly = await ctx.systemPrompt.assemble({ scope: agent })
-  const lease = (await createDshToolBridge(
+  const lease = (await createFixtureToolBridge(
     ctx as never,
     agent.id,
     { mcpCapabilities: { http: true } },

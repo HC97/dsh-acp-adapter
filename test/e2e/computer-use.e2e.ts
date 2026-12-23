@@ -38,7 +38,18 @@ it('limits the ACP bridge to the selected preset across shipped computer-use def
           step: 1,
           isActive: () => true,
         }
-        const bridge = bridgeDefinitions(ctx, id, assembly.tools, () => admission)
+        const bridge = bridgeDefinitions(
+          ctx,
+          id,
+          assembly.tools,
+          () => admission,
+          () => ({
+            runtime: 'codex',
+            supportsSessionFork: false,
+            supplements: { schedule: false, cordisInspect: false },
+            createAgentSessionEnabled: false,
+          }),
+        )
         const direct = [...(bridge?.definitions.keys() ?? [])]
         expect(direct.every((name) => assembly.tools.some((tool) => tool.name === name))).toBe(true)
         return { direct, reachable: stepToolNames(assembly) }
@@ -49,13 +60,13 @@ it('limits the ACP bridge to the selected preset across shipped computer-use def
       expect(standard.direct).not.toContain('cua')
       await presets.select(agent, 'ptc')
       const ptc = await catalog()
-      expect(ptc.direct).toEqual(['run_code'])
+      expect(ptc.direct).toEqual([])
       expect(ptc.reachable.includes('cua')).toBe(!!provider)
       await presets.select(agent, 'chat')
       const chat = await catalog()
       // Search is conditional on a configured provider in this isolated profile.
       expect(chat.direct).toContain('web_fetch')
-      expect(chat.direct.filter((name) => !['web_fetch', 'web_search'].includes(name))).toEqual([])
+      expect(chat.direct).not.toContain('web_search')
       expect(chat.reachable).not.toContain('cua')
       await presets.select(agent, 'standard')
       expect((await catalog()).direct).toEqual(standard.direct)

@@ -1,6 +1,11 @@
 /** Build-time registry catalog. No runtime network or host-platform assumptions. */
 
-import { runtimeForCatalogId, type AcpAgentId } from '../../contract/agent-config.ts'
+import {
+  SUPPORTED_ACP_AGENT_IDS,
+  catalogIdOf,
+  runtimeForCatalogId,
+  type AcpAgentId,
+} from '../../contract/agent-config.ts'
 import registryJson from '../../../assets/registry/registry.json' with { type: 'json' }
 import executablesJson from '../../../assets/registry/executables.json' with { type: 'json' }
 
@@ -93,7 +98,9 @@ const knownBinaryCommands: Readonly<Record<string, string>> = {
 }
 
 /** Adapter-tested catalog entries in menu order. Only Codex and Google Antigravity are adapted and verified. */
-const testedAdapters = new Map(['codex-acp', 'antigravity-acp'].map((id, rank) => [id, { rank }] as const))
+const testedAdapters = new Map(
+  SUPPORTED_ACP_AGENT_IDS.map((runtime, rank) => [catalogIdOf(runtime, { runtime }), { rank }] as const),
+)
 
 // ---------- catalog 合成 ----------
 

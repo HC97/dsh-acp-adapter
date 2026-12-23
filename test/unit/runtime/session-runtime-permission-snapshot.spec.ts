@@ -14,7 +14,7 @@ import { createAcpNativePermissionHandler } from '../../../src/domain/policy/per
 import { createPermissionCheckAudit } from '../../../src/domain/policy/events.ts'
 import type { AcpMcpLease } from '../../../src/runtime/session/mcp-lease.ts'
 import { Context } from '@deepseek-ai/cordis'
-import { createDshToolBridge } from '../../../src/host/tools/bridge.ts'
+import { createFixtureToolBridge } from '../../support/fixture-tool-lease.ts'
 import { fakeToolBatch } from '../../fixtures/tool-batch-testing.ts'
 
 const PROMPT: acp.ContentBlock[] = [{ type: 'text', text: 'permission snapshot test' }]
@@ -252,7 +252,7 @@ async function permissionBridge(profile?: 'devin') {
       return () => listeners.delete(name)
     },
   } as unknown as Context
-  const lease = (await createDshToolBridge(ctx, agent.id, { mcpCapabilities: { http: true } }, profile, [
+  const lease = (await createFixtureToolBridge(ctx, agent.id, { mcpCapabilities: { http: true } }, profile, [
     ...definitions.values(),
   ]))!
   bridgeCleanups.push(() => lease.close())

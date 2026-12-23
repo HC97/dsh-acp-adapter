@@ -104,9 +104,9 @@ describe(' 旁路 API 消除门', () => {
     }
     expect(violations, `旁路 API 回归：\n  ${violations.join('\n  ')}`).toEqual([
       'host/composition/opencode-project-probe.ts: node:http(s)/node:net import',
-      'host/tools/bridge.ts: createServer',
-      'host/tools/bridge.ts: .listen(',
-      'host/tools/bridge.ts: node:http(s)/node:net import',
+      'host/tools/bridge-transport.ts: createServer',
+      'host/tools/bridge-transport.ts: .listen(',
+      'host/tools/bridge-transport.ts: node:http(s)/node:net import',
       'remote/account/antigravity.ts: createServer',
       'remote/account/antigravity.ts: .listen(',
       'remote/account/antigravity.ts: node:http(s)/node:net import',

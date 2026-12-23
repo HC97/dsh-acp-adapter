@@ -34,7 +34,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { hostProgramCalls } from '../../../src/host/tools/program-call-receipts.ts'
 import { ToolExecutionScheduler } from '../../../src/host/tools/tool-execution-scheduler.ts'
-import { createDshToolBridge, createDshToolBridgeKey } from '../../../src/host/tools/bridge.ts'
+import { createFixtureToolBridge, createFixtureToolBridgeKey } from '../../support/fixture-tool-lease.ts'
 import { createAcpNativePermissionHandler } from '../../../src/domain/policy/permissions.ts'
 import type { AcpNativeUserQuestionService } from '../../../src/domain/policy/elicitation.ts'
 import { AcpClientConnection } from '../../../src/protocol/v1/connection.ts'
@@ -365,7 +365,7 @@ function createBridgeFixture(
     parameters: definition.parameters,
   }))
   async function openLease(transport: 'stdio' | 'http') {
-    const lease = (await createDshToolBridge(
+    const lease = (await createFixtureToolBridge(
       ctx,
       'lead',
       { mcpCapabilities: { http: transport === 'http' } },
@@ -602,7 +602,7 @@ describe('session-owned native Teams MCP bridge', () => {
         return dsh.get(name as never)
       },
     } as unknown as Context
-    const lease = (await createDshToolBridge(
+    const lease = (await createFixtureToolBridge(
       bridgeCtx,
       agent.id,
       { mcpCapabilities: { http: true } },
@@ -740,7 +740,7 @@ describe('session-owned native Teams MCP bridge', () => {
         return dsh.get(name as never)
       },
     } as unknown as Context
-    const lease = (await createDshToolBridge(
+    const lease = (await createFixtureToolBridge(
       bridgeCtx,
       agent.id,
       { mcpCapabilities: { http: true } },
@@ -1676,7 +1676,7 @@ describe('session-owned native Teams MCP bridge', () => {
       expect.objectContaining({ name: 'project_lookup', arguments: { query: 'test' } }),
     )
     expect((await client.callTool({ name: 'bash' })).isError).toBe(true)
-    const dshToolBridgeKey = createDshToolBridgeKey()
+    const dshToolBridgeKey = createFixtureToolBridgeKey()
     const schemas = [{ name: 'project_lookup', description: 'project_lookup', parameters: { type: 'object' } }]
     const key = dshToolBridgeKey(ctx, 'lead', schemas)
     expect(dshToolBridgeKey(ctx, 'lead', schemas)).toBe(key)
@@ -1691,7 +1691,7 @@ describe('session-owned native Teams MCP bridge', () => {
   })
   it('discovers added tools on reconnection and revokes a removed or restricted capability', async () => {
     const { ctx, lease, client, name, hidden, definitions, listeners } = await setup(undefined, ['present'], false)
-    const dshToolBridgeKey = createDshToolBridgeKey()
+    const dshToolBridgeKey = createFixtureToolBridgeKey()
     const beforeSchemas = [{ name: 'present', description: 'present', parameters: { type: 'object', properties: {} } }]
     const before = dshToolBridgeKey(ctx, 'lead', beforeSchemas)
     definitions.set('new_plugin', { name: 'new_plugin', description: 'New plugin', parameters: { type: 'object' } })
@@ -1702,7 +1702,13 @@ describe('session-owned native Teams MCP bridge', () => {
     expect(dshToolBridgeKey(ctx, 'lead', nextSchemas)).not.toBe(before)
     // New tools join the next connection; the current advertised capability stays stable.
     expect((await client.listTools()).tools).toHaveLength(1)
-    const next = (await createDshToolBridge(ctx, 'lead', { mcpCapabilities: { http: true } }, undefined, nextSchemas))!
+    const next = (await createFixtureToolBridge(
+      ctx,
+      'lead',
+      { mcpCapabilities: { http: true } },
+      undefined,
+      nextSchemas,
+    ))!
     cleanup.push(() => next.close())
     const nextServer = next.servers[0]!
     if (!('url' in nextServer)) throw new Error('Expected HTTP')
@@ -1854,7 +1860,7 @@ describe('session-owned native Teams MCP bridge', () => {
     'drains accepted work through a complete %j resync and admits replacements only on a fresh connection',
     async (...names: string[]) => {
       const f = await setup(undefined, names, false)
-      const key = createDshToolBridgeKey()
+      const key = createFixtureToolBridgeKey()
       const schemas = [...f.definitions.values()]
       const before = key(f.ctx, 'lead', schemas)
       f.lease.beginPrompt(new AbortController().signal)
@@ -1894,7 +1900,13 @@ describe('session-owned native Teams MCP bridge', () => {
       expect(await f.lease.inspectPermission!(f.permission('present'))).toMatchObject({ reason: 'invalid-tool-name' })
       f.lease.endPrompt({ stopReason: 'end_turn' })
       await f.lease.drainPrompt!()
-      const next = (await createDshToolBridge(f.ctx, 'lead', { mcpCapabilities: { http: true } }, undefined, schemas))!
+      const next = (await createFixtureToolBridge(
+        f.ctx,
+        'lead',
+        { mcpCapabilities: { http: true } },
+        undefined,
+        schemas,
+      ))!
       cleanup.push(() => next.close())
       const server = next.servers[0]!
       if (!('url' in server)) throw new Error('Expected HTTP')
@@ -1909,7 +1921,7 @@ describe('session-owned native Teams MCP bridge', () => {
 
   it('requires a fresh directory after a restriction is lifted with the same definition and schema', async () => {
     const f = await setup(undefined, ['present'], false)
-    const key = createDshToolBridgeKey()
+    const key = createFixtureToolBridgeKey()
     const schemas = [...f.definitions.values()]
     const before = key(f.ctx, 'lead', schemas)
     f.lease.beginPrompt(new AbortController().signal)
@@ -1924,7 +1936,13 @@ describe('session-owned native Teams MCP bridge', () => {
     expect((await f.client.callTool({ name: 'present' })).isError).toBe(true)
     f.lease.endPrompt({ stopReason: 'end_turn' })
     await f.lease.drainPrompt!()
-    const next = (await createDshToolBridge(f.ctx, 'lead', { mcpCapabilities: { http: true } }, undefined, schemas))!
+    const next = (await createFixtureToolBridge(
+      f.ctx,
+      'lead',
+      { mcpCapabilities: { http: true } },
+      undefined,
+      schemas,
+    ))!
     cleanup.push(() => next.close())
     expect(next.needsRefresh!()).toBe(false)
     next.beginPrompt(new AbortController().signal)
@@ -2019,7 +2037,7 @@ describe('session-owned native Teams MCP bridge', () => {
   it('does not expose global tools hidden from this agent or team tools to non-members', async () => {
     const { ctx, definitions, hidden, services } = await setup(undefined, ['present', 'subagent'], false)
     hidden.add('present')
-    expect(await createDshToolBridge(ctx, 'lead', {})).toBeUndefined()
+    expect(await createFixtureToolBridge(ctx, 'lead', {})).toBeUndefined()
     expect(definitions.has('present')).toBe(true)
     expect((services.tools as { getAll(scope?: unknown): unknown[] }).getAll()).toEqual([])
   })
@@ -2035,13 +2053,13 @@ describe('session-owned native Teams MCP bridge', () => {
   })
   it('publishes only model-visible schemas and invalidates the key when those schemas change', async () => {
     const fixture = await setup(undefined, ['file_read', 'file_write'], false)
-    const dshToolBridgeKey = createDshToolBridgeKey()
+    const dshToolBridgeKey = createFixtureToolBridgeKey()
     const readSchema = { name: 'file_read', description: 'Visible read', parameters: { type: 'object' } }
     const firstKey = dshToolBridgeKey(fixture.ctx, 'lead', [readSchema])
     expect(dshToolBridgeKey(fixture.ctx, 'lead', [readSchema])).toBe(firstKey)
     expect(dshToolBridgeKey(fixture.ctx, 'lead', [{ ...readSchema, description: 'Changed schema' }])).not.toBe(firstKey)
     expect(dshToolBridgeKey(fixture.ctx, 'lead', undefined)).toBeUndefined()
-    const lease = (await createDshToolBridge(fixture.ctx, 'lead', { mcpCapabilities: { http: true } }, undefined, [
+    const lease = (await createFixtureToolBridge(fixture.ctx, 'lead', { mcpCapabilities: { http: true } }, undefined, [
       readSchema,
     ]))!
     cleanup.push(() => lease.close())
@@ -2118,7 +2136,7 @@ describe('session-owned native Teams MCP bridge', () => {
         step: 1,
         isActive: () => true,
       }
-      const lease = (await createDshToolBridge(
+      const lease = (await createFixtureToolBridge(
         bridgeCtx,
         agent.id,
         { mcpCapabilities: { http: true } },
@@ -2319,9 +2337,9 @@ describe('session-owned native Teams MCP bridge', () => {
 
   it('stays absent without a tool runtime or a live session', async () => {
     const ctx = { get: () => undefined } as unknown as Context
-    expect(await createDshToolBridge(ctx, 'lead', {})).toBeUndefined()
+    expect(await createFixtureToolBridge(ctx, 'lead', {})).toBeUndefined()
     const fixture = await setup()
-    expect(await createDshToolBridge(fixture.ctx, 'another', {})).toBeUndefined()
+    expect(await createFixtureToolBridge(fixture.ctx, 'another', {})).toBeUndefined()
   })
   it('exports native schemas unchanged and leaves route and fork validation to the admitted tool', async () => {
     const { lease, client, tools, name, execute, agent } = await setup()
@@ -3702,7 +3720,7 @@ describe('session-owned native Teams MCP bridge', () => {
       { name: 'read', description: 'read', parameters: { type: 'object' } },
       { name: 'glob', description: 'glob', parameters: { type: 'object' } },
     ]
-    const dshToolBridgeKey = createDshToolBridgeKey()
+    const dshToolBridgeKey = createFixtureToolBridgeKey()
     const agyKey = dshToolBridgeKey(ctx, 'lead', agySchemas)
     expect(dshToolBridgeKey(ctx, 'lead', agySchemas)).toBe(agyKey)
   })
