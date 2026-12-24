@@ -6,7 +6,6 @@
 
 <p align="center">
   <a href="https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4"><img alt="DSH 0.3.0-rc.4" src="https://img.shields.io/badge/DSH-0.3.0--rc.4-4263EB"></a>
-  <a href="https://www.npmjs.com/package/@zaimokuza/dsh-acp-adapter?activeTab=versions"><img alt="npm next" src="https://img.shields.io/npm/v/%40zaimokuza%2Fdsh-acp-adapter/next?label=npm%20next"></a>
   <a href="https://github.com/HC97/dsh-acp-adapter/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/HC97/dsh-acp-adapter/actions/workflows/ci.yml/badge.svg?branch=feature&amp;event=push"></a>
 </p>
 
@@ -20,24 +19,16 @@
 
 ## 安装与更新
 
-**首次安装**　在 DSH「关于」里确认版本，打开 **插件 → 添加插件**，粘贴匹配的完整包名，点击 **安装** 并启用。
+本仓库通过 [GitHub Releases](https://github.com/HC97/dsh-acp-adapter/releases) 分发，保留原插件标识，便于已有配置继续识别。示例版本 `@zaimokuza/dsh-acp-adapter@0.4.0-rc.3` 支持 DSH `0.3.0-rc.3` 和 `0.3.0-rc.4`。
 
-| DSH           | 复制到「包名或地址」                         |
-| ------------- | -------------------------------------------- |
-| 0.3.0-rc.4    | `@zaimokuza/dsh-acp-adapter@0.3.0-rc.4.13`   |
-| 0.3.0-alpha.1 | `@zaimokuza/dsh-acp-adapter@0.3.0-alpha.1.1` |
-
-插件从 `0.4.0-rc.1` 起独立编号。请按兼容列表选择宿主。旧独立 ACP 预设的历史仍可查看，如需续聊，请先阅读[旧配置与迁移](docs/agent-compatibility.md#旧配置与迁移)。
-
-**本地候选包**　`@zaimokuza/dsh-acp-adapter@0.4.0-rc.3` 适用于 DSH `0.3.0-rc.3` 和 `0.3.0-rc.4`。在安装包所在目录运行以下命令即可安装到 Web 配置。
+下载匹配版本的 `.tgz` 和 `.tgz.sha256` 附件。在下载目录先核对校验值，再安装到 Web 配置。请按实际版本替换文件名。
 
 ```sh
-dsh plugin --profile web add ./zaimokuza-dsh-acp-adapter-0.4.0-rc.3.tgz --save-exact
+shasum -a 256 -c zaimokuza-dsh-acp-adapter-0.4.0-rc.3.tgz.sha256 &&
+  dsh plugin --profile web add ./zaimokuza-dsh-acp-adapter-0.4.0-rc.3.tgz --save-exact --ignore-scripts
 ```
 
-**通过 npm 包名安装后更新**　打开 **插件 → 已安装 → ACP 适配器 → 版本**，点击 **重新检查**。展开列表，勾选 **显示预发布版本**，在匹配的版本旁点击 **更新** 并确认。通过本地包或 Git 安装时，详情页没有这份版本列表。
-
-> 看到「没有可直接安装的新版本」时也可以展开列表查看 RC。省略版本号会安装 npm 的 `latest`，可能与当前 DSH 不兼容。[其他版本](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter/releases) · [迁移旧配置](docs/agent-compatibility.md#旧配置与迁移)
+在 Windows 上可用 `Get-FileHash -Algorithm SHA256` 与校验文件比对。也可以在 **插件 → 添加插件** 中输入已验证安装包的绝对路径。安装后重启 DSH 并刷新页面，更新时重复以上步骤。上游 npm 包有独立的发布周期。[迁移旧配置](docs/agent-compatibility.md#旧配置与迁移)
 
 ## 连接 Agent
 
@@ -54,4 +45,4 @@ Windows 上手动连接时，请填写可直接启动的程序。仅提供 npm .
 - **查看成果**　展开编辑记录核对差异。通过 DSH 交付的文件可从文件卡片打开，支持的格式可在侧栏预览。[工具与结果](docs/native-reuse.md#工具与结果)
 - **接续任务**　更换 Agent 时可新建空白会话或交接已有工作。发送前请核对工作区、摘要和附件，所选内容可能会交给 Agent 及其模型服务。[会话与交接](docs/native-reuse.md#会话与输入)
 
-[宿主工具与归档](docs/permission-policy.md#会话工具) · [实验性功能](docs/native-reuse.md#dsh-实验性功能与-acp) · [接入其他 Agent](docs/agent-compatibility.md) · [反馈问题](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter/issues)
+[宿主工具与归档](docs/permission-policy.md#会话工具) · [实验性功能](docs/native-reuse.md#dsh-实验性功能与-acp) · [接入其他 Agent](docs/agent-compatibility.md) · [反馈问题](https://github.com/HC97/dsh-acp-adapter/issues)

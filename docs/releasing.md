@@ -8,69 +8,25 @@
 
 ## 版本与兼容范围
 
-适配器从 `0.4.0-rc.1` 起独立采用 SemVer。按插件自身的功能和兼容性变更递增版本，Git 标签使用 `v<插件版本>`，npm 通道跟随插件的预发布标识。宿主升级不会自动扩大已发布包的兼容范围。即使只扩大宿主范围，也要发布新的插件版本，保留原包和标签。
+适配器从 `0.4.0-rc.1` 起独立采用 SemVer。按插件自身的功能和兼容性变更递增版本，Git 标签使用 `v<插件版本>`，带预发布标识的版本在 GitHub 上标为预发布。宿主升级不会自动扩大已发布包的兼容范围。即使只扩大宿主范围，也要发布新的插件版本，保留原包和标签。
 
 - 构建、类型生成和源码回归使用精确的 DSH 开发依赖，所有 DSH 开发包版本一致。更新基线时同步更新锁文件，检查客户端平台模块和会话格式。
 - 运行范围由 `engines.dsh` 声明。用 `||` 分隔具体的已测版本，包含构建基线。先在候选分支填入待测集合，运行 `pnpm sync:host-peers` 同步现有 DSH 可选 peer。该命令保留其他依赖和开发版本。缺少的版本、重复项和开放范围会被拒绝。
 - 运行[已发布宿主兼容性矩阵](../test/e2e/README.md#已发布宿主兼容性矩阵)。各版本须通过同一包的安装和启动、真实网关、浏览器控件、模拟 ACP 工具调用、重启恢复与卸载验证。若宿主接口变更涉及数据迁移，另做旧会话升级和误降级测试。未通过的宿主不能加入支持列表。
 
-## 发布适配器
+## 发布到 GitHub Releases
 
-| 发布类型 | npm 通道 |
-| -------- | -------- |
-| Alpha    | `alpha`  |
-| RC       | `next`   |
-| 稳定版   | `latest` |
+本仓库只通过 GitHub Releases 分发。保留插件原有包标识，避免已有配置指向另一个插件。清单中的 `private: true` 防止意外发布到 npm。`npm pack` 负责制作本地安装包，宿主依赖和历史升级测试仍使用已有的公开依赖。
 
-### 准备发布提交
+1. 在 `feature` 更新插件版本、[更新记录](../CHANGELOG.md)、两份 README 和插件详情。记录实际测试范围。通过 PR 合入 `main`，等待合并提交的 push CI 成功。
+2. 仓库所有者使用已登录且可查看规则的 GitHub CLI 核对 `HC97/dsh-acp-adapter`。将 `$tag` 设置为 `v<插件版本>`，`$sha` 设置为远端 `main` 最新提交的完整 SHA。运行 `node scripts/check-release-tag.ts preflight "$tag" "$sha"`，核对版本、CI、标签未占用和保护规则。
+3. 仅为已经核实的提交创建并向 `origin` 推送该标签。仅所有者可以创建 `v*` 标签，禁止更新和删除。推送后运行 `node scripts/check-release-tag.ts audit "$tag" "$sha"` 核对创建记录。禁止移动标签。
+4. [发布工作流](../.github/workflows/publish.yml) 由标签触发。手动补跑同样要选择该标签。工作流冻结目录快照，运行完整打包检查、记录摘要并用同一包验证支持的 DSH 版本。发布任务验证仓库、标签、提交、main 的 CI 结果、包内清单和 SHA-256。
+5. 在 GitHub Release 草稿中上传 `.tgz` 和 `.tgz.sha256`，回读核对后公开。预发布标签生成预发布版本。在匹配的 DSH 上按 [README](../README.md#安装与更新) 验证实际下载包。GitHub 自动提供的源代码归档不包含构建结果。
 
-1. 对照[原生复用说明](native-reuse.md)核实兼容边界。按 [E2E 指南](../test/e2e/README.md)在 PR 中分别说明 Web、桌面端、协议夹具和真实 Agent 的验证范围。日志、配置与候选包留在已忽略的 `.local/`。
-2. 核对 `package.json` 中的插件版本、宿主版本和依赖。在 [CHANGELOG](../CHANGELOG.md) 中为该版本写中英文摘要，发布工作流会用到它。
-3. 更新两份 README 和 `docs/plugin-detail*.md`。安装表暂时保留已发布的 Alpha 和 RC，另列本地候选包的安装方式和全部支持的 DSH 版本。确认详情页的 `blob/v<插件版本>/README…` 链接指向本次标签。打包测试会核对详情页和清单。
-4. PR 通过必需检查后合入开发分支。核对合并后的提交内容，记录提交 SHA，确认该提交的 CI 通过。
+### 失败恢复
 
-### 打标签与发布
-
-由仓库所有者在本地用已登录的 `gh` 只读核对。将 `$tag` 设为 `v<version>`，`$sha` 设为已通过 CI 的开发分支完整提交 SHA，两次使用同一组值。
-
-1. 推送前运行 `node scripts/check-release-tag.ts preflight "$tag" "$sha"`。确认版本、开发分支最新提交、push CI、标签未占用及保护规则后，再为该提交创建并推送标签。
-2. 推送后、批准 npm 发布前运行 `node scripts/check-release-tag.ts audit "$tag" "$sha"`。GitHub 的 `Bypassed rule violations` 提示应仅来自所有者首次创建标签所需的[创建例外](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#restrict-creations)。更新和删除由独立规则禁止，任何人都没有例外。
-
-任一步失败都应停止，核对规则、实际推送者和提交。若 GitHub 规则记录尚未出现，可稍后重跑只读检查。禁止重复推送、移动或删除已创建的标签。
-
-[发布工作流](../.github/workflows/publish.yml)依次执行以下步骤。手动运行时也要选择该版本标签。
-
-1. 冻结 [Agent 目录快照](#agent-目录快照)，执行测试、构建、打包和独立安装检查。
-2. 通过 `npm-publish` 环境保护后，将已验证的 CI 安装包发布到对应的 npm 通道。
-3. `github-release` 任务核对 npm 版本和校验值，创建或复用 GitHub Release，附加同一份安装包。它不会重新打包或覆盖内容不同的同名资产。
-
-### 发布后
-
-```sh
-npm view @zaimokuza/dsh-acp-adapter dist-tags --json
-npm view '@zaimokuza/dsh-acp-adapter@<version>' version dist.integrity dist.tarball
-```
-
-1. 核对 npm 通道、版本、下载地址和校验值，确认 GitHub Release 中的 `.tgz` 与 npm 下载包一致。GitHub 自动生成的 Source code ZIP/TAR 只包含源码。
-2. 在匹配版本的 DSH 中用完整包名验证安装和启动。省略版本号会读取 `latest`，可能与宿主不兼容。下游清单使用已发布包的校验值。本地 pnpm 包与 CI 的 npm 包可能因清单元数据不同而有不同校验值。
-3. npm、GitHub Release 和安装验证均成功后，通过 PR 在开发分支更新两份 README 的安装表，各保留一组最新的 Alpha 与 RC，移除候选说明。
-
-### 将已部署版本合入 main
-
-从 `feature` 向 `main` 发起 PR，附上版本标签、发布工作流和安装验证结果。合并前核对 PR 的最新提交与发布标签之间的差异，确保只增加了本次发布的文档和记录。若开发分支已包含后续未发布工作，从该标签另建分支，仅带入本次发布的文档与记录，再向 `main` 发起 PR。通过必需检查后合并。
-
-## 失败恢复与历史补录
-
-npm 已接受版本而 GitHub Release 创建失败时，npm 包不会回滚。先核对 npm 版本和原 CI tarball，再在 Actions 中使用 **Re-run failed jobs** 只重试失败的 Release 任务。重跑整个工作流会再次尝试发布不可覆盖的 npm 版本。Release 生成脚本会复用已有内容，并保留人工编辑。
-
-旧 CI 资产已不可用时，可在当前分支为**已有且已发布**的标签补录 Release metadata。先不带 `--write` 生成 `.local/releases/<tag>.md` 供检查，确认后才写入。请将示例标签换成目标标签。
-
-```sh
-node scripts/github-release.ts --tag v0.1.6-alpha.2.0 --backfill --changelog CHANGELOG.md
-node scripts/github-release.ts --tag v0.1.6-alpha.2.0 --backfill --changelog CHANGELOG.md --write
-```
-
-`--backfill` 仍检查标签、包身份与 npm 发布时间，但无法证明旧 CI tarball 的字节一致性。没有 tarball 时不附加安装包。脚本不会创建或移动标签，也不会调用 `npm publish`。普通发布必须提供工作流已验证的 tarball，不能借补录跳过产物核对。
+保留原工作流和测试通过的产物。优先只重跑失败任务。重试会核对草稿内容和已有资产，发现冲突会停止。已发布版本只校验，不替换资产。若实际交付内容需要改变，递增版本重新执行。不要将不同构建的安装包和摘要混用。
 
 ## Agent 目录快照
 
@@ -88,7 +44,7 @@ node scripts/github-release.ts --tag v0.1.6-alpha.2.0 --backfill --changelog CHA
 
 跨宿主升级先备份配置、会话和插件数据库，再按[迁移验证步骤](../test/e2e/README.md#版本迁移的补充验证)核对旧会话恢复、审计保留和误降级拒绝。DSH 0.3 会跳过不兼容的旧插件。回退需要使用与旧插件匹配的宿主，并按宿主的迁移说明处理其数据。
 
-更新桌面安装包时，先确认精确适配器版本已能从 npm 获取，再更新桌面项目的版本与 Registry integrity 清单，并用其锁定工具链打包、验收。只发布适配器不会更新已有桌面 ZIP。一个平台的结果不覆盖其他平台。
+桌面安装包单独构建。更新时核对已验证的 GitHub Release 安装包和 SHA-256。仅发布适配器不会改变已有桌面安装包。
 
 仍需跨越 DSH 0.2.3-alpha.2 → alpha.3 的原生 SQLite 用户，请先按 [DSH SQLite 迁移指南](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.3-alpha.3/docs/upgrade-guide/v0.2.3-alpha.2/sqlite-event-rows/guide.zh.md) 停机备份宿主数据库及相关日志。
 

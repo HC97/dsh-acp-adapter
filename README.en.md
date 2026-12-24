@@ -6,7 +6,6 @@
 
 <p align="center">
   <a href="https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4"><img alt="DSH 0.3.0-rc.4" src="https://img.shields.io/badge/DSH-0.3.0--rc.4-4263EB"></a>
-  <a href="https://www.npmjs.com/package/@zaimokuza/dsh-acp-adapter?activeTab=versions"><img alt="npm next" src="https://img.shields.io/npm/v/%40zaimokuza%2Fdsh-acp-adapter/next?label=npm%20next"></a>
   <a href="https://github.com/HC97/dsh-acp-adapter/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/HC97/dsh-acp-adapter/actions/workflows/ci.yml/badge.svg?branch=feature&amp;event=push"></a>
 </p>
 
@@ -20,24 +19,16 @@ Use Codex or Google Antigravity in **DeepSeek Harness** with the built-in preset
 
 ## Install and update
 
-**First install** Check your DSH version in About. Open **Plugins → Add plugin**, paste the matching package spec, select **Install** and enable the adapter.
+This fork distributes packages through [GitHub Releases](https://github.com/HC97/dsh-acp-adapter/releases). It retains the original package identifier for existing profiles. The example uses `@zaimokuza/dsh-acp-adapter@0.4.0-rc.3` with DSH `0.3.0-rc.3` or `0.3.0-rc.4`.
 
-| DSH           | Paste into “Package name or address”         |
-| ------------- | -------------------------------------------- |
-| 0.3.0-rc.4    | `@zaimokuza/dsh-acp-adapter@0.3.0-rc.4.13`   |
-| 0.3.0-alpha.1 | `@zaimokuza/dsh-acp-adapter@0.3.0-alpha.1.1` |
-
-Starting with `0.4.0-rc.1`, the adapter has its own version sequence. Choose a supported DSH release from the compatibility information. You can still view sessions created with the retired ACP preset. See [legacy profiles and migration](docs/agent-compatibility.en.md#legacy-profiles-and-migration) before resuming them.
-
-**Local candidate** `@zaimokuza/dsh-acp-adapter@0.4.0-rc.3` targets DSH `0.3.0-rc.3` or `0.3.0-rc.4`. From the directory containing the tarball, run the following command to install it in the Web profile.
+Download the matching `.tgz` and `.tgz.sha256` assets. Use the filename from the release. From the download directory, verify the file and install it into your Web profile.
 
 ```sh
-dsh plugin --profile web add ./zaimokuza-dsh-acp-adapter-0.4.0-rc.3.tgz --save-exact
+shasum -a 256 -c zaimokuza-dsh-acp-adapter-0.4.0-rc.3.tgz.sha256 &&
+  dsh plugin --profile web add ./zaimokuza-dsh-acp-adapter-0.4.0-rc.3.tgz --save-exact --ignore-scripts
 ```
 
-**Updating an npm install** Go to **Plugins → Installed → ACP adapter → Versions** and select **Check again**. Expand the list, enable **Show prereleases**, then select **Update** beside the compatible version and confirm. The version list is unavailable for local packages and Git installs.
-
-> You can expand the list to check for RCs even if DSH shows no recommended update. Omitting the version installs npm’s `latest`, which may be incompatible with your host. [Other versions](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter/releases) · [Migrate older profiles](docs/agent-compatibility.en.md#legacy-profiles-and-migration)
+On Windows, compare `Get-FileHash -Algorithm SHA256` with the checksum file. In **Plugins → Add plugin**, use the absolute path of the verified tarball. Restart DSH and refresh the page. Repeat these steps for updates. The upstream npm package follows a separate release schedule. [Migration guide](docs/agent-compatibility.en.md#legacy-profiles-and-migration)
 
 ## Connect an Agent
 
@@ -54,4 +45,4 @@ On Windows, enter a directly executable program for manual connections. If an Ag
 - **Inspect results** by expanding an edit or opening a file delivered through DSH. Supported formats open in the sidebar. [Tools and results](docs/native-reuse.en.md#tools-and-results)
 - **Hand off work** when switching Agents, or start a blank conversation. Review the workspace, summary and attachments before sending. The Agent and its model provider may receive the selected content. [Sessions and handoffs](docs/native-reuse.en.md#sessions-and-input)
 
-[Host tools and archiving](docs/permission-policy.en.md#session-tools) · [Experimental features](docs/native-reuse.en.md#experimental-dsh-features-with-acp) · [Other Agents](docs/agent-compatibility.en.md) · [Report an issue](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter/issues)
+[Host tools and archiving](docs/permission-policy.en.md#session-tools) · [Experimental features](docs/native-reuse.en.md#experimental-dsh-features-with-acp) · [Other Agents](docs/agent-compatibility.en.md) · [Report an issue](https://github.com/HC97/dsh-acp-adapter/issues)

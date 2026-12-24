@@ -78,22 +78,19 @@ describe('public documentation contract', () => {
   it('keeps the published install versions aligned in Chinese and English', () => {
     const zh = read('README.md')
     const en = read('README.en.md')
-    const { name } = JSON.parse(read('package.json'))
-    const installSpecs = (guide: string) =>
-      [...guide.matchAll(/@zaimokuza\/dsh-acp-adapter@([\w.-]+)/g)].map((match) => match[1]).sort()
-    expect(installSpecs(zh)).toEqual(installSpecs(en))
-    expect(installSpecs(zh).length).toBeGreaterThanOrEqual(2)
-    for (const spec of installSpecs(zh)) expect(spec).toMatch(/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/)
+    const { name, version } = JSON.parse(read('package.json'))
+    const tarball = name.replace(/^@/, '').replace('/', '-') + '-' + version + '.tgz'
     expect(zh).toContain('插件 → 添加插件')
-    expect(zh).toContain('显示预发布版本')
     expect(en).toContain('Plugins → Add plugin')
-    expect(en).toContain('Show prereleases')
-    const commands = (guide: string) => guide.match(/^(?:npx @deepseek-ai\/dsh@\S+|dsh) plugin --profile .+$/gm)
+    const commands = (guide: string) => guide.match(/^ *(?:npx @deepseek-ai\/dsh@\S+|dsh) plugin --profile .+$/gm)
     expect(commands(zh)).toEqual(commands(en))
     for (const guide of [zh, en]) {
       for (const agent of ['Codex', 'Google Antigravity']) expect(guide).toContain(agent)
       expect(guide).toContain(name)
-      expect(guide).toContain('`latest`')
+      expect(guide).toContain('https://github.com/HC97/dsh-acp-adapter/releases')
+      expect(guide).toContain('shasum -a 256 -c ' + tarball + '.sha256 &&')
+      expect(guide).toContain('dsh plugin --profile web add ./' + tarball + ' --save-exact --ignore-scripts')
+      expect(guide).not.toContain('npmjs.com/package/')
       expect(guide).not.toMatch(/\badd\s+@zaimokuza\/dsh-acp-adapter(?:\s|$)/m)
     }
   })
@@ -118,7 +115,7 @@ describe('public documentation contract', () => {
         for (const guide of [read(metadata.meta.detail), read(readme)]) expect(guide).toContain('`' + host.trim() + '`')
       }
       expect(documentationLinks(metadata.meta.detail).filter((link) => link.includes(`/${readme}#`))).toEqual([
-        `https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter/blob/v${pkg.version}/${readme}#${anchor}`,
+        `https://github.com/HC97/dsh-acp-adapter/blob/v${pkg.version}/${readme}#${anchor}`,
       ])
     }
   }, 45_000)
@@ -134,9 +131,7 @@ describe('public documentation contract', () => {
       ...globSync('.agents/skills/*/SKILL.md', { cwd: rootPath }).map((path) => path.replaceAll('\\', '/')),
     ]) {
       for (const link of documentationLinks(path)) {
-        const githubBlob = link.match(
-          /^https:\/\/github\.com\/zaimokuza-yoshiteru\/dsh-acp-adapter\/blob\/main\/([^?#]+)/,
-        )
+        const githubBlob = link.match(/^https:\/\/github\.com\/HC97\/dsh-acp-adapter\/blob\/main\/([^?#]+)/)
         if (githubBlob) {
           const repoTarget = decodeURIComponent(githubBlob[1]!)
           expect(existsSync(resolve(rootPath, repoTarget)), `${path} -> ${link}`).toBe(true)

@@ -28,15 +28,9 @@ function verifyRelease(version: string, refType = 'tag', devDependencies = pkg.d
   }
 }
 
-describe('npm release contract', () => {
-  it.each([
-    ['1.2.3-alpha.1', 'alpha'],
-    ['1.2.3-rc.1', 'next'],
-    ['1.2.3', 'latest'],
-  ])('routes release %s to %s', (version, distTag) => {
-    const output = verifyRelease(version)
-    expect(output).toContain(`dist-tag=${distTag}\n`)
-    expect(output).toContain(`tarball=zaimokuza-dsh-acp-adapter-${version}.tgz`)
+describe('GitHub release contract', () => {
+  it.each(['1.2.3-alpha.1', '1.2.3-rc.1', '1.2.3'])('packs version %s without a registry channel', (version) => {
+    expect(verifyRelease(version)).toBe(`tarball=zaimokuza-dsh-acp-adapter-${version}.tgz\n`)
   })
 
   it('blocks local source dependencies from publishing', () => {
@@ -50,24 +44,22 @@ describe('npm release contract', () => {
   })
 
   const workflow = loadWorkflow('publish')
-  const { pack, publish, 'github-release': release, 'registry-notification': notification } = workflow.jobs
+  const { pack, 'github-release': release, 'registry-notification': notification } = workflow.jobs
 
-  it('publishes a verified tag with OIDC only in the protected npm job', () => {
+  it('grants only the asset job write access and never publishes to npm', () => {
     expect(workflow.on.push).toEqual({ tags: ['v*'] })
     expect(workflow.on).toHaveProperty('workflow_dispatch')
     expect(workflow.permissions).toEqual({ contents: 'read', actions: 'read' })
-    expect(publish).toMatchObject({
-      needs: 'pack',
-      environment: 'npm-publish',
-      permissions: { 'id-token': 'write', contents: 'read' },
-    })
-    expect(JSON.stringify(workflow)).not.toMatch(/NPM_TOKEN|NODE_AUTH_TOKEN|corepack/)
+    expect(workflow.jobs).not.toHaveProperty('publish')
+    expect(pkg.private).toBe(true)
+    expect(pkg.publishConfig).toBeUndefined()
+    expect(JSON.stringify(workflow)).not.toMatch(/NPM_TOKEN|NODE_AUTH_TOKEN|npm publish|id-token|npm-publish/)
     expect(pkg.packageManager).toMatch(/^pnpm@\d+\.\d+\.\d+$/)
     const manager = pack.steps.find((s: Step) => s.uses?.startsWith('pnpm/action-setup@'))
     expect(manager).toBeDefined()
     expect(manager.with?.version).toBeUndefined()
     for (const job of Object.values<Job>(workflow.jobs)) {
-      if (job !== publish) expect(job.permissions?.['id-token']).toBeUndefined()
+      expect(job.permissions?.['id-token']).toBeUndefined()
       if (job !== release) expect(job.permissions?.contents).not.toBe('write')
       if (job !== notification) expect(job.permissions?.issues).not.toBe('write')
     }
@@ -102,8 +94,8 @@ describe('npm release contract', () => {
       'node scripts/verify-release.ts',
       "node scripts/sync-release-registry.ts --reuse ${{ steps.registry-checkpoint.outputs.result == 'true' && '--require-frozen' || '' }}",
       'pnpm install --frozen-lockfile',
-      'npm pack --pack-destination dist/npm',
-      'node scripts/test-dsh-matrix.mjs "dist/npm/${{ steps.release.outputs.tarball }}"',
+      'npm pack --pack-destination dist/release',
+      'node scripts/test-dsh-matrix.mjs "dist/release/${{ steps.release.outputs.tarball }}"',
     ]
     let previous = -1
     for (const command of order) {
@@ -118,25 +110,21 @@ describe('npm release contract', () => {
     expect(pkg.scripts.prepack).toBe('pnpm run ci:published')
     expect(commands.filter((run) => run.includes('npm pack '))).toHaveLength(1)
     expect(commands.join('\n')).not.toMatch(/--ignore-scripts|pnpm (?:typecheck|test|build)/)
-    const upload = steps.findIndex(
-      (step) => step.uses?.startsWith('actions/upload-artifact@') && step.with?.name === 'npm-release-tarball',
-    )
+    const digest = steps.findIndex((step) => step.id === 'digest')
+    expect(digest).toBeGreaterThan(0)
+    expect(digest).toBeLessThan(previous)
+    expect(steps[digest]?.run).toContain('shasum -a 256')
+    const upload = steps.findIndex((step) => step.id === 'upload' && step.uses?.startsWith('actions/upload-artifact@'))
     expect(upload).toBeGreaterThan(previous)
-    expect(steps[upload]?.with?.path).toBe('dist/npm/${{ steps.release.outputs.tarball }}')
-    for (const job of [publish, release])
-      expect(job.steps).toContainEqual(
-        expect.objectContaining({
-          uses: expect.stringMatching(/^actions\/download-artifact@/),
-          with: { name: 'npm-release-tarball', path: 'dist/npm' },
-        }),
-      )
-    expect(
-      publish.steps.some((step: Step) =>
-        step.run?.includes(
-          'npm publish "dist/npm/${{ needs.pack.outputs.tarball }}" --access public --tag "${{ needs.pack.outputs.dist-tag }}"',
-        ),
-      ),
-    ).toBe(true)
+    expect(steps[upload]?.with?.path).toBe('dist/release/${{ steps.release.outputs.tarball }}')
+    expect(pack.outputs.sha256).toBe('${{ steps.digest.outputs.sha256 }}')
+    expect(pack.outputs['artifact-id']).toBe('${{ steps.upload.outputs.artifact-id }}')
+    expect(release.steps).toContainEqual(
+      expect.objectContaining({
+        uses: expect.stringMatching(/^actions\/download-artifact@/),
+        with: { 'artifact-ids': '${{ needs.pack.outputs.artifact-id }}', 'merge-multiple': true, path: 'dist/release' },
+      }),
+    )
   })
 
   it('restores the frozen snapshot and keeps fallback reporting independent of publication', () => {
@@ -155,16 +143,16 @@ describe('npm release contract', () => {
     })
   })
 
-  it('gates GitHub writes on successful npm publication', () => {
-    expect(release.if).toBeUndefined()
-    expect(publish.if).toBeUndefined()
-    expect(release.needs).toEqual(['pack', 'publish'])
-    expect(release.permissions).toEqual({ contents: 'write' })
-    const commands = release.steps.map((s: Step) => s.run)
-    expect(commands).toContain(
-      'node scripts/github-release.ts --tarball "dist/npm/${{ needs.pack.outputs.tarball }}" --write',
-    )
-    expect(commands.join('\n')).not.toMatch(/npm publish|--backfill/)
+  it('publishes only the transferred artifact using the producer digest', () => {
+    expect(release.needs).toBe('pack')
+    expect(release.permissions).toEqual({ contents: 'write', actions: 'read' })
+    const write = release.steps.find((s: Step) => s.run?.includes(' --write'))
+    expect(write.run).toBe('node scripts/github-release.ts --tarball "$TARBALL" --sha256 "$EXPECTED_SHA256" --write')
+    expect(write.env).toMatchObject({
+      GH_TOKEN: '${{ github.token }}',
+      EXPECTED_SHA256: '${{ needs.pack.outputs.sha256 }}',
+      TARBALL: 'dist/release/${{ needs.pack.outputs.tarball }}',
+    })
   })
 
   it('derives the exact UI host checkout from the manifest', () => {

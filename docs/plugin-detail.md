@@ -4,4 +4,4 @@
 
 插件独立编号。请在 DSH「关于」里核对宿主版本。
 
-[连接 Agent](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter/blob/v0.4.0-rc.3/README.md#连接-agent) · [反馈问题](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter/issues)
+[连接 Agent](https://github.com/HC97/dsh-acp-adapter/blob/v0.4.0-rc.3/README.md#连接-agent) · [反馈问题](https://github.com/HC97/dsh-acp-adapter/issues)

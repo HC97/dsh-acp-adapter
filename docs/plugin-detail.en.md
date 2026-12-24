@@ -4,4 +4,4 @@ Add a signed-in Agent below, then choose it from the model menu in your conversa
 
 The adapter has its own version number. Check your DSH version in About.
 
-[Connect an Agent](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter/blob/v0.4.0-rc.3/README.en.md#connect-an-agent) · [Report an issue](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter/issues)
+[Connect an Agent](https://github.com/HC97/dsh-acp-adapter/blob/v0.4.0-rc.3/README.en.md#connect-an-agent) · [Report an issue](https://github.com/HC97/dsh-acp-adapter/issues)

@@ -13,15 +13,13 @@
   ],
   "license": "MIT",
   "type": "module",
-  "publishConfig": {
-    "access": "public"
-  },
+  "private": true,
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter.git"
+    "url": "git+https://github.com/HC97/dsh-acp-adapter.git"
   },
-  "bugs": "https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter/issues",
-  "homepage": "https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter",
+  "bugs": "https://github.com/HC97/dsh-acp-adapter/issues",
+  "homepage": "https://github.com/HC97/dsh-acp-adapter",
   "engines": {
     "node": "^24.22.3 || >=26.13.1",
     "dsh": "0.3.0-rc.3 || 0.3.0-rc.4"

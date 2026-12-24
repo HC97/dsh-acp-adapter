@@ -1,18 +1,22 @@
 # 更新记录 / Changelog
 
-此处也记录候选版本的改动。已发布的安装命令、日期及安装包校验值见 [GitHub Releases](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter/releases)。
+此处也记录候选版本的改动。已发布的安装命令、日期及安装包校验值见 [GitHub Releases](https://github.com/HC97/dsh-acp-adapter/releases)。
 
-This log also covers release candidates. Check [GitHub Releases](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter/releases) for published installation commands, dates and package checksums.
+This log also covers release candidates. Check [GitHub Releases](https://github.com/HC97/dsh-acp-adapter/releases) for published installation commands, dates and package checksums.
 
 ## 0.4.0-rc.3
 
 ### 中文
+
+- 本分支使用 GitHub Releases 分发安装包及 SHA-256 校验文件。保留原有插件包标识，便于已有配置继续识别插件。
 
 - 仅保留 Antigravity（agy）和 Codex 的专属行为。包括 Kimi 在内的其他连接使用通用 ACP。DSH 加载模型目录时可能启动所有已配置的 Agent 进行探测。
 - 通用会话沿用对端默认模式，保留表单、模式说明、速度选项和命令原文。模型设置和旧快照不能触发动作工具自动审批。“检查全部 Agent”覆盖全部配置。
 - 核对历史启动指纹与待发操作。匿名托管会话在原模型得到确认时可原地续接。清理归档前重验原有环境记录。保留历史审计和工具记录，移除已撤下的团队工具执行分支。
 
 ### English
+
+- This fork distributes the tarball and SHA-256 checksum through GitHub Releases and retains the original package identifier for existing profiles.
 
 - Keep dedicated behavior for Antigravity (agy) and Codex only. Other connections, including Kimi, use generic ACP. DSH may launch every configured Agent when probing the model catalog.
 - Preserve the peer’s defaults, form fields, mode descriptions, speed options and command names. Model settings and cached snapshots cannot grant action approvals. The batch check covers all profiles.
