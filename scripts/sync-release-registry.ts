@@ -47,6 +47,8 @@ const evidence = option('--evidence', join(root, '.local/registry-release'))
 const files = ['registry.json', 'executables.json']
 const source = 'https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json'
 const sourceCommit = process.env.GITHUB_SHA ?? 'local'
+const requireFrozen = process.argv.includes('--require-frozen')
+const reuse = requireFrozen || process.argv.includes('--reuse')
 const read = <T>(path: string): T => JSON.parse(readFileSync(path, 'utf8'))
 const hashes = (directory: string) =>
   Object.fromEntries(
@@ -110,7 +112,7 @@ function summary(report: RegistrySyncReport) {
   return [
     '## ACP Registry',
     '',
-    `Result: **${report.status}**. ${report.status === 'fallback' ? 'Sync failed; using the validated snapshot committed with this release. Deployment continues.' : 'The complete validated snapshot is used for this release.'}`,
+    `Result: **${report.status}**. ${report.status === 'fallback' ? 'Sync failed. The validated repository snapshot was retained.' : 'The snapshot passed validation.'}`,
     `Agents: ${report.agentCount}. Source commit: ${escape(report.sourceCommit)}.`,
     `Added: ${delta.added.length}; removed: ${delta.removed.length}; updated: ${delta.updated.length}.`,
     '',
@@ -131,11 +133,13 @@ function summary(report: RegistrySyncReport) {
       .sort()
       .map(([id, reason]) => `- Review ${escape(id)} — ${escape(reason)}`),
     '',
-    'Frozen release inputs (SHA-256):',
+    'Registry snapshot (SHA-256)',
     '',
     ...Object.entries(report.hashes).map(([name, hash]) => `- ${name}: \`${hash}\``),
     '',
-    'The release-registry-snapshot artifact contains both JSON files and this report. Re-running this workflow reuses that snapshot; a new workflow run may resolve a newer registry.',
+    reuse
+      ? 'The `release-registry-snapshot` artifact holds the two JSON files and this report. A retry restores the saved snapshot when available.'
+      : 'Review both JSON files and this report in `registry-snapshot-for-review`. Running the sync again fetches the Registry again.',
     '',
   ].join('\n')
 }
@@ -159,14 +163,13 @@ validateIconSources()
 const baseline = snapshot(target)
 const beforeHashes = hashes(target)
 let report: RegistrySyncReport
-const requireFrozen = process.argv.includes('--require-frozen')
 if (requireFrozen) {
   for (const name of [...files, 'report.json', 'summary.md']) {
     const file = statSync(join(evidence, name), { throwIfNoEntry: false })
     if (!file?.isFile() || file.size === 0) throw new Error(`Incomplete frozen Registry checkpoint: ${name}`)
   }
 }
-if (requireFrozen || (process.argv.includes('--reuse') && existsSync(join(evidence, 'report.json')))) {
+if (requireFrozen || (reuse && existsSync(join(evidence, 'report.json')))) {
   report = read<RegistrySyncReport>(join(evidence, 'report.json'))
   const frozen = snapshot(evidence)
   if (
@@ -246,7 +249,5 @@ writeFileSync(join(evidence, 'summary.md'), markdown)
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, markdown)
 if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `status=${report.status}\n`)
 if (report.status === 'fallback')
-  console.warn(
-    '::warning::ACP Registry sync failed; continuing with the validated committed snapshot. See the release summary and registry issue.',
-  )
+  console.warn('::warning::ACP Registry sync failed. Kept the validated repository snapshot. See the Registry summary.')
 console.log(`[registry] ${report.status}; ${report.agentCount} agents; evidence: ${evidence}`)

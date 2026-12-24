@@ -54,9 +54,9 @@ pnpm test:e2e test/e2e/acp-elicitation-detail.e2e.ts -t 'AskUserQuestion'
 node scripts/e2e-shards.ts
 ```
 
-[常规 CI](../../.github/workflows/ci.yml) 保留三平台兼容性检查。当[分片脚本](../../scripts/e2e-shards.ts)确认整个 PR 只编辑已有的说明文档时，UI 检查只运行[插件详情与目录](registry-catalog.e2e.ts)。开发分支和 `main` 的推送、手动运行和无法确认范围的 PR 均跑完整分片。
+[常规 CI](../../.github/workflows/ci.yml) 在每个 PR、推送到 `main` 和手动运行时执行三平台兼容性检查及全部四组 Web 测试。单独推送到 `feature` 不触发 CI，有打开的 PR 时会更新该 PR 的检查。Linux 安装和升级检查只依赖 Linux 生成并校验的安装包。
 
-`feature` 和 `main` 的推送检查、所有 PR、手动 CI 和发布打包都使用 macOS 15（Apple 芯片）运行器。CI 任务摘要记录实际架构。如果任务在执行任何步骤前被取消，请先查看 GitHub 注释。确认运行器分配失败后，只重跑受影响的任务及其依赖。
+macOS 测试和发布打包都使用 macOS 26（Apple 芯片）。CI 摘要记录实际系统版本和架构。任务在启动前被取消时，先查看 GitHub 注释。确认是执行器分配失败后，保留已通过的检查，重跑未完成的任务及其下游任务。
 
 不带过滤条件的 `pnpm test:e2e` 会运行全部已启用的场景。先检查终端里有没有遗留的真实测试开关。复现 CI 分片时使用该任务的参数，例如 `pnpm test:e2e --ci-shard 1/4`，不要附加文件或标题过滤。完整检查按耗时分为四片，每片串行执行且不重试。[原生一致性测试](native-parity.e2e.ts)的三个 Agent 各运行一次，第四片只分配其他场景。
 

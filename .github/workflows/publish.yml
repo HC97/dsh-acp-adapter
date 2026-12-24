@@ -17,7 +17,7 @@ concurrency:
 jobs:
   pack:
     name: Test and verify the GitHub release tarball
-    runs-on: macos-15
+    runs-on: macos-26
     outputs:
       sha256: ${{ steps.digest.outputs.sha256 }}
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
