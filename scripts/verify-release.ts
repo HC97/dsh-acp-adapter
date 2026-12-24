@@ -7,7 +7,7 @@ import { appendFileSync, readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { DSH_SOURCE_VERSION } from './dsh-target.ts'
+import { DSH_SOURCE_VERSION, isDsh } from './dsh-target.ts'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as typeof import('../package.json')
@@ -40,9 +40,7 @@ if (tag !== expectedTag) {
   throw new Error(`发布 tag 必须等于 ${expectedTag}，当前值: ${tag ?? '<missing>'}`)
 }
 
-const hostDevDependencies = Object.entries(pkg.devDependencies ?? {}).filter(
-  ([name]) => name.startsWith('@deepseek-ai/dsh-') || name === '@deepseek-ai/dsh',
-)
+const hostDevDependencies = Object.entries(pkg.devDependencies ?? {}).filter(([name]) => isDsh(name))
 if (
   hostDevDependencies.length === 0 ||
   hostDevDependencies.some(([, version]) => version !== DSH_SOURCE_VERSION) ||

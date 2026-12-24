@@ -8,8 +8,7 @@ import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { DSH_SOURCE_VERSION } from './dsh-target.ts'
-import satisfies from 'semver/functions/satisfies.js'
-import { redactGateOutput } from './install-gate.ts'
+import { assertBundleHost, redactGateOutput } from './install-gate.ts'
 
 export const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 export const adapter = '@zaimokuza/dsh-acp-adapter'
@@ -43,14 +42,6 @@ export function upgradeInputs(args, version, integrity) {
   assert.equal(digest(released, algorithm, 'base64'), expected, `expected the published ${version} tarball`)
   assert.notEqual(digest(candidate), digest(released), 'candidate must differ from the previous package')
   return { released, candidate, releasedProject }
-}
-
-export function assertBundleHost(manifest, hostVersion) {
-  const range = manifest.engines?.dsh
-  assert(
-    typeof range === 'string' && range.trim() && satisfies(hostVersion, range, { includePrerelease: true }),
-    `DSH ${hostVersion} is outside the installed adapter's declared range`,
-  )
 }
 
 export function unpackBundle(sandbox, file, name, hostProject, version) {

@@ -16,6 +16,7 @@ import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSyn
 import os from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import satisfies from 'semver/functions/satisfies.js'
 import { parseDocument } from 'yaml'
 import { DSH_HOSTS } from './dsh-target.ts'
 
@@ -402,7 +403,7 @@ export function ownInstallHost(child: ChildProcess, gracefulTimeoutMs = 5_000) {
 }
 
 export async function bootAndCheck(hostRoot: string, dshHome: string) {
-  const bin = hostCli(hostRoot)
+  const { bin } = hostCli(hostRoot)
   if (!existsSync(bin)) fail(`DSH CLI not found at ${bin}; build the source reference first`)
   // DSH binds its own ephemeral port and prints the actual authenticated URL.
   const child = spawn(process.execPath, [bin, '--profile', profileName, '--port', '0', '--no-open'], {
@@ -437,12 +438,21 @@ export async function bootAndCheck(hostRoot: string, dshHome: string) {
   }
 }
 
+/** Check the installed bundle's own range, including historical upgrade fixtures. */
+export function assertBundleHost(manifest: { engines?: { dsh?: unknown } }, hostVersion: string) {
+  const range = manifest.engines?.dsh
+  if (typeof range !== 'string' || !range.trim() || !satisfies(hostVersion, range, { includePrerelease: true }))
+    fail(`DSH ${hostVersion} is outside the installed adapter's declared range`)
+}
+
 function hostCli(hostRoot: string) {
   const manifest = JSON.parse(readFileSync(join(hostRoot, 'package.json'), 'utf8'))
   if (!DSH_HOSTS.includes(manifest.version)) fail(`Unsupported DSH release: ${manifest.version}`)
-  return manifest.name === '@deepseek-ai/dsh'
-    ? join(hostRoot, 'lib', 'bin.js')
-    : join(hostRoot, 'apps', 'cli', 'lib', 'bin.js')
+  const bin =
+    manifest.name === '@deepseek-ai/dsh'
+      ? join(hostRoot, 'lib', 'bin.js')
+      : join(hostRoot, 'apps', 'cli', 'lib', 'bin.js')
+  return { bin, version: manifest.version as string }
 }
 
 export async function checkInstall(args: InstallGateArgs, exercise?: (directory: string) => void) {
@@ -450,7 +460,8 @@ export async function checkInstall(args: InstallGateArgs, exercise?: (directory:
     console.log(usage())
     return
   }
-  if (!existsSync(hostCli(args.hostRoot))) fail(`host root is not a built DSH tree: ${args.hostRoot}`)
+  const { bin, version } = hostCli(args.hostRoot)
+  if (!existsSync(bin)) fail(`host root is not a built DSH tree: ${args.hostRoot}`)
   const tempRoot = mkdtempSync(join(os.tmpdir(), 'dsh-acp-install-'))
   const dshHome = join(tempRoot, 'home')
   const evidence = join(tempRoot, 'result.json')
@@ -478,19 +489,14 @@ export async function checkInstall(args: InstallGateArgs, exercise?: (directory:
     }
     writeFileSync(env.npm_config_userconfig, '')
     writeFileSync(env.npm_config_globalconfig, '')
-    const beforeInstallDump = run(
-      process.execPath,
-      [hostCli(args.hostRoot), '--profile', profileName, '--dump-config'],
-      {
-        env,
-        timeout: 30_000,
-      },
-    ).stdout
+    const dump = () =>
+      run(process.execPath, [bin, '--profile', profileName, '--dump-config'], { env, timeout: 30_000 }).stdout
+    const beforeInstallDump = dump()
     const installSpec = args.spec ?? tgz!
     run(
       process.execPath,
       [
-        hostCli(args.hostRoot),
+        bin,
         'plugin',
         '--profile',
         profileName,
@@ -509,16 +515,14 @@ export async function checkInstall(args: InstallGateArgs, exercise?: (directory:
         (initialManifest.version !== packageJson.version || initialManifest.engines?.dsh !== packageJson.engines.dsh))
     )
       fail('initial spec did not install the expected package manifest')
+    if (args.spec === undefined) assertBundleHost(initialManifest, version)
     if (args.updateSpec !== undefined) {
       writeFileSync(
         join(dshHome, 'profiles', profileName, 'cordis.patch.yml'),
         '- id: dsh-acp-adapter\n  config:\n    devinReviewModel: swe-1-6-fast\n',
       )
     }
-    const initialDump = run(process.execPath, [hostCli(args.hostRoot), '--profile', profileName, '--dump-config'], {
-      env,
-      timeout: 30_000,
-    }).stdout
+    const initialDump = dump()
     assertComposedDump(initialDump, args.updateSpec === undefined ? 'current' : 'upgrade-baseline')
     assertOnlyBundleCompositionChanged(beforeInstallDump, initialDump)
     if (args.updateSpec !== undefined) assertAcpConfigSentinel(initialDump)
@@ -526,11 +530,10 @@ export async function checkInstall(args: InstallGateArgs, exercise?: (directory:
     let update: { expectedVersion: string; installedVersion: string } | undefined
     if (args.updateSpec !== undefined) {
       const expectedVersion = await updateSpecVersion(args.updateSpec)
-      run(
-        process.execPath,
-        [hostCli(args.hostRoot), 'plugin', '--profile', profileName, 'add', args.updateSpec, '--save-exact'],
-        { env, timeout: 120_000 },
-      )
+      run(process.execPath, [bin, 'plugin', '--profile', profileName, 'add', args.updateSpec, '--save-exact'], {
+        env,
+        timeout: 120_000,
+      })
       const updatedManifest = installedPluginManifest(dshHome)
       if (updatedManifest.name !== packageName || updatedManifest.version !== expectedVersion)
         fail(`update resolved ${String(updatedManifest.version)}; expected ${expectedVersion}`)
@@ -540,10 +543,7 @@ export async function checkInstall(args: InstallGateArgs, exercise?: (directory:
       if (profileManifest.dependencies?.[packageName] !== expectedVersion)
         fail('updated profile dependency is not pinned to the resolved version')
       update = { expectedVersion, installedVersion: String(updatedManifest.version) }
-      const updatedDump = run(process.execPath, [hostCli(args.hostRoot), '--profile', profileName, '--dump-config'], {
-        env,
-        timeout: 30_000,
-      }).stdout
+      const updatedDump = dump()
       assertComposedDump(updatedDump)
       assertAcpConfigSentinel(updatedDump)
       assertOnlyBundleCompositionChanged(initialDump, updatedDump)
@@ -552,14 +552,11 @@ export async function checkInstall(args: InstallGateArgs, exercise?: (directory:
     if (!args.skipBoot) boot = await bootAndCheck(args.hostRoot, dshHome)
     exercise?.(tempRoot)
     if (args.updateSpec !== undefined) writeFileSync(join(dshHome, 'profiles', profileName, 'cordis.patch.yml'), '[]\n')
-    run(process.execPath, [hostCli(args.hostRoot), 'plugin', '--profile', profileName, 'remove', packageName], {
+    run(process.execPath, [bin, 'plugin', '--profile', profileName, 'remove', packageName], {
       env,
       timeout: 120_000,
     })
-    const afterRemove = run(process.execPath, [hostCli(args.hostRoot), '--profile', profileName, '--dump-config'], {
-      env,
-      timeout: 30_000,
-    }).stdout
+    const afterRemove = dump()
     assertBundleRemoved(afterRemove)
     assertOnlyBundleCompositionChanged(beforeInstallDump, afterRemove)
     const profilePackage = JSON.parse(readFileSync(join(dshHome, 'profiles', profileName, 'package.json'), 'utf8'))

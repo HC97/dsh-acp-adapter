@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { checkColdSession, seed } from './host-session.mjs'
 import {
   assertAcpConfigSentinel,
+  assertBundleHost,
   assertBundleRemoved,
   assertComposedDump,
   assertOnlyBundleCompositionChanged,
@@ -16,7 +17,6 @@ import {
 } from './install-gate.ts'
 import {
   adapter,
-  assertBundleHost,
   candidateManifest,
   digest,
   hostRoot,

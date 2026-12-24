@@ -98,6 +98,7 @@
     "verify:release": "node scripts/verify-release.ts",
     "check:stale-build": "node scripts/check-stale-build.ts",
     "prepack": "pnpm run ci:published",
+    "sync:host-peers": "node scripts/dsh-target.ts --sync-peers",
     "test:hosts": "node scripts/test-dsh-matrix.mjs",
     "test:e2e": "node scripts/check-toolchain.mjs && node scripts/typecheck-e2e.ts && node scripts/test-e2e.mjs",
     "verify:dev-install": "node scripts/verify-dev-dependencies.ts",
@@ -163,8 +164,6 @@
     "@deepseek-ai/dsh-system-prompt": "0.3.0-rc.3 || 0.3.0-rc.4",
     "@deepseek-ai/dsh-timeout": "0.3.0-rc.3 || 0.3.0-rc.4",
     "@deepseek-ai/dsh-tool-fs": "0.3.0-rc.3 || 0.3.0-rc.4",
-    "@deepseek-ai/dsh-tool-fs-search": "0.3.0-rc.3 || 0.3.0-rc.4",
-    "@deepseek-ai/dsh-tool-jobs": "0.3.0-rc.3 || 0.3.0-rc.4",
     "@deepseek-ai/dsh-tool-todo": "0.3.0-rc.3 || 0.3.0-rc.4",
     "@deepseek-ai/dsh-tools": "0.3.0-rc.3 || 0.3.0-rc.4",
     "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.3 || 0.3.0-rc.4",
@@ -321,12 +320,6 @@
       "optional": true
     },
     "@deepseek-ai/dsh-tool-fs": {
-      "optional": true
-    },
-    "@deepseek-ai/dsh-tool-fs-search": {
-      "optional": true
-    },
-    "@deepseek-ai/dsh-tool-jobs": {
       "optional": true
     },
     "@deepseek-ai/dsh-tool-todo": {

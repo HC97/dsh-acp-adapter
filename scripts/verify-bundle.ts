@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url'
 import { coversClientRequest, PLATFORM_EXTERNALS, PLATFORM_PACKAGES } from './dsh-platform-snapshot.ts'
 import { assertTarballEntries } from './install-gate.ts'
 import { findMissingRelativeRuntimeImports } from './verify-runtime-closure.ts'
-import { DSH_COMPAT_RANGE, DSH_HOSTS, DSH_SOURCE_VERSION } from './dsh-target.ts'
+import { DSH_COMPAT_RANGE, DSH_HOSTS, DSH_SOURCE_VERSION, dshPeerChanges, isDsh } from './dsh-target.ts'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const read = (rel: string) => readFileSync(join(root, rel), 'utf8')
@@ -125,15 +125,16 @@ for (const spec of declaredExternal) {
 
 // Host compatibility is separate from exact published development dependencies.
 for (const host of DSH_HOSTS) if (valid(host) !== host) fail(`Invalid DSH release: ${host}`)
+for (const name of dshPeerChanges(pkg.peerDependencies, DSH_COMPAT_RANGE))
+  fail(`package.json: peerDependencies.${name} must be ${DSH_COMPAT_RANGE}; run pnpm sync:host-peers`)
+for (const name of Object.keys(pkg.peerDependenciesMeta ?? {})) {
+  if (!Object.hasOwn(pkg.peerDependencies, name)) fail(`Unused peer metadata: ${name}`)
+}
 for (const [name, peerRange] of Object.entries(pkg.peerDependencies ?? {})) {
   if (pkg.peerDependenciesMeta?.[name]?.optional !== true) {
     fail(`package.json: peerDependenciesMeta.${name}.optional must be true; host modules must not be auto-installed`)
   }
-  const dsh = name === '@deepseek-ai/dsh' || name.startsWith('@deepseek-ai/dsh-')
-  if (dsh && peerRange !== DSH_COMPAT_RANGE) {
-    fail(`package.json: peerDependencies.${name} is ${peerRange}; expected ${DSH_COMPAT_RANGE}`)
-  }
-  const buildVersion = dsh ? DSH_SOURCE_VERSION : peerRange
+  const buildVersion = isDsh(name) ? DSH_SOURCE_VERSION : peerRange
   if (pkg.devDependencies?.[name] !== buildVersion) {
     fail(`package.json: devDependencies.${name} must be ${buildVersion}`)
   }
@@ -145,7 +146,7 @@ for (const section of ['dependencies', 'optionalDependencies'] as const) {
   }
 }
 for (const [name, version] of Object.entries(pkg.devDependencies ?? {})) {
-  if ((name.startsWith('@deepseek-ai/dsh-') || name === '@deepseek-ai/dsh') && version !== DSH_SOURCE_VERSION)
+  if (isDsh(name) && version !== DSH_SOURCE_VERSION)
     fail(`package.json: devDependencies.${name} must be ${DSH_SOURCE_VERSION}`)
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) {
     fail(`package.json: devDependencies.${name} must pin an exact tool version; found ${version}`)
