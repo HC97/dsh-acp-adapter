@@ -67,7 +67,7 @@ it('applies the same native skill and web policy to manual and preset launches',
 it('preserves explicit profile receipts and separates a manual wrapper from an explicit Codex preset', () => {
   const config = { ...base, runtime: 'codex' as const }
   const fingerprint = acpLaunchFingerprint({ profileId: 'codex', config, env: {} })
-  expect(acpLaunchFingerprint({ profileId: 'codex', config: base, env: {} })).toEqual(fingerprint)
+  expect(acpLaunchFingerprint({ profileId: 'codex', config: base, env: {} })).not.toEqual(fingerprint)
   const receipt = createHash('sha256').update(JSON.stringify(fingerprint)).digest('hex').slice(0, 16)
   expect(profileLaunchIdentityHash('codex', config, {})).toBe(receipt)
   expect(profileLaunchIdentityHash('codex', base, {})).not.toBe(receipt)

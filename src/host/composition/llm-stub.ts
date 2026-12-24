@@ -18,7 +18,7 @@ import type {
 import type * as acp from '@agentclientprotocol/sdk'
 import { acpProbeConfigKey, acpProbeFresh } from '../../domain/session/agent-config.ts'
 import type { AcpStubAgentConfig } from '../../domain/session/agent-config.ts'
-import { effectiveRuntimeOf, retiredAgentReason } from '../../contract/agent-config.ts'
+import { effectiveRuntimeOf } from '../../contract/agent-config.ts'
 import { modelProbeOptions, hasPeerIdentity } from '../../agents/compatibility.ts'
 import { acpConfigOptionsSnapshot } from '../../domain/session/acp-config-options.ts'
 import { acpCanonicalHash16 } from '../../persistence/sidecar.ts'
@@ -326,8 +326,6 @@ export class AcpStubAdapter extends LlmAdapter {
         code: 'ACP_UNKNOWN_PROVIDER',
       })
     }
-    const retired = retiredAgentReason(provider.replace(/^acp-/, ''), config)
-    if (retired !== undefined) throw LlmError.fromFailure({ message: retired, code: 'ACP_AGENT_RETIRED' })
     const key = acpProbeConfigKey(config)
     const cached = this.cache.get(provider)
     if (

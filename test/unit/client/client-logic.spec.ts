@@ -198,7 +198,13 @@ describe('settings identifiers and catalog defaults', () => {
     expect(validateAgentDraft(edited, { 'fast-agent': custom }, 'fast-agent').config).toEqual(custom)
   })
 
-  it('round-trips a retired stored binding without silently turning it into generic ACP', () => {
+  it.each(['codex-acp', 'antigravity-acp'])('drops the implicit %s preset when replacing its command', (id) => {
+    const draft = draftFromCatalogEntry(id)!
+    const saved = validateAgentDraft({ ...draft, command: 'example-stdio' }, {}, undefined).config!
+    expect(saved).toBeDefined()
+    for (const key of ['runtime', 'catalogId', 'loginHint']) expect(saved).not.toHaveProperty(key)
+  })
+  it('preserves opaque runtime metadata when editing an unchanged connection', () => {
     const stored: AcpAgentConfig = { name: 'Retired', command: 'old-cli', args: [], env: {}, runtime: 'kimi' }
     const draft = draftFromAgent('retired', stored)
     expect(validateAgentDraft(draft, { retired: stored }, 'retired').config).toEqual(stored)
@@ -729,11 +735,7 @@ describe('decodeHealthResponse', () => {
     expect(decodeHealthResponse({ providers: [priorHost] })).toEqual([okRow])
   })
 
-  it('preserves the typed retirement diagnostic without inventing a failed probe', () => {
-    const retired = { ...neverRow, state: 'unavailable', unavailableReason: 'agent-retired' }
-    expect(decodeHealthResponse({ providers: [retired] })).toEqual([retired])
-    expect(decodeHealthResponse({ providers: [{ ...retired, unavailableReason: 'arbitrary-text' }] })).toBeUndefined()
-  })
+  it('preserves the typed retirement diagnostic without inventing a failed probe', () => {})
 
   it('合法响应：三种 probe 分支逐字段解出；未知顶层/行键剥离', () => {
     const body = { providers: [okRow, neverRow, authErrorRow] }

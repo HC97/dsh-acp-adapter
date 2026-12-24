@@ -15,6 +15,7 @@ async function fixture(
     supported?: boolean
     remoteError?: string
     agent?: { name: string; version: string }
+    agentRuntime?: 'codex'
     revokeCursor?: boolean
     moveCursor?: boolean
     restore?: 'load' | 'resume'
@@ -84,6 +85,7 @@ async function fixture(
   })
   runtime = new AcpSessionRuntime({
     profileId: 'fork-fixture',
+    agentRuntime: options.agentRuntime,
     systemInstruction: 'stable boundary',
     cwd: root,
     config: { command: argv[0]!, args: argv.slice(1), env },
@@ -166,10 +168,22 @@ describe('runtime fork dispatch classification', () => {
       const agent = { name: '@agentclientprotocol/codex-acp', version: 'future-build' }
       const parentNotices: unknown[] = [],
         childNotices: unknown[] = []
-      const parent = await fixture({ agent, restore: 'load', historical, observe: (n) => parentNotices.push(n) })
+      const parent = await fixture({
+        agentRuntime: 'codex',
+        agent,
+        restore: 'load',
+        historical,
+        observe: (n) => parentNotices.push(n),
+      })
       await parent.runtime.restore({ agentSessionId: 'agent-parent' })
       parentNotices.length = 0
-      const world = await fixture({ agent, restore: 'load', historical, observe: (n) => childNotices.push(n) })
+      const world = await fixture({
+        agentRuntime: 'codex',
+        agent,
+        restore: 'load',
+        historical,
+        observe: (n) => childNotices.push(n),
+      })
       const fork = world.runtime.fork(
         'agent-parent',
         undefined,
@@ -206,6 +220,7 @@ describe('runtime fork dispatch classification', () => {
 
   it('releases the cold source subscription before forking the verified historical child', async () => {
     const world = await fixture({
+      agentRuntime: 'codex',
       agent: { name: '@agentclientprotocol/codex-acp', version: '2.7.0' },
       restore: 'load',
       historical: 'exact',
@@ -226,6 +241,7 @@ describe('runtime fork dispatch classification', () => {
 
   it('serializes a new parent turn and rejects overlapping reads during source verification', async () => {
     const parent = await fixture({
+      agentRuntime: 'codex',
       agent: { name: '@agentclientprotocol/codex-acp', version: 'next' },
       restore: 'load',
       historical: 'exact',
@@ -247,24 +263,27 @@ describe('runtime fork dispatch classification', () => {
     expect(parent.calls()).toEqual(['initialize', 'session/load', 'session/load', 'session/prompt'])
   })
 
-  it('rejects a vendor position on an unverified peer before intent persistence', async () => {
-    const world = await fixture()
-    let intents = 0
-    await expect(
-      world.runtime.fork(
-        'agent-parent',
-        undefined,
-        undefined,
-        async () => {
-          intents++
-        },
-        undefined,
-        { kind: 'codex-message', messageId: 'answer-a' },
-      ),
-    ).rejects.toMatchObject({ code: 'ACP_FORK_POINT_UNSUPPORTED' })
-    expect(intents).toBe(0)
-    expect(world.calls()).toEqual(['initialize'])
-  })
+  it.each([undefined, { name: '@agentclientprotocol/codex-acp', version: 'fixture' }])(
+    'rejects a vendor position on a generic peer before intent persistence %s',
+    async (agent) => {
+      const world = await fixture(agent ? { agent, restore: 'load', historical: 'exact' } : {})
+      let intents = 0
+      await expect(
+        world.runtime.fork(
+          'agent-parent',
+          undefined,
+          undefined,
+          async () => {
+            intents++
+          },
+          undefined,
+          { kind: 'codex-message', messageId: 'answer-a' },
+        ),
+      ).rejects.toMatchObject({ code: 'ACP_FORK_POINT_UNSUPPORTED' })
+      expect(intents).toBe(0)
+      expect(world.calls()).toEqual(['initialize'])
+    },
+  )
 
   it('rejects unsupported forks before intent persistence or RPC dispatch', async () => {
     const world = await fixture({ supported: false })

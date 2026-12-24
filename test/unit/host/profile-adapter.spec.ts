@@ -315,7 +315,7 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
           [Symbol.asyncIterator]()
           .next(),
       ).rejects.toThrow('captured runtime options')
-      expect(enabled).toBe(scenario === 'projected' || scenario === 'antigravity')
+      expect(enabled).toBe(scenario === 'projected' || scenario === 'antigravity' || scenario === 'other runtime')
     } finally {
       await adapter.close()
     }

@@ -254,7 +254,7 @@ describe('AcpAccountSettingsSection', () => {
     expect(mountedText).toContain('Antigravity')
     expect(mountedText).toContain('Codex')
     expect(mountedText).toContain('CodeBuddy')
-    expect(mountedText).not.toContain('Kimi')
+    expect(mountedText).toContain('Kimi')
     expect(mountedText).toContain('Gemini · 5 小时')
     expect(mountedText).not.toContain(zh.accountPlanNotReported)
 
@@ -277,6 +277,7 @@ describe('AcpAccountSettingsSection', () => {
       { id: 'agy', refresh: true, peek: undefined },
       { id: 'codebuddy', refresh: true, peek: undefined },
       { id: 'codex', refresh: true, peek: undefined },
+      { id: 'kimi', refresh: true, peek: undefined },
     ])
 
     // Clicking single-card refresh triggers refresh=true only for that agent.

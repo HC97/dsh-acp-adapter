@@ -25,7 +25,7 @@ export async function admitTurnInput({
   hostRoot,
   sessionKey,
   durableSidecar,
-  generationId,
+  matchesGeneration,
   managedRoute,
   verifiedNamed,
 }: {
@@ -34,7 +34,7 @@ export async function admitTurnInput({
   hostRoot: Context | undefined
   sessionKey: string
   durableSidecar: Pick<AcpSidecar, 'blockUnconfirmedAutoResume' | 'readLatestBinding' | 'readDispatch'>
-  generationId: string | undefined
+  matchesGeneration: (saved: string) => boolean
   managedRoute: boolean
   verifiedNamed: boolean
 }) {
@@ -64,8 +64,8 @@ export async function admitTurnInput({
   if (
     messages.some(
       ({ source }) =>
-        (source.kind === 'acp-handoff' && source.launchIdentity !== generationId) ||
-        (source.kind === 'dsh-acp-adapter/agent-task' && source.profileIdentity !== generationId),
+        (source.kind === 'acp-handoff' && (!source.launchIdentity || !matchesGeneration(source.launchIdentity))) ||
+        (source.kind === 'dsh-acp-adapter/agent-task' && !matchesGeneration(source.profileIdentity)),
     )
   )
     throw LlmError.fromFailure({

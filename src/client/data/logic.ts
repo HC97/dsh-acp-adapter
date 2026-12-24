@@ -140,7 +140,6 @@ export function draftFromAgent(id: string, config: AcpAgentConfig): AgentDraft {
     envText: formatEnvText(visibleEnv),
     loginHint: config.loginHint ?? '',
     ...(Object.keys(maskedEnv).length === 0 ? {} : { maskedEnv }),
-    // 边界：runtime 绑定不暴露编辑，原样过站（保存时挂回，见 validateAgentDraft）
     ...(config.runtime === undefined ? {} : { runtime: config.runtime }),
   }
 }
@@ -263,7 +262,17 @@ export function validateAgentDraft(
   const name = draft.name.trim()
   const command = draft.command.trim()
   const args = parseArgsText(draft.argsText)
-  const loginHint = draft.loginHint.trim()
+  const original = editingId === undefined ? undefined : agents[editingId]
+  const entry = draft.catalogId ? catalogEntryOf(draft.catalogId) : undefined
+  const before = original ?? entry
+  // Existing explicitly bound wrappers remain bound. A replacement executable
+  // must not inherit hidden features or the catalog's login instructions.
+  const replaced =
+    before !== undefined && (before.command !== command || JSON.stringify(before.args) !== JSON.stringify(args))
+  const retain =
+    !replaced ||
+    (presetRuntime(draft) !== undefined && effectiveRuntimeOf(id, { command, args }) === presetRuntime(draft))
+  const loginHint = !retain && draft.loginHint.trim() === entry?.loginHint ? '' : draft.loginHint.trim()
   const validation: {
     id?: DraftError
     name?: DraftError
@@ -282,7 +291,7 @@ export function validateAgentDraft(
     const key: DraftErrorKey = parsedEnv.failure.reason === 'key' ? 'errorEnvKey' : 'errorEnvDuplicate'
     validation.env = { key, params: { line: parsedEnv.failure.line } }
   }
-  const draftRuntime = presetRuntime(draft)
+  const draftRuntime = retain ? presetRuntime(draft) : undefined
   if (draftRuntime !== undefined) {
     for (const [existingId, existing] of Object.entries(agents)) {
       if (existingId === editingId) continue
@@ -313,9 +322,8 @@ export function validateAgentDraft(
       // 掩码键原样合回（用户同名重填的显式行优先 = 轮换值）
       env: { ...draft.maskedEnv, ...parsedEnv.env },
       ...(loginHint === '' ? {} : { loginHint }),
-      // 边界：存量 agent 的 runtime 绑定原样挂回（编辑器不暴露，保存不得静默解除）
-      ...(draft.runtime === undefined ? {} : { runtime: draft.runtime }),
-      ...(draft.catalogId === undefined ? {} : { catalogId: draft.catalogId }),
+      ...(!retain || draft.runtime === undefined ? {} : { runtime: draft.runtime }),
+      ...(!retain || draft.catalogId === undefined ? {} : { catalogId: draft.catalogId }),
     },
   }
 }
@@ -441,7 +449,6 @@ export interface AcpProviderHealth {
   /** Configuration state derived by the Host. */
   state: AcpAgentConfigState
   checking?: true
-  unavailableReason?: 'agent-retired'
   probe:
     | { status: 'never'; at: null }
     | {
@@ -520,10 +527,7 @@ export function decodeHealthResponse(body: unknown): readonly AcpProviderHealth[
 
 function decodeHealthRow(raw: unknown): AcpProviderHealth | undefined {
   if (!isPlainObject(raw)) return undefined
-  const { id, name, command, args, loginHint, executable, version, state, probe, unavailableReason } = raw as Record<
-    string,
-    unknown
-  >
+  const { id, name, command, args, loginHint, executable, version, state, probe } = raw as Record<string, unknown>
   if (typeof id !== 'string' || typeof name !== 'string' || typeof command !== 'string') return undefined
   if (!Array.isArray(args) || !args.every((arg) => typeof arg === 'string')) return undefined
   if (!(typeof loginHint === 'string' || loginHint === null)) return undefined
@@ -531,7 +535,6 @@ function decodeHealthRow(raw: unknown): AcpProviderHealth | undefined {
   if (!(typeof version === 'string' || version === null)) return undefined
   // 五态：词表外一律整行拒绝（health 响应整体失格，与 decodeHealthResponse 口径一致）
   if (typeof state !== 'string' || !(ACP_AGENT_CONFIG_STATES as readonly string[]).includes(state)) return undefined
-  if (unavailableReason !== undefined && unavailableReason !== 'agent-retired') return undefined
   const checking = raw['checking']
   if (checking !== undefined && checking !== true) return undefined
   const probeRow = decodeProbeRow(probe)
@@ -547,7 +550,6 @@ function decodeHealthRow(raw: unknown): AcpProviderHealth | undefined {
     state: state as AcpAgentConfigState,
     ...(checking && { checking }),
     probe: probeRow,
-    ...(unavailableReason === undefined ? {} : { unavailableReason }),
   }
 }
 

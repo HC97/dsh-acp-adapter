@@ -4,15 +4,9 @@ import { translateAcpPromptUsage } from '../../../src/domain/session/prompt-usag
 
 describe('hasConfirmedPerTurnPromptUsage', () => {
   it('enables native per-turn usage only for empirically verified Antigravity and Codex peers', () => {
-    expect(hasConfirmedPerTurnPromptUsage(undefined, 'antigravity')).toBe(true)
-    expect(hasConfirmedPerTurnPromptUsage(undefined, 'codex')).toBe(true)
-    expect(hasConfirmedPerTurnPromptUsage('Antigravity ACP Server', undefined)).toBe(true)
-    expect(hasConfirmedPerTurnPromptUsage('@agentclientprotocol/codex-acp', undefined)).toBe(true)
-
-    expect(hasConfirmedPerTurnPromptUsage(undefined, undefined)).toBe(false)
-    expect(hasConfirmedPerTurnPromptUsage(undefined, 'unbound')).toBe(false)
-    expect(hasConfirmedPerTurnPromptUsage('claude-code-acp', 'claude')).toBe(false)
-    expect(hasConfirmedPerTurnPromptUsage('opencode', 'opencode')).toBe(false)
+    for (const runtime of ['antigravity', 'codex']) expect(hasConfirmedPerTurnPromptUsage(runtime)).toBe(true)
+    for (const runtime of [undefined, 'generic', 'Antigravity ACP Server', '@agentclientprotocol/codex-acp'])
+      expect(hasConfirmedPerTurnPromptUsage(runtime)).toBe(false)
   })
 })
 

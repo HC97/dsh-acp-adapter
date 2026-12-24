@@ -16,7 +16,6 @@ export function healthDiagnostic(
       reference: diagnosticReference(transportError),
     }
   }
-  if (health?.unavailableReason === 'agent-retired') return { message: t('agentRetired') }
   if (health?.probe.status !== 'error') return undefined
   const key: AcpLocaleKey =
     health.probe.failureKind === 'spawn-failure'

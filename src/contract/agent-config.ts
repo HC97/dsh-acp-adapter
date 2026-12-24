@@ -99,9 +99,8 @@ function shortSecretHash(value: string): string {
 
 export const ACP_AGENT_IDS = ['codex', 'antigravity'] as const
 export type AcpAgentId = (typeof ACP_AGENT_IDS)[number]
-// Recognize previously stored settings without routing them to a dedicated implementation.
-export const ACP_CONFIGURED_RUNTIMES = [...ACP_AGENT_IDS, 'devin', 'claude', 'codebuddy', 'kimi'] as const
-export type AcpConfiguredRuntime = (typeof ACP_CONFIGURED_RUNTIMES)[number]
+// Unknown persisted identifiers are inert. Only AcpAgentId can select an adapter.
+export type AcpConfiguredRuntime = string
 
 type LaunchIdentity = {
   readonly runtime?: AcpConfiguredRuntime | undefined
@@ -125,30 +124,20 @@ const RUNTIME_REGISTRY_IDS: Readonly<Record<AcpAgentId, string>> = {
 
 /** A user-chosen ID and display metadata do not identify a protocol implementation. */
 export function effectiveRuntimeOf(id: string, config?: LaunchIdentity): AcpAgentId | undefined {
-  if (config?.runtime !== undefined) return presetRuntime(config)
-  if (!config?.command || retiredAgentReason(id, config)) return undefined
+  const preset = presetRuntime(config)
+  if (preset || !config?.command) return preset
   if (isDirectAntigravityLaunch(id, { command: config.command, args: config.args })) return 'antigravity'
   if (/[\\/]/.test(config.command) && !absoluteLaunchPath(config.command)) return undefined
   return /(?:^|[\\/])codex-acp(?:\.(?:exe|cmd))?$/i.test(config.command) && !config.args?.length ? 'codex' : undefined
 }
 
-/** Retained settings are never silently rebound to generic ACP or launched. */
-export function retiredAgentReason(
-  id: string,
-  config?: { readonly runtime?: AcpConfiguredRuntime | undefined },
-): string | undefined {
-  return config?.runtime === 'kimi' || (config?.runtime === undefined && id === 'kimi')
-    ? 'Kimi support has been removed. This saved configuration and its history are retained; remove the configuration explicitly when no longer needed.'
-    : undefined
-}
-
 /** Catalog metadata does not participate in execution identity. */
 export function catalogIdOf(
   id: string,
-  config: { readonly runtime?: AcpConfiguredRuntime | undefined; readonly catalogId?: string | undefined },
-): string {
+  config: LaunchIdentity & { readonly catalogId?: string | undefined },
+): string | undefined {
   const runtime = effectiveRuntimeOf(id, config)
-  return config.catalogId ?? (runtime === undefined ? id : RUNTIME_REGISTRY_IDS[runtime])
+  return config.catalogId ?? (runtime === undefined ? undefined : RUNTIME_REGISTRY_IDS[runtime])
 }
 
 export function absoluteLaunchPath(value: string, platform?: string): boolean {
@@ -159,7 +148,7 @@ export function absoluteLaunchPath(value: string, platform?: string): boolean {
 /** Match the direct CLI form shared by billing and conversation cleanup.
  * Never infer this from catalog metadata, wrappers or relative paths. */
 export function isDirectAntigravityLaunch(
-  id: string,
+  _id: string,
   config: {
     readonly command: string
     readonly args?: readonly string[] | undefined
@@ -167,12 +156,8 @@ export function isDirectAntigravityLaunch(
   },
   platform?: string,
 ): boolean {
-  if (
-    retiredAgentReason(id, config) !== undefined ||
-    (/[\\/]/.test(config.command) && !absoluteLaunchPath(config.command, platform))
-  )
-    return false
-  const runtime = config.runtime
+  if (/[\\/]/.test(config.command) && !absoluteLaunchPath(config.command, platform)) return false
+  const runtime = presetRuntime(config)
   const file = config.command.split(/[\\/]/).at(-1)?.toLowerCase()
   const args = Array.isArray(config.args) ? config.args : []
   return (

@@ -139,36 +139,6 @@ function options(): NonNullable<AcpProfileRuntime['configOptions']> {
 }
 
 describe('ACP M6a session configuration convergence', () => {
-  it.each([
-    { id: 'kimi', config: profile },
-    { id: 'saved-agent', config: { ...profile, runtime: 'kimi' as const } },
-  ])('keeps a retired configuration unavailable before creating a runtime ($id)', async ({ id, config }) => {
-    let created = false
-    const ledger = new Ledger()
-    const live = session()
-    const adapter = new AcpProfileAdapter({
-      profileId: id,
-      readConfig: () => config,
-      subprocess: seam(),
-      sessionOf: () => live,
-      ledgerStore: ledger,
-      runtimeFactory: () => {
-        created = true
-        throw new Error('retired runtime must never be created')
-      },
-      sidecar,
-    })
-    try {
-      await expect(drain(adapter.stream(request('retired-session', { provider: `acp-${id}` })))).rejects.toMatchObject({
-        code: 'ACP_AGENT_RETIRED',
-      })
-      expect(created).toBe(false)
-      expect(ledger.records).toEqual([])
-    } finally {
-      await adapter.close()
-    }
-  })
-
   it.each([undefined, []].map((initial) => ({ initial })))(
     'starts an Agent without model options using its current configuration ($initial)',
     async ({ initial }) => {

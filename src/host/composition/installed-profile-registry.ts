@@ -29,12 +29,7 @@ import { ensureHostContinuity } from './host-continuity.ts'
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
 import type { AdapterRegistrationHandle, ToolSchema } from '@deepseek-ai/dsh-llm'
 import type { AcpProbeOptions } from '../../protocol/v1/types.ts'
-import {
-  acpAgentIdFromRoute,
-  acpRouteId,
-  effectiveRuntimeOf,
-  retiredAgentReason,
-} from '../../domain/session/agent-config.ts'
+import { acpAgentIdFromRoute, acpRouteId, effectiveRuntimeOf } from '../../domain/session/agent-config.ts'
 import type { AcpAgentConfig, AcpResolvedAgent } from '../../domain/session/agent-config.ts'
 import { createAcpLogger } from '../../domain/observability/logging.ts'
 import { installExternalAgentContext } from './external-agent-context.ts'
@@ -46,7 +41,11 @@ import { readHostLinkedCapabilities } from './host-capabilities.ts'
 import { installWorkingDirectoryGuard } from './working-directory-guard.ts'
 import { installAcpForkTools } from './fork-tools.ts'
 import { repairHiddenAcpSessions } from './repair-hidden-sessions.ts'
-import { ACP_PROFILE_INSTANCE, profileLaunchIdentityHash } from '../../domain/session/launch-fingerprint.ts'
+import {
+  ACP_PROFILE_INSTANCE,
+  profileLaunchIdentityHash,
+  matchesPreviousLaunchReceipt,
+} from '../../domain/session/launch-fingerprint.ts'
 import type { SubprocessSeamResolution } from '../../runtime/process/subprocess.ts'
 import { installAcpSidecar } from '../../persistence/sidecar.ts'
 import { StoragePreference } from '../../persistence/storage-preference.ts'
@@ -175,7 +174,6 @@ export interface AcpRegistrationFact {
  */
 export function acpRegistrationFacts(agents: Record<string, AcpAgentConfig>): AcpRegistrationFact[] {
   return Object.entries(agents)
-    .filter(([id, config]) => retiredAgentReason(id, config) === undefined)
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([id, config]) => ({ provider: acpRouteId(id), displayName: config.name }))
 }
@@ -318,7 +316,19 @@ export async function installInstalledProfileRegistry(
         return repair
       })
     })
-  const currentProfileIdentity = (id: string) => routeGenerations.get(acpRouteId(id))?.identity
+  const currentProfileIdentity = (id: string, saved?: string) => {
+    const current = routeGenerations.get(acpRouteId(id))?.identity
+    const profile = activeAgents[id]
+    if (
+      saved &&
+      current &&
+      current !== saved &&
+      profile &&
+      matchesPreviousLaunchReceipt(saved, { profileId: id, config: profile, localExecution })
+    )
+      return saved
+    return current
+  }
   const stopCreates =
     sidecar?.independentSessions &&
     installCreateAgentSession(
@@ -623,7 +633,7 @@ export async function installInstalledProfileRegistry(
     const handoffService = (handoffs = new AcpHandoffs(
       ctx,
       sidecar,
-      (provider) => routeGenerations.get(provider)?.identity ?? null,
+      (provider, saved) => currentProfileIdentity(acpAgentIdFromRoute(provider) ?? '', saved ?? undefined) ?? null,
       () => false,
     ))
     const pickerDefault = new HandoffPickerDefault(ctx, ownsProvider)
@@ -881,19 +891,16 @@ export async function installInstalledProfileRegistry(
   // canonical; a string compare replaces a deep-equal helper.
   let registeredKey = ''
   const ensureRegistration = (): void => {
-    const availableAgents = Object.fromEntries(
-      Object.entries(agents).filter(([id, config]) => retiredAgentReason(id, config) === undefined),
-    )
-    const facts = acpRegistrationFacts(availableAgents)
+    const facts = acpRegistrationFacts(agents)
     // Registration facts include the selector label, while the shared launch
     // identity additionally fences the model catalogue from command/args/env/
     // runtime edits. Values are hashed and never enter the registration key.
-    const identities = Object.entries(availableAgents)
+    const identities = Object.entries(agents)
       .sort(([left], [right]) => left.localeCompare(right))
       .map(([id, config]) => [id, profileLaunchIdentityHash(id, config, process.env, localExecution)] as const)
     const key = JSON.stringify({ facts, identities })
     if (key === registeredKey) {
-      activeAgents = { ...availableAgents }
+      activeAgents = { ...agents }
       return
     }
     const previousActive = activeAgents
@@ -901,10 +908,10 @@ export async function installInstalledProfileRegistry(
     const touched: string[] = []
     // Existing adapters resolve their config through this detached candidate
     // during replace/register; restore it if any registration fails.
-    activeAgents = { ...availableAgents }
+    activeAgents = { ...agents }
     try {
-      for (const id of Object.keys(availableAgents)) {
-        const agentConfig = availableAgents[id]
+      for (const id of Object.keys(agents)) {
+        const agentConfig = agents[id]
         if (agentConfig === undefined) continue
         let routeAdapter = profileAdapters.get(id)
         if (routeAdapter === undefined) {
@@ -1053,7 +1060,7 @@ export async function installInstalledProfileRegistry(
       throw error
     }
     for (const [id, handle] of registrations) {
-      if (availableAgents[id] !== undefined) continue
+      if (agents[id] !== undefined) continue
       handle()
       registrations.delete(id)
       const adapter = profileAdapters.get(id)

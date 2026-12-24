@@ -235,8 +235,6 @@ const zh = {
   refreshing: '检测中…',
   readingHealth: '正在读取状态…',
   healthCheckTransportFailed: '检查请求失败，请重试。{reference}',
-  agentRetired: 'Kimi 已停止支持。你可以删除此配置，聊天记录会保留。',
-  stateAgentRetired: '支持已移除',
   probeNotInstalled: '无法启动「{command}」。请检查安装路径、命令和参数。{reference}',
   probeAuthRequired: 'Agent 尚未登录；请先在终端完成登录，再重新检查。{reference}',
   probeResourceExhausted: 'Agent 的资源或使用配额已耗尽；请查看 Agent 的用量限制后再继续。{reference}',
@@ -969,8 +967,6 @@ const en: Record<AcpLocaleKey, string> = {
   refreshing: 'Checking…',
   readingHealth: 'Reading status…',
   healthCheckTransportFailed: 'The check request failed. Try again.{reference}',
-  agentRetired: 'Kimi is no longer supported. You can delete this configuration and keep your chat history.',
-  stateAgentRetired: 'Support removed',
   probeNotInstalled:
     'Cannot start "{command}". Check that it is installed and that its executable and arguments are correct.{reference}',
   probeAuthRequired: 'The Agent is not signed in. Complete login in your terminal, then re-check it.{reference}',

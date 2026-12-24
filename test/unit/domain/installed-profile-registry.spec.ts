@@ -276,7 +276,7 @@ describe('runtime 身份与配置兼容', () => {
     expect(acpRegistrationFacts(agents)).toHaveLength(5)
   })
 
-  it('loads retired markers through the native Loader schema without accepting unknown runtime values', () => {
+  it('loads opaque identifiers through Loader and rejects malformed values', () => {
     const valid = {
       agents: {
         old: { name: 'Old', command: 'old', runtime: 'kimi' },
@@ -284,10 +284,10 @@ describe('runtime 身份与配置兼容', () => {
       },
     }
     expect(Config(valid).agents.get()['old']?.runtime).toBe('kimi')
-    expect(() => Config({ agents: { old: { name: 'Old', command: 'old', runtime: 'unknown' } } })).toThrow(TypeError)
+    expect(() => Config({ agents: { old: { name: 'Old', command: 'old', runtime: 'invalid/id' } } })).toThrow(TypeError)
   })
 
-  it('retains retired configurations without poisoning active or generic routes', () => {
+  it('registers Kimi just like other manual connections', () => {
     const resolved = acpSettingsSchema({
       agents: {
         kimi: { name: 'Retired legacy', command: 'kimi' },
@@ -300,7 +300,12 @@ describe('runtime 身份与配置兼容', () => {
     expect(resolved.agents['old']?.runtime).toBe('kimi')
     expect(effectiveRuntimeOf('kimi', resolved.agents['kimi'])).toBeUndefined()
     expect(effectiveRuntimeOf('old', resolved.agents['old'])).toBeUndefined()
-    expect(acpRegistrationFacts(resolved.agents).map((entry) => entry.provider)).toEqual(['acp-codex', 'acp-custom'])
+    expect(acpRegistrationFacts(resolved.agents).map((entry) => entry.provider)).toEqual([
+      'acp-codex',
+      'acp-custom',
+      'acp-kimi',
+      'acp-old',
+    ])
   })
 
   it('acpSettingsSchema 收 runtime 字段：合法值保留，非法值/非 string 拒绝', () => {
@@ -308,7 +313,7 @@ describe('runtime 身份与配置兼容', () => {
       const resolved = acpSettingsSchema({ agents: { my: { name: 'M', command: 'm', runtime } } })
       expect(resolved.agents['my']).toEqual({ name: 'M', command: 'm', args: [], env: {}, runtime })
     }
-    for (const bad of ['gpt', '', 'DEVIN', 42, true, ['devin']]) {
+    for (const bad of ['bad/id', '', 'INVALID', 42, true, ['devin']]) {
       expect(
         () => acpSettingsSchema({ agents: { my: { name: 'M', command: 'm', runtime: bad } } }),
         JSON.stringify(bad),
@@ -602,19 +607,15 @@ describe('installInstalledProfileRegistry：注册/替换调用序列', () => {
     expect(llm.calls).toEqual([])
   })
 
-  it('does not register retired profiles and withdraws a route when its binding is retired', async () => {
+  it('registers generic routes for all identifiers and preserves them across opaque metadata changes', async () => {
     const { ctx, settings, llm } = fakeHarness()
     const registry = await installInstalledProfileRegistry(ctx, settings.config)
     const old = { ...fooAgent, runtime: 'kimi' as const }
     await settings.replace({ agents: { kimi: fooAgent, old, foo: fooAgent } })
-    expect(llm.calls).toEqual(['registerAdapter:acp-foo'])
-    expect(registry.agents().size).toBe(3)
-    expect(registry.resolveRoute('acp-kimi')).toBeUndefined()
-    expect(registry.resolveRoute('acp-old')).toBeUndefined()
-    expect(registry.resolveRoute('acp-foo')?.id).toBe('foo')
+    expect(llm.calls).toHaveLength(3)
+    for (const id of ['foo', 'kimi', 'old']) expect(registry.resolveRoute('acp-' + id)?.id).toBe(id)
     await settings.replace({ agents: { kimi: fooAgent, old, foo: old } })
-    expect(llm.calls.at(-1)).toBe('adapter.dispose')
-    expect(registry.resolveRoute('acp-foo')).toBeUndefined()
+    expect(registry.resolveRoute('acp-foo')?.id).toBe('foo')
     expect(registry.agents().get('foo')?.runtime).toBe('kimi')
   })
 

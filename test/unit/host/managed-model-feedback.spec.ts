@@ -231,11 +231,16 @@ it.each(['completed', 'cancelled'] as const)(
   },
 )
 
-it.each(['original', 'pre-upgrade'])('recovers the picker label only for its %s binding', async (kind) => {
+it.each(['original', 'pre-upgrade', 'anonymous'])('recovers the picker label only for its %s binding', async (kind) => {
   const id = SessionId('old-session')
   let currentBinding: AcpBindingData =
-    kind === 'original'
-      ? { ...binding, executionHost: 'local', workspaceId: 'original-workspace' }
+    kind !== 'pre-upgrade'
+      ? {
+          ...binding,
+          ...(kind === 'anonymous' && { agent: {} }),
+          executionHost: 'local',
+          workspaceId: 'original-workspace',
+        }
       : { ...binding, launchFingerprint: acpLaunchFingerprint({ profileId: 'local', config, platform: 'linux' }) }
   await store.append(id, { kind: 'binding', data: currentBinding })
   await store.changeManagedModelIntent(id, {

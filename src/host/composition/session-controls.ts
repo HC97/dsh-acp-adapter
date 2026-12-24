@@ -18,7 +18,7 @@ import type {
 } from '../../persistence/sidecar.ts'
 import type { AcpOptionsSnapshotRecord } from '../../persistence/options-snapshot.ts'
 import type { AcpRuntimeContextUsage, AcpSessionRuntime } from '../../runtime/session/session-runtime.ts'
-import { confirmsAgentOption, preselectionUnavailable } from './first-turn-options.ts'
+import { preferredDefaultModeWrite, confirmsAgentOption, preselectionUnavailable } from './first-turn-options.ts'
 
 /** The control owner may inspect and configure an established runtime, never start a prompt. */
 interface SessionControlRuntime {
@@ -716,6 +716,21 @@ export class SessionControls<Runtime extends SessionControlRuntime> {
       this.confirmedModes.delete(sessionId)
       await this.access.storage?.clearConfirmedMode?.(sessionId, selection.bindingKey)
       return true
+    }
+    if (selection.origin === 'default') {
+      const value = selection.kind === 'legacy' ? selection.id : selection.value
+      // A completed turn can move the Agent into a lower mode. Keep that
+      // downgrade, but never reinstate a different preset's automated mode.
+      if (value === 'auto' || value === 'agent' || value === 'agent-full-access') {
+        const preferred = preferredDefaultModeWrite(runtime, this.access.preset?.())
+        if (
+          !preferred ||
+          (preferred.kind === 'mode'
+            ? selection.kind !== 'legacy' || selection.id !== preferred.id
+            : selection.kind !== 'config' || selection.id !== preferred.id || selection.value !== preferred.value)
+        )
+          return dropDefaultIfUnsupported()
+      }
     }
     if (selection.kind === 'legacy') {
       if (!runtime.modes?.availableModes.some((mode) => mode.id === selection.id))

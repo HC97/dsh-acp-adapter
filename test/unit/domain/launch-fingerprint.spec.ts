@@ -10,6 +10,7 @@ import {
   acpSessionLaunchCanContinue,
   requiresNativeWindowsRestore,
   profileLaunchIdentityHash,
+  matchesPreviousLaunchReceipt,
 } from '../../../src/domain/session/launch-fingerprint.ts'
 import { acpCanonicalHash16 } from '../../../src/persistence/sidecar.ts'
 
@@ -66,7 +67,7 @@ describe('acpLaunchFingerprint（Native 会话连续性）', () => {
     expect(JSON.stringify(base)).not.toContain('"1"')
   })
 
-  it('不接管 Agent 凭证引用；executable override 只记录存在性', () => {
+  it('ignores inherited third party controls on generic launches', () => {
     const secret = 'sk-test-SECRET-value-never-persisted'
     const config: AcpStubAgentConfig = {
       name: 'Claude',
@@ -81,11 +82,11 @@ describe('acpLaunchFingerprint（Native 会话连续性）', () => {
       env: { ANTHROPIC_API_KEY: secret, CLAUDE_CODE_EXECUTABLE: '/opt/claude/bin/claude' },
     })
     expect(withValues.envRefs).toBeNull()
-    expect(withValues.executableOverride).toEqual({ name: 'CLAUDE_CODE_EXECUTABLE', present: true })
+    expect(withValues.executableOverride).toBeNull()
     expect(JSON.stringify(withValues)).not.toContain(secret)
     expect(JSON.stringify(withValues)).not.toContain('/opt/claude/bin/claude')
     const withoutValues = acpLaunchFingerprint({ profileId: 'claude', config, env: {} })
-    expect(acpCanonicalHash16(withValues)).not.toBe(acpCanonicalHash16(withoutValues))
+    expect(withValues).toEqual(withoutValues)
   })
 
   it('Native 状态目录环境进入指纹，但不保留原始路径', () => {
@@ -98,7 +99,6 @@ describe('acpLaunchFingerprint（Native 会话连续性）', () => {
         { key: 'HOME', present: true, hash16: expect.stringMatching(/^[0-9a-f]{16}$/) },
         { key: 'CODEX_HOME', present: true, hash16: expect.stringMatching(/^[0-9a-f]{16}$/) },
         { key: 'XDG_STATE_HOME', present: true, hash16: expect.stringMatching(/^[0-9a-f]{16}$/) },
-        { key: 'KIMI_CODE_HOME', present: false },
       ]),
     )
     expect(JSON.stringify(first)).not.toContain('/home/tester/.codex-a')
@@ -166,7 +166,7 @@ describe('effective launch environment identity', () => {
       second = { HOME: '/new' }
     expect(acpLaunchFingerprint({ ...input, env: first })).toEqual(acpLaunchFingerprint({ ...input, env: second }))
     expect(profileLaunchIdentityHash('claude', config, first)).toBe(profileLaunchIdentityHash('claude', config, second))
-    expect(acpLaunchFingerprint({ ...input, env: {} }).executableOverride?.present).toBe(true)
+    expect(acpLaunchFingerprint({ ...input, env: {} }).executableOverride).toBeNull()
     expect(await acpLaunchEnvironment({ config })).toEqual(config.env)
   })
 })
@@ -181,8 +181,8 @@ describe('Windows native state directories', () => {
     const same = windows({ [key.toLowerCase()]: 'c:/User A/Native' })
     const moved = windows({ [key]: 'D:/User B/Native' })
     expect(acpSessionLaunchCanContinue(first, same)).toBe(true)
-    expect(acpSessionLaunchCanContinue(first, moved)).toBe(false)
-    expect(acpLaunchFingerprintsCompatible(first, moved)).toBe(false)
+    expect(acpSessionLaunchCanContinue(first, moved)).toBe(key !== 'USERPROFILE')
+    expect(acpLaunchFingerprintsCompatible(first, moved)).toBe(key !== 'USERPROFILE')
     expect(JSON.stringify(first)).not.toContain('User A')
 
     const override = { [key.toLowerCase()]: 'D:/pinned' }
@@ -332,15 +332,62 @@ describe('registry reference upgrade continuity', () => {
   })
 })
 
-// Captured from the pre-refactor implementation, with an explicit environment.
-// Checks the whole persisted identity, not just the new runtime lookup.
-describe('persisted identity across descriptor removal', () => {
+// Frozen from the released rc.1 and rc.2 packages, using only synthetic inputs.
+describe('persisted launch identity', () => {
   it.each(baseline)(
-    'preserves the previous fingerprint for $input.profileId / $input.config.name',
-    ({ input, expectedHash }) => {
-      expect(
-        acpCanonicalHash16(acpLaunchFingerprint({ ...(input as AcpLaunchFingerprintInput), platform: 'linux' })),
-      ).toBe(expectedHash)
+    'reads old bindings and verifies exact receipts for $input.profileId / $input.config.name',
+    ({ input, expectedHash, descriptorId, override, receipts }) => {
+      const args = { ...(input as AcpLaunchFingerprintInput), platform: 'linux' as const }
+      const current = acpLaunchFingerprint(args)
+      const saved = {
+        ...current,
+        descriptorId,
+        executableOverride: override,
+        nativeStateEnv: [
+          'HOME',
+          'CODEX_HOME',
+          'KIMI_CODE_HOME',
+          'CLAUDE_CONFIG_DIR',
+          'XDG_CONFIG_HOME',
+          'XDG_DATA_HOME',
+          'XDG_CACHE_HOME',
+          'XDG_STATE_HOME',
+        ].map((key) => ({ key, present: false })),
+      }
+      expect(acpCanonicalHash16(saved)).toBe(expectedHash)
+      expect(acpLaunchFingerprintsCompatible(saved, current)).toBe(true)
+      expect(acpSessionLaunchCanContinue(saved, current)).toBe(true)
+      for (const receipt of receipts) {
+        expect(matchesPreviousLaunchReceipt(receipt, args)).toBe(true)
+        for (const change of [
+          { command: 'swapped' },
+          { args: ['--changed'] },
+          { env: { ACCOUNT: 'other' } },
+          { [ACP_PROFILE_INSTANCE]: 'reinstalled' },
+        ]) {
+          expect(matchesPreviousLaunchReceipt(receipt, { ...args, config: { ...args.config, ...change } })).toBe(false)
+        }
+        expect(matchesPreviousLaunchReceipt(receipt, { ...args, env: { HOME: '/other' } })).toBe(false)
+      }
+      expect(acpCanonicalHash16(saved)).toBe(expectedHash)
+    },
+  )
+  it.each(['kimi', 'claude', 'devin', 'codex', 'manual'])(
+    'ignores unrelated inherited selectors and keeps explicit account guards for %s',
+    (profileId) => {
+      for (const command of ['agent-cli', 'devin.exe']) {
+        const config = { name: 'Test', command, args: ['--permission-mode', 'normal', 'acp'], env: {} }
+        const input = { profileId, config, platform: 'win32' as const, env: {} }
+        const current = acpLaunchFingerprint(input)
+        expect(current.descriptorId).toBeNull()
+        for (const key of ['KIMI_CODE_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'APPDATA', 'OTHER_AGENT_HOME']) {
+          const env = { [key]: '/elsewhere' }
+          expect(acpLaunchFingerprint({ ...input, env })).toEqual(current)
+          expect(
+            acpSessionLaunchCanContinue(current, acpLaunchFingerprint({ ...input, config: { ...config, env } })),
+          ).toBe(false)
+        }
+      }
     },
   )
 })

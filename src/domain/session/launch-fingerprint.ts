@@ -1,4 +1,3 @@
-import { ACP_CONFIG_IDENTIFIER_MAX } from '../../contract/config-options.ts'
 /**
  * The complete fingerprint identifies a launch for process reuse and authority.
  * Ordinary session continuation compares the destination separately.
@@ -66,8 +65,10 @@ export function profileLaunchIdentityHash(
   localExecution = true,
 ): string {
   const fingerprint = acpLaunchFingerprint({ profileId, config, env, localExecution })
-  const runtime = effectiveRuntimeOf(profileId, config) ?? null
-  // Preserve existing saved receipts when the recorded and active identity agree.
+  return receiptHash(fingerprint, effectiveRuntimeOf(profileId, config) ?? null)
+}
+
+function receiptHash(fingerprint: AcpLaunchFingerprint, runtime: string | null) {
   return createHash('sha256')
     .update(JSON.stringify(runtime === fingerprint.descriptorId ? fingerprint : [fingerprint, runtime]))
     .digest('hex')
@@ -88,9 +89,7 @@ export async function acpLaunchEnvironment(input: AcpLaunchEnvironmentInput): Pr
   return { ...input.config.env }
 }
 
-// Persisted identity format: preserve the retired slot and original ordering so
-// existing bindings retain their hash. This grants no access or launch override.
-const NATIVE_STATE_ENV_KEYS = ['HOME', 'CODEX_HOME', 'KIMI_CODE_HOME', 'CLAUDE_CONFIG_DIR', ...ACP_NATIVE_XDG_ENV_KEYS]
+const BASE_STATE_KEYS = ['HOME', ...ACP_NATIVE_XDG_ENV_KEYS]
 
 const WINDOWS_DATA_KEYS = ['APPDATA', 'LOCALAPPDATA']
 const transports = new Set(['ssh', 'docker', 'podman', 'kubectl', 'wsl'])
@@ -141,23 +140,11 @@ export function acpLaunchFingerprint(input: AcpLaunchFingerprintInput): AcpLaunc
     !transports.has(executableName(input.config.command))
   const explicit = windows ? windowsEnvironment(input.config.env) : input.config.env
   const env = { ...(windows ? windowsEnvironment(inherited) : inherited), ...explicit }
-  // Frozen on-disk identity only. Changing adapter capabilities must not redirect saved sessions.
-  const runtime =
-    input.config.runtime ??
-    (input.profileId === 'devin' || input.profileId === 'claude' || input.profileId === 'codex'
-      ? input.profileId
-      : undefined)
-  const stateKeys = [...NATIVE_STATE_ENV_KEYS]
-  if (windows) {
-    // Local native CLIs use the Windows user home. Devin also stores native account and
-    // session data under AppData. For other Agents, track AppData selected by the profile.
-    const devin = runtime === 'devin' || usedAppDataInSavedFingerprint(input.config)
-    stateKeys.push('USERPROFILE', ...WINDOWS_DATA_KEYS.filter((key) => devin || Object.hasOwn(explicit, key)))
-  }
-  const overrideEnv =
-    runtime === 'claude'
-      ? 'CLAUDE_CODE_EXECUTABLE'
-      : executableOverrideEnvFor(runtime === 'antigravity' ? runtime : undefined)
+  const runtime = effectiveRuntimeOf(input.profileId, input.config)
+  const stateKeys = [...BASE_STATE_KEYS]
+  if (runtime === 'codex') stateKeys.push('CODEX_HOME')
+  if (windows) stateKeys.push('USERPROFILE', ...WINDOWS_DATA_KEYS.filter((key) => Object.hasOwn(explicit, key)))
+  const overrideEnv = executableOverrideEnvFor(runtime)
   // Credential/environment references are intentionally not modeled by the
   // adapter. Native Agent Access inherits the process snapshot; old bindings
   // may still carry the nullable field for migration compatibility.
@@ -181,7 +168,7 @@ export function acpLaunchFingerprint(input: AcpLaunchFingerprintInput): AcpLaunc
       profileInstance: input.config[ACP_PROFILE_INSTANCE],
     }),
     // Preserve the persisted field name and values for existing bindings.
-    descriptorId: runtime ?? null,
+    descriptorId: input.config.runtime ?? null,
     // descriptor 钉版已随 versionPolicy 移除：上游版本参考移交 registry 快照
     // （client/data/catalog.ts）；旧值只在兼容比较时归一化，原 binding 不改写。
     adapterVersion: null,
@@ -191,6 +178,89 @@ export function acpLaunchFingerprint(input: AcpLaunchFingerprintInput): AcpLaunc
     nativeStateEnv: nativeStateEnvFingerprint(env, stateKeys),
     // Native tool discovery is session-scoped; the live MCP key owns reconnection.
     mcpFingerprint: null,
+  }
+}
+
+// Read-only codec for rc.1/rc.2. Never consulted for new launches, runtime
+// selection or registration. Historical receipts hashed JSON in this order.
+const OLD_IMPLICIT_DESCRIPTORS = ['devin', 'claude', 'codex']
+const OLD_STATE_KEYS = ['HOME', 'CODEX_HOME', 'KIMI_CODE_HOME', 'CLAUDE_CONFIG_DIR', ...ACP_NATIVE_XDG_ENV_KEYS]
+
+/** Recompute the complete old receipt against this installation; never accept
+ * a relaxed session-destination comparison as authorization to dispatch. */
+export function matchesPreviousLaunchReceipt(saved: string, input: AcpLaunchFingerprintInput): boolean {
+  const fp = acpLaunchFingerprint(input)
+  const { config, profileId } = input
+  const runtime = effectiveRuntimeOf(profileId, config) ?? null
+  if (
+    runtime === 'codex' &&
+    profileId === 'codex' &&
+    config.runtime === 'codex' &&
+    !effectiveRuntimeOf('', { command: config.command, args: config.args })
+  )
+    return false
+  const descriptorId = config.runtime ?? (OLD_IMPLICIT_DESCRIPTORS.includes(profileId) ? profileId : null)
+  const windows = fp.nativeStateEnv?.some((e) => e.key === 'USERPROFILE')
+  const inherited = input.env ?? process.env
+  const env = windows
+    ? { ...windowsEnvironment(inherited), ...windowsEnvironment(config.env) }
+    : { ...inherited, ...config.env }
+  const override =
+    descriptorId === 'claude'
+      ? 'CLAUDE_CODE_EXECUTABLE'
+      : descriptorId === 'antigravity'
+        ? executableOverrideEnvFor('antigravity')
+        : undefined
+  const executableOverride = override ? { name: override, present: !!env[override] } : null
+  // Both historical Windows layouts are exact hashes, including all arguments.
+  // There is no need to recognize a third party's command line.
+  const layouts = windows ? [WINDOWS_DATA_KEYS.filter((k) => fp.envKeys.includes(k)), WINDOWS_DATA_KEYS] : [[]]
+  for (const layout of layouts) {
+    const keys = windows ? [...OLD_STATE_KEYS, 'USERPROFILE', ...layout] : OLD_STATE_KEYS
+    const old = { ...fp, descriptorId, executableOverride, nativeStateEnv: nativeStateEnvFingerprint(env, keys) }
+    if (receiptHash(old, runtime) === saved) return true
+    // rc.1 omitted the runtime discriminant. A launcher carrying a preset
+    // name as its profile ID cannot prove a newly privileged wrapper binding.
+    if (!runtime && receiptHash(old, descriptorId) === saved) return true
+    if (runtime && !config.runtime && descriptorId === null && receiptHash(old, null) === saved) return true
+  }
+  return false
+}
+
+// The original binding stays intact for intent, fork and audit keys. Compare
+// old state slots only where the current launch still depends on them.
+function migrateLaunch(saved: AcpLaunchFingerprint, current: AcpLaunchFingerprint): AcpLaunchFingerprint {
+  const state = saved.nativeStateEnv
+  if (!state || !OLD_STATE_KEYS.every((key, i) => state[i]?.key === key)) return saved
+  const direct = effectiveRuntimeOf('', { command: saved.command, args: saved.args })
+  const descriptorId =
+    saved.profileId === saved.descriptorId &&
+    current.descriptorId === null &&
+    OLD_IMPLICIT_DESCRIPTORS.includes(saved.profileId ?? '')
+      ? null
+      : saved.descriptorId
+  const runtime = effectiveRuntimeOf('', {
+    command: saved.command,
+    args: saved.args,
+    runtime: descriptorId ?? undefined,
+  })
+  const keys = [...BASE_STATE_KEYS, ...(runtime === 'codex' ? ['CODEX_HOME'] : [])]
+  const nativeStateEnv = [
+    ...keys.flatMap((key) => state.filter((entry) => entry.key === key)),
+    ...state.filter(
+      ({ key }) => !OLD_STATE_KEYS.includes(key) && (!WINDOWS_DATA_KEYS.includes(key) || saved.envKeys.includes(key)),
+    ),
+  ]
+  const override = saved.executableOverride
+  return {
+    ...saved,
+    ...(descriptorId !== undefined && { descriptorId }),
+    nativeStateEnv,
+    ...(override?.name === 'CLAUDE_CODE_EXECUTABLE'
+      ? { executableOverride: null }
+      : direct === 'antigravity' && !override && current.executableOverride?.present === false
+        ? { executableOverride: current.executableOverride }
+        : {}),
   }
 }
 
@@ -205,7 +275,7 @@ export function acpLaunchFingerprintsCompatible(saved: AcpLaunchFingerprint, cur
     wrappedCliVersion: null,
     mcpFingerprint: null,
   })
-  return acpCanonicalHash16(normalize(saved)) === acpCanonicalHash16(normalize(current))
+  return acpCanonicalHash16(normalize(migrateLaunch(saved, current))) === acpCanonicalHash16(normalize(current))
 }
 
 // Only routing, credential and state selectors affect where an old native ID is sent.
@@ -287,6 +357,7 @@ function launchDestination(launch: AcpLaunchFingerprint, migrateWindows: boolean
 
 /** Ordinary session restore only. Reviewer consent, handoffs and tasks retain the complete identity. */
 export function acpSessionLaunchCanContinue(saved: AcpLaunchFingerprint, current: AcpLaunchFingerprint): boolean {
+  saved = migrateLaunch(saved, current)
   const migrateWindows = needsWindowsStateBaseline(saved, current)
   return Boolean(
     saved.profileId &&
@@ -295,52 +366,4 @@ export function acpSessionLaunchCanContinue(saved: AcpLaunchFingerprint, current
     saved.explicitEnv &&
     isDeepStrictEqual(launchDestination(saved, migrateWindows), launchDestination(current, migrateWindows)),
   )
-}
-
-const devinStartupModes = new Set([
-  'normal',
-  'auto',
-  'accept-edits',
-  'smart',
-  'dangerous',
-  'yolo',
-  'bypass',
-  'autonomous',
-])
-
-function isDevinModelFlagValue(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.length > 0 &&
-    value.length <= ACP_CONFIG_IDENTIFIER_MAX &&
-    value.trim() === value &&
-    !value.startsWith('-') &&
-    !/[\u0000-\u001f\u007f]/.test(value)
-  )
-}
-
-/** Reproduce the Windows state keys already used by saved launch fingerprints. */
-function usedAppDataInSavedFingerprint(config: {
-  readonly command: string
-  readonly args?: readonly string[] | undefined
-}): boolean {
-  if (!/^devin(?:\.exe)?$/i.test(config.command.split(/[\\/]/).at(-1) ?? '')) return false
-  const args = Array.isArray(config.args) ? config.args : []
-  let acp = false
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i]!
-    if (arg === 'acp' && !acp) {
-      acp = true
-      continue
-    }
-    if (arg === '--sandbox' && !acp) continue
-    const separator = arg.indexOf('=')
-    const flag = separator < 0 ? arg : arg.slice(0, separator)
-    const value = separator < 0 ? args[++i] : arg.slice(separator + 1)
-    if (flag === '--model' && isDevinModelFlagValue(value)) continue
-    if (flag === '--process-model' && (value === 'daemon' || value === 'in-process')) continue
-    if (flag === '--permission-mode' && !acp && value && devinStartupModes.has(value)) continue
-    return false
-  }
-  return acp
 }

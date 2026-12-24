@@ -100,6 +100,7 @@ import {
   acpSessionLaunchCanContinue,
   requiresNativeWindowsRestore,
   profileLaunchIdentityHash,
+  matchesPreviousLaunchReceipt,
 } from '../../domain/session/launch-fingerprint.ts'
 import {
   assertIdleForLaunchReplacement,
@@ -113,7 +114,7 @@ import {
   startHistoryContinuation,
   historyControlKey,
 } from './history-continuation.ts'
-import { acpRouteId, effectiveRuntimeOf, retiredAgentReason } from '../../contract/agent-config.ts'
+import { acpRouteId, effectiveRuntimeOf } from '../../contract/agent-config.ts'
 import { hasConfirmedPerTurnPromptUsage, sameSwitchableAgent, hasPeerIdentity } from '../../agents/compatibility.ts'
 import { translateAcpPromptUsage } from '../../domain/session/prompt-usage.ts'
 import { captureImDisconnect, imInputKey, isImInput, proveImContinuation } from './im-continuation.ts'
@@ -747,12 +748,18 @@ export class AcpProfileAdapter extends LlmAdapter {
       (binding.workspaceId !== undefined && binding.workspaceId !== session?.transferLocation?.workspaceId) ||
       !cwd ||
       binding.canonicalCwd !== this.canonicalCwd(cwd) ||
-      !hasPeerIdentity(binding.agent.name) ||
       intent.bindingKey !== modeIntentBindingKey(binding) ||
       !acpLaunchFingerprintsCompatible(binding.launchFingerprint, await this.launchFingerprint(profile)) ||
-      !snapshot?.options.some((option) => option.id === intent.optionId && option.value === intent.target)
+      !snapshot?.options.some(
+        (option) =>
+          option.id === intent.optionId &&
+          option.value === intent.target &&
+          (option.category === 'model' || (!option.category && option.id === 'model')),
+      )
     )
       return
+    // Anonymous historical bindings can recover a confirmed picker label.
+    // This does not grant permission to rewrite the Agent's model.
     const feedback = await readManagedModelFeedback(sidecar, sessionId, binding)
     if (!feedback.possiblyDelivered) return acpDeclaredModelRoute(intent.target)
   }
@@ -880,7 +887,7 @@ export class AcpProfileAdapter extends LlmAdapter {
       choice === null
         ? []
         : updatedPreselection(
-            previous?.generation === generation.id && previous.provider === provider
+            previous?.provider === provider && this.matchesGeneration(generation, previous.generation)
               ? firstTurnOptionsForModel(previous, model).choices
               : [],
             scoped && choice.kind === 'config' ? { ...choice, forModel: model } : choice,
@@ -1474,7 +1481,7 @@ export class AcpProfileAdapter extends LlmAdapter {
         hostRoot: self.hostRoot,
         sessionKey,
         durableSidecar,
-        generationId: generation?.id,
+        matchesGeneration: (saved) => self.matchesGeneration(generation, saved),
         managedRoute,
         verifiedNamed,
       })
@@ -2579,7 +2586,12 @@ export class AcpProfileAdapter extends LlmAdapter {
               !session?.firstTurnAcpRoute?.(options.provider)
             )
               throw preselectionUnavailable()
-            const verify = await confirmFirstTurnOptions(runtime, pendingFirstOptions, generation.id, options.signal)
+            const verify = await confirmFirstTurnOptions(
+              runtime,
+              pendingFirstOptions,
+              (saved) => self.matchesGeneration(generation, saved),
+              options.signal,
+            )
             const confirmedBinding = bindingForModeRestore
             verifyFirstOptions = () => {
               try {
@@ -3256,7 +3268,7 @@ export class AcpProfileAdapter extends LlmAdapter {
             // and validated into disjoint input/cache/output buckets. Unverified
             // generic ACP peers keep native accounting absent so cumulative totals
             // are never summed across turns; context occupancy remains via usage_update.
-            const verifiedTurnUsage = hasConfirmedPerTurnPromptUsage(runtime.agentInfo?.name, profileKind)
+            const verifiedTurnUsage = hasConfirmedPerTurnPromptUsage(profileKind)
               ? translateAcpPromptUsage(response.usage)
               : undefined
             const cancelledModel = response.stopReason === 'cancelled'
@@ -3715,6 +3727,18 @@ export class AcpProfileAdapter extends LlmAdapter {
     return binding.executionHost === undefined || binding.executionHost === this.executionHost()
   }
 
+  private matchesGeneration(generation: { id: string; config: AcpStubAgentConfig } | undefined, saved: string) {
+    return (
+      !!generation &&
+      (generation.id === saved ||
+        matchesPreviousLaunchReceipt(saved, {
+          profileId: this.profileId,
+          config: generation.config,
+          localExecution: this.executionHost() === 'local',
+        }))
+    )
+  }
+
   private launchIdentity(profile: AcpStubAgentConfig) {
     return profileLaunchIdentityHash(this.profileId, profile, process.env, this.executionHost() === 'local')
   }
@@ -4157,8 +4181,6 @@ export class AcpProfileAdapter extends LlmAdapter {
         code: 'ACP_RECONCILIATION_REQUIRED',
       })
     }
-    const retired = retiredAgentReason(this.profileId, profile)
-    if (retired !== undefined) throw LlmError.fromFailure({ message: retired, code: 'ACP_AGENT_RETIRED' })
     if (!this.subprocess.ok) throw LlmError.fromFailure({ message: this.subprocess.message, code: 'ACP_SPAWN_FAILURE' })
     // Retry only replaces runtimes owned by this DSH session. Other DSH
     // sessions must keep their live Agent processes untouched.

@@ -115,50 +115,6 @@ it.each([zh, en])('omits account usage rows, AI approval, and delegation setting
   }
 })
 
-it.each([zh, en])('shows a localized retired configuration and keeps explicit deletion available', (locale) => {
-  const config = { name: 'Old saved profile', command: 'old-cli', args: [], env: {}, runtime: 'kimi' as const }
-  const snapshot: AcpPanelSnapshot = {
-    settings: {
-      status: 'ready',
-      writable: true,
-      agents: { old: config },
-      revision: 1,
-    },
-    health: {
-      status: 'ready',
-      rows: [
-        {
-          id: 'old',
-          name: config.name,
-          command: config.command,
-          args: [],
-          loginHint: null,
-          executable: false,
-          version: null,
-          state: 'unavailable',
-          unavailableReason: 'agent-retired',
-          probe: { status: 'never', at: null },
-        },
-      ],
-      fetchedAt: 1,
-      message: undefined,
-      checkingAgentIds: [],
-      agentErrors: {},
-    },
-  }
-  const { tree } = renderPanel(snapshot, locale)
-  expect(text(tree)).toContain(locale.agentConfiguration)
-  expect(text(tree)).not.toContain(locale === en ? zh.agentConfiguration : en.agentConfiguration)
-  expect(text(tree)).toContain(locale.agentRetired)
-  expect(text(tree)).toContain(locale.stateAgentRetired)
-  const row = nodes(tree).find((node) => node.props['data-dsh-acp-agent'] === 'old')
-  const buttons = nodes(row).filter((node) => node.type === 'Button')
-  expect(buttons.find((node) => text(node) === locale.refresh)?.props.disabled).toBe(true)
-  const actions = nodes(row).find((node) => node.type === 'Menu')!
-  const remove = (actions.props.items as { id: string }[]).find((item: { id: string }) => item.id === 'delete')
-  expect(remove).toMatchObject({ label: locale.remove, disabled: false, danger: true })
-})
-
 it('recovers a failed Host health read even when the user has no configured Agent', () => {
   const { tree, panel } = renderPanel({
     settings: {

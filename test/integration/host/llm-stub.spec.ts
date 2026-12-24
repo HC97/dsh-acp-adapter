@@ -132,18 +132,15 @@ describe('stream 门禁与 providerInfo', () => {
     expect(adapter.providerInfo(ROUTE).name).toBe('Renamed · ACP')
   })
 
-  it.each(['legacy', 'explicit'] as const)(
-    'rejects a retained %s retired binding before any subprocess probe',
-    async (kind) => {
-      const { config, logPath } = mockAgent('happy')
-      const route = kind === 'legacy' ? 'acp-kimi' : 'acp-renamed'
-      const { adapter } = makeAdapter({
-        [route]: { ...config, ...(kind === 'explicit' ? { runtime: 'kimi' as const } : {}) },
-      })
-      await expect(adapter.listModels(route)).rejects.toMatchObject({ code: 'ACP_AGENT_RETIRED' })
-      expect(probeCount(logPath)).toBe(0)
-    },
-  )
+  it.each(['legacy', 'explicit'] as const)('probes a %s generic connection regardless of local name', async (kind) => {
+    const { config, logPath } = mockAgent('happy')
+    const route = kind === 'legacy' ? 'acp-kimi' : 'acp-renamed'
+    const { adapter } = makeAdapter({
+      [route]: { ...config, ...(kind === 'explicit' ? { runtime: 'kimi' as const } : {}) },
+    })
+    expect((await adapter.listModels(route)).length).toBeGreaterThan(0)
+    expect(probeCount(logPath)).toBe(1)
+  })
 
   it('已移除的 provider listModels 抛 ACP_UNKNOWN_PROVIDER', async () => {
     const { adapter } = makeAdapter({})

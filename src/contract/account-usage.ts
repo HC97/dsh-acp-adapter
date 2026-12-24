@@ -2,7 +2,6 @@ import {
   effectiveRuntimeOf,
   isDirectAntigravityLaunch,
   absoluteLaunchPath,
-  retiredAgentReason,
   type AcpAgentConfig,
 } from './agent-config.ts'
 
@@ -36,7 +35,6 @@ export function accountUsageProvider(
 ): AcpAccountProvider | undefined {
   // A relative path belongs to the Agent's workspace. A settings-page query has no such cwd.
   if (/[\\/]/.test(config.command) && !absoluteLaunchPath(config.command, platform)) return undefined
-  if (retiredAgentReason(id, config)) return undefined
   const args = Array.isArray(config.args) ? config.args : []
   const env = config.env && typeof config.env === 'object' ? config.env : {}
   const runtime = effectiveRuntimeOf(id, config)

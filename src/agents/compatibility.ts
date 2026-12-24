@@ -33,12 +33,7 @@ export function sameSwitchableAgent(saved: string | undefined, live: string | un
   return hasPeerIdentity(saved) && saved === live
 }
 
-/** Peers empirically verified to report per-turn (non-cumulative) ACP PromptResponse.usage buckets. */
-export function hasConfirmedPerTurnPromptUsage(agentName: string | undefined, runtime: string | undefined): boolean {
-  return (
-    runtime === 'antigravity' ||
-    runtime === 'codex' ||
-    agentName === 'Antigravity ACP Server' ||
-    agentName === '@agentclientprotocol/codex-acp'
-  )
+/** Only the supported runtimes have confirmed non-cumulative PromptResponse.usage. */
+export function hasConfirmedPerTurnPromptUsage(runtime: string | undefined): boolean {
+  return runtime === 'antigravity' || runtime === 'codex'
 }

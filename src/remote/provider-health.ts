@@ -98,7 +98,6 @@ export function sharedProviderStatus(row: AcpProviderHealth): AcpProviderHealth 
     version: null,
     state: row.state,
     ...(row.checking && { checking: true as const }),
-    ...(row.unavailableReason && { unavailableReason: row.unavailableReason }),
     probe:
       probe.status === 'ok'
         ? { ...probe, authMethods: null, agentInfo: null, cleanup: null }

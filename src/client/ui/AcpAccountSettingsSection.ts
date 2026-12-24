@@ -11,7 +11,7 @@ import {
   type AcpAccountProvider,
   type AcpAccountUsageView,
 } from '../../contract/account-usage.ts'
-import { acpProbeConfigKey, retiredAgentReason, type AcpAgentConfig } from '../../contract/agent-config.ts'
+import { acpProbeConfigKey, type AcpAgentConfig } from '../../contract/agent-config.ts'
 import { sortedAgentIds, type AcpScopeSnapshot } from '../data/logic.ts'
 import { AccountUsageContent } from './AccountUsageRow.ts'
 import { profileIcon } from './AgentIcon.ts'
@@ -271,7 +271,7 @@ export function ExternalAgentsQuotaSection({
     if (scope.status !== 'ready') return []
     return sortedAgentIds(agents).flatMap((id) => {
       const config = normalizeRawAgentConfig(agents[id])
-      if (!config || retiredAgentReason(id, config)) return []
+      if (!config) return []
       const rawProvider = accountUsageProvider(id, config) ?? 'acp'
       return [
         {

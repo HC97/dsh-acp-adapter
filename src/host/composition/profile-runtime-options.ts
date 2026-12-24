@@ -6,7 +6,7 @@ import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from './live-diagnostics.ts'
 import { LlmError, type ToolSchema } from '@deepseek-ai/dsh-llm'
-import { acpProbeConfigKey, effectiveRuntimeOf, retiredAgentReason } from '../../contract/agent-config.ts'
+import { isDirectAntigravityLaunch, acpProbeConfigKey, effectiveRuntimeOf } from '../../contract/agent-config.ts'
 import type { AcpStubAgentConfig } from '../../domain/session/agent-config.ts'
 import type { SessionLike } from '../../domain/session/current-step-admission.ts'
 import type { AcpLogFields } from '../../domain/observability/logging.ts'
@@ -71,8 +71,6 @@ export function buildProfileRuntimeOptions(
   host: ProfileRuntimeOptionsHost,
 ): ConstructorParameters<typeof AcpSessionRuntime>[0] {
   const { sessionId, profile, cwd, terminalOutcomes, getRuntime } = params
-  const retired = retiredAgentReason(host.profileId, profile)
-  if (retired !== undefined) throw LlmError.fromFailure({ message: retired, code: 'ACP_AGENT_RETIRED' })
   if (!host.subprocess.ok) throw LlmError.fromFailure({ message: host.subprocess.message, code: 'ACP_SPAWN_FAILURE' })
   const processSeam = host.subprocess.seam
   const runtime = effectiveRuntimeOf(host.profileId, profile)
@@ -88,7 +86,7 @@ export function buildProfileRuntimeOptions(
   const enablePlanUpdates =
     projected &&
     !!peer?.trim() &&
-    (runtime === 'codex') === (peer === '@agentclientprotocol/codex-acp') &&
+    (runtime !== 'codex' || peer === '@agentclientprotocol/codex-acp') &&
     probe?.key === acpProbeConfigKey(profile) &&
     host.sidecar?.applyPlanActivity !== undefined &&
     session?.publishPlan !== undefined
@@ -165,6 +163,8 @@ export function buildProfileRuntimeOptions(
     subprocess: processSeam,
     ...(host.hostRoot !== undefined &&
     sidecar !== undefined &&
+    runtime === 'antigravity' &&
+    isDirectAntigravityLaunch(host.profileId, profile) &&
     isAgyPreToolUseCandidate([profile.command, ...profile.args])
       ? agyPreToolPolicy(host.hostRoot, sessionId as never, (data) =>
           sidecar.append(sessionId as never, { kind: 'permission', data }),

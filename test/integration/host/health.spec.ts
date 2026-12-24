@@ -259,7 +259,7 @@ describe('AcpRemoteService current public surface', () => {
     })
   })
 
-  it('reports retained retired profiles without launching or probing them, including explicit rechecks', async () => {
+  it('checks all generic profiles independently of runtime or local name', async () => {
     const probe = vi.fn(async () => [])
     const checkExecutable = vi.fn(async () => true)
     const queryVersion = vi.fn(async () => '1.0.0')
@@ -276,19 +276,14 @@ describe('AcpRemoteService current public surface', () => {
       checkExecutable,
       queryVersion,
     })
-    for (const agentId of ['kimi', 'renamed']) {
+    for (const agentId of Object.keys(configurations)) {
       const result = await instance.health({ recheck: true, agentId })
-      expect(result.providers).toMatchObject([
-        { id: agentId, state: 'unavailable', unavailableReason: 'agent-retired', probe: { status: 'never', at: null } },
-      ])
+      expect(result.providers).toMatchObject([{ id: agentId, executable: true }])
+      expect(probe).toHaveBeenCalledWith('acp-' + agentId)
     }
-    expect(probe).not.toHaveBeenCalled()
-    expect(checkExecutable).not.toHaveBeenCalled()
-    expect(queryVersion).not.toHaveBeenCalled()
-    await instance.health({ recheck: true, agentId: 'generic' })
-    expect(probe).toHaveBeenCalledOnce()
-    expect(checkExecutable).toHaveBeenCalledOnce()
-    expect(queryVersion).toHaveBeenCalledOnce()
+    expect(probe).toHaveBeenCalledTimes(3)
+    expect(checkExecutable).toHaveBeenCalledTimes(3)
+    expect(queryVersion).toHaveBeenCalledTimes(3)
   })
 
   it('reports a Host version mismatch with health, and nothing when versions agree', async () => {

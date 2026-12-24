@@ -1774,9 +1774,10 @@ describe('runtime failure and host disposal ownership', () => {
     async (key) => {
       const { sidecar, root } = sidecarAt()
       const message = user('first')
+      const launch = () => (key === 'CODEX_HOME' ? { ...profile(), runtime: 'codex' } : profile())
       const initial = new AcpProfileAdapter({
         profileId: 'test',
-        readConfig: profile,
+        readConfig: launch,
         subprocess: seam(),
         sessionOf: () => session(message),
         ledgerStore: ledgerFor(sidecar),
@@ -1791,7 +1792,7 @@ describe('runtime failure and host disposal ownership', () => {
         const lookup = await sidecar.readLatestBinding('drift' as never)
         if (lookup?.status !== 'ok') throw new Error('missing binding')
         expect(lookup.binding.launchFingerprint).toEqual(
-          acpLaunchFingerprint({ profileId: 'test', localExecution: false, config: profile() }),
+          acpLaunchFingerprint({ profileId: 'test', localExecution: false, config: launch() }),
         )
         if (key === 'legacy') {
           // Old releases fingerprinted only explicit config.env, losing inherited HOME.
@@ -1802,7 +1803,7 @@ describe('runtime failure and host disposal ownership', () => {
               launchFingerprint: acpLaunchFingerprint({
                 profileId: 'test',
                 localExecution: false,
-                config: profile(),
+                config: launch(),
                 env: {},
               }),
             },
@@ -1815,7 +1816,7 @@ describe('runtime failure and host disposal ownership', () => {
         const factory = () => ({ ...runtimeFactory(records)({}), initialize: async () => {}, close })
         restarted = new AcpProfileAdapter({
           profileId: 'test',
-          readConfig: profile,
+          readConfig: launch,
           subprocess: seam(),
           sessionOf: () => session(next),
           ledgerStore: ledgerFor(sidecar),

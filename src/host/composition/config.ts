@@ -1,13 +1,8 @@
 /** Validated Agent configuration shared by Loader and the ACP settings editor. */
 import z from '@deepseek-ai/schemastery'
 import type { Volatile } from '@deepseek-ai/cordis'
-import {
-  ACP_CONFIGURED_RUNTIMES,
-  ACP_AGENT_ID_PATTERN,
-  acpRouteId,
-  presetRuntime,
-} from '../../domain/session/agent-config.ts'
-import type { AcpAgentConfig, AcpAgentId, AcpConfiguredRuntime } from '../../domain/session/agent-config.ts'
+import { ACP_AGENT_ID_PATTERN, acpRouteId, presetRuntime } from '../../domain/session/agent-config.ts'
+import type { AcpAgentConfig, AcpAgentId } from '../../domain/session/agent-config.ts'
 import { validExecutableCommand } from '../../contract/agent-config.ts'
 import { ACP_SUPPLEMENT_KEYS, type AcpSupplementsConfig } from '../../contract/supplements.ts'
 
@@ -58,30 +53,24 @@ function agentConfigOf(id: string, raw: unknown): AcpAgentConfig {
   if (!isPlainObject(env) || !Object.values(env).every((value) => typeof value === 'string')) {
     throw new TypeError(`dsh-acp settings: agents.${id}.env must be a map of string values`)
   }
-  // Legacy per-profile nativeFileTools, nativeFileWorkspaces, openCodeReviewModel and delegatedMode are silently ignored.
   const loginHint = raw['loginHint']
   if (loginHint !== undefined && typeof loginHint !== 'string') {
     throw new TypeError(`dsh-acp settings: agents.${id}.loginHint must be a string`)
   }
-  // 边界：runtime 是专有行为绑定，只收已声明的合法值——非法值拒绝写入
-  // （普通 profile 不允许拼出宿主 path/env ref，也不允许指定未知的 runtime）
   const catalogId = raw['catalogId']
   if (catalogId !== undefined && (typeof catalogId !== 'string' || !ACP_AGENT_ID_PATTERN.test(catalogId))) {
     throw new TypeError(`dsh-acp settings: agents.${id}.catalogId must be a registry identifier`)
   }
   const runtime = raw['runtime']
-  if (runtime !== undefined && !ACP_CONFIGURED_RUNTIMES.includes(runtime as AcpConfiguredRuntime)) {
-    throw new TypeError(
-      `dsh-acp settings: agents.${id}.runtime must be one of ${ACP_CONFIGURED_RUNTIMES.map((value) => JSON.stringify(value)).join(', ')}`,
-    )
-  }
+  if (runtime !== undefined && (typeof runtime !== 'string' || !ACP_AGENT_ID_PATTERN.test(runtime)))
+    throw new TypeError('dsh-acp settings: invalid runtime identifier for ' + id)
   return {
     name,
     command,
     args: [...args] as string[],
     env: { ...env } as Record<string, string>,
     ...(loginHint === undefined ? {} : { loginHint }),
-    ...(runtime === undefined ? {} : { runtime: runtime as AcpConfiguredRuntime }),
+    ...(runtime === undefined ? {} : { runtime }),
     ...(catalogId === undefined ? {} : { catalogId }),
   }
 }

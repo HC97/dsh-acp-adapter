@@ -54,21 +54,17 @@ export function AgentCard(props: {
   // A failed check is a fact about that check, shown apart from "never checked".
   // It does not claim to track the Agent's login or installation afterwards.
   const lastCheckFailed = state !== 'ready' && (healthRow?.probe.status === 'error' || checkError !== undefined)
-  const retired = healthRow?.unavailableReason === 'agent-retired'
   const checkingAgent =
-    !retired &&
-    (props.health.checkingAgentIds.includes(id) ||
-      (healthRow?.checking && props.health.status === 'ready' && checkError === undefined))
+    props.health.checkingAgentIds.includes(id) ||
+    (healthRow?.checking && props.health.status === 'ready' && checkError === undefined)
   const readingHealth = !healthRow && (props.health.status === 'idle' || refreshingPanel)
-  const statusText = retired
-    ? t('stateAgentRetired')
-    : lastCheckFailed
-      ? t('stateLastCheckFailed')
-      : state === undefined
-        ? t('stateSavedUnverified')
-        : stateText(t, state)
+  const statusText = lastCheckFailed
+    ? t('stateLastCheckFailed')
+    : state === undefined
+      ? t('stateSavedUnverified')
+      : stateText(t, state)
   const busy = checkingAgent || readingHealth
-  const dot = busy ? 'ongoing' : state === 'ready' ? 'done' : retired || lastCheckFailed ? 'warning' : 'idle'
+  const dot = busy ? 'ongoing' : state === 'ready' ? 'done' : lastCheckFailed ? 'warning' : 'idle'
   const diagnostic = checkingAgent ? undefined : healthDiagnostic(t, config.command, healthRow, checkError)
 
   const launchFailed = healthRow?.probe.status === 'error' && healthRow.probe.failureKind === 'spawn-failure'
@@ -95,7 +91,7 @@ export function AgentCard(props: {
           {
             variant: 'outline',
             size: 'sm',
-            disabled: props.readOnly || checkingAgent || refreshingPanel || retired,
+            disabled: props.readOnly || checkingAgent || refreshingPanel,
             onClick: props.onCheck,
           },
           t('refresh'),

@@ -75,10 +75,10 @@ export function updatedPreselection(
 export async function confirmFirstTurnOptions(
   runtime: OptionWriter,
   selection: FirstTurnOptions,
-  generation: string,
+  matchesGeneration: (saved: string) => boolean,
   signal?: AbortSignal,
 ): Promise<() => void> {
-  if (selection.generation !== generation) throw preselectionUnavailable()
+  if (!matchesGeneration(selection.generation)) throw preselectionUnavailable()
   return confirmSessionOptions(runtime, selection.choices, signal)
 }
 

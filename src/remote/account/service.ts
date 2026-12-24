@@ -7,7 +7,7 @@ import {
 } from '../../contract/account-usage.ts'
 import { profileLaunchIdentityHash } from '../../domain/session/launch-fingerprint.ts'
 import { loginRevision, standardAccountEnvironment, type AccountRead } from './login.ts'
-import { acpRouteId, retiredAgentReason, type AcpAgentConfig } from '../../contract/agent-config.ts'
+import { acpRouteId, type AcpAgentConfig } from '../../contract/agent-config.ts'
 import type { SubprocessSeamResolution } from '../../runtime/process/subprocess.ts'
 import { readAccountCli } from './cli.ts'
 import { readAntigravityAccount } from './antigravity.ts'
@@ -79,13 +79,13 @@ export class AccountUsageService {
       accountUsageProvider(id, profile, this.platform, process.env) ?? 'acp'
     for (const [other, entry] of this.entries) {
       const config = profiles.get(other)
-      if (!config || key(other, config) !== entry.key || retiredAgentReason(other, config) !== undefined) {
+      if (!config || key(other, config) !== entry.key) {
         entry.stop.abort()
         this.entries.delete(other)
       }
     }
     const profile = profiles.get(id)
-    if (!profile || this.closed || retiredAgentReason(id, profile) !== undefined) return UNSUPPORTED
+    if (!profile || this.closed) return UNSUPPORTED
     const provider = providerFor(id, profile)
     // Generic ACP can query only an existing idle connection on an authorized click.
     if (provider === 'acp' && !allowPeer) return UNSUPPORTED

@@ -69,7 +69,7 @@ export class AcpHandoffs extends Service {
   constructor(
     ctx: Context,
     private readonly store: Pick<AcpSidecar, 'readHandoff' | 'writeHandoff'>,
-    private readonly profileIdentity: (provider: string) => string | null,
+    private readonly profileIdentity: (provider: string, saved?: string | null) => string | null,
     private readonly historyEnabled: () => boolean = () => false,
   ) {
     super(ctx, 'acpHandoffs')
@@ -115,8 +115,8 @@ export class AcpHandoffs extends Service {
 
   private sameProfiles(record: HandoffRecord) {
     return (
-      this.profileIdentity(record.sourceProvider) === record.sourceIdentity &&
-      this.profileIdentity(record.target.provider) === record.targetIdentity
+      this.profileIdentity(record.sourceProvider, record.sourceIdentity) === record.sourceIdentity &&
+      this.profileIdentity(record.target.provider, record.targetIdentity) === record.targetIdentity
     )
   }
 

@@ -285,7 +285,9 @@ export class AcpSessionRuntime {
   isHistoryForkPointAvailable(point: AcpHistoryForkPoint): boolean {
     return point.kind === 'cursor'
       ? this.forkCursors.available(point.cursorId)
-      : isCodexMessageForkPeer(this.agentInfo) && this.agentCapabilities?.loadSession === true
+      : this.options.agentRuntime === 'codex' &&
+          isCodexMessageForkPeer(this.agentInfo) &&
+          this.agentCapabilities?.loadSession === true
   }
 
   get historyForkPoint(): AcpHistoryForkPoint | undefined {
@@ -788,6 +790,7 @@ export class AcpSessionRuntime {
     if (
       !connection ||
       this.forkReplayRead ||
+      this.options.agentRuntime !== 'codex' ||
       !isCodexMessageForkPeer(connection.agentInfo) ||
       !connection.agentCapabilities?.loadSession
     )
@@ -853,6 +856,7 @@ export class AcpSessionRuntime {
       let expectedPrefix: string | undefined
       if (historyForkPoint?.kind === 'codex-message') {
         if (
+          this.options.agentRuntime !== 'codex' ||
           !isCodexMessageForkPeer(connection.agentInfo) ||
           !connection.agentCapabilities?.loadSession ||
           !readSourcePrefix
@@ -1069,7 +1073,9 @@ export class AcpSessionRuntime {
           )
           if (response.stopReason === 'end_turn' && !setupSignal.aborted && this.connection === connection) {
             candidate.confirm()
-            this.completedForkPoint = forkPoints.completed(connection.agentInfo)
+            this.completedForkPoint = forkPoints.completed(
+              this.options.agentRuntime === 'codex' ? connection.agentInfo : undefined,
+            )
             this.deliveredMcpInstructions = instructions
           } else this.modelProjection = undefined
           return response

@@ -4,7 +4,7 @@ import type { RemoteAccess } from './access.ts'
 import { acpRemoteFailure, badRequest } from './errors.ts'
 import { probeRow, sharedProviderStatus } from './provider-health.ts'
 import type { Principal } from '@deepseek-ai/dsh-typert-protocol'
-import { acpRouteId, ACP_AGENT_ID_PATTERN, retiredAgentReason } from '../domain/session/agent-config.ts'
+import { acpRouteId, ACP_AGENT_ID_PATTERN } from '../domain/session/agent-config.ts'
 import { acpProbeConfigKey, catalogIdOf, isDirectAntigravityLaunch } from '../domain/session/agent-config.ts'
 import { registryVersionOf } from '../domain/session/registry-versions.ts'
 import { deriveAcpAgentState } from '../domain/session/agent-state.ts'
@@ -89,20 +89,6 @@ export class AgentHealth {
     const entries = targetAgentId === undefined ? allEntries : allEntries.filter(([id]) => id === targetAgentId)
     const providers: AcpProviderHealth[] = await Promise.all(
       entries.map(async ([id, config]) => {
-        if (retiredAgentReason(id, config) !== undefined) {
-          return {
-            id,
-            name: config.name,
-            command: config.command,
-            args: [...config.args],
-            loginHint: null,
-            executable: false,
-            version: null,
-            probe: { status: 'never', at: null },
-            state: 'unavailable',
-            unavailableReason: 'agent-retired',
-          }
-        }
         // The model picker and Settings health must address the same
         // registered profile adapter. A detached top-level stub would create
         // a second cache and can report a different readiness result.
