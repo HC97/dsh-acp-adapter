@@ -5,6 +5,7 @@ import type { AcpStubAgentConfig } from '../../../src/domain/session/agent-confi
 import {
   ACP_PROFILE_INSTANCE,
   acpLaunchEnvironment,
+  archiveLaunchMatches,
   acpLaunchFingerprint,
   acpLaunchFingerprintsCompatible,
   acpSessionLaunchCanContinue,
@@ -334,6 +335,45 @@ describe('registry reference upgrade continuity', () => {
 
 // Frozen from the released rc.1 and rc.2 packages, using only synthetic inputs.
 describe('persisted launch identity', () => {
+  it('preserves an old Windows account check before deleting a native session', () => {
+    const input = {
+      profileId: 'local',
+      platform: 'win32' as const,
+      config: { name: 'agent', command: 'agent.exe', args: [], env: {} },
+      env: {},
+    }
+    const saved = {
+      ...acpLaunchFingerprint(input),
+      nativeStateEnv: [
+        'HOME',
+        'CODEX_HOME',
+        'KIMI_CODE_HOME',
+        'CLAUDE_CONFIG_DIR',
+        'XDG_CONFIG_HOME',
+        'XDG_DATA_HOME',
+        'XDG_CACHE_HOME',
+        'XDG_STATE_HOME',
+        'USERPROFILE',
+        'APPDATA',
+        'LOCALAPPDATA',
+      ].map((key) => ({ key, present: false })),
+    }
+    expect(archiveLaunchMatches(saved, input)).toBe(true)
+    expect(archiveLaunchMatches(saved, { ...input, env: { APPDATA: 'C:/moved' } })).toBe(false)
+  })
+  it('does not resume a generic session through a new dedicated runtime', () => {
+    const previous = { ...baseConfig(), command: 'example-stdio', args: [], runtime: undefined }
+    const { runtime: _, ...profile } = previous
+    const initial = acpLaunchFingerprint({ ...baseInput(), config: profile })
+    for (const spec of [
+      { command: 'agy', args: ['acp'] },
+      { command: 'codex-acp', args: [] },
+    ]) {
+      expect(
+        acpSessionLaunchCanContinue(initial, acpLaunchFingerprint({ ...baseInput(), config: { ...profile, ...spec } })),
+      ).toBe(false)
+    }
+  })
   it.each(baseline)(
     'reads old bindings and verifies exact receipts for $input.profileId / $input.config.name',
     ({ input, expectedHash, descriptorId, override, receipts }) => {
@@ -354,6 +394,8 @@ describe('persisted launch identity', () => {
           'XDG_STATE_HOME',
         ].map((key) => ({ key, present: false })),
       }
+      expect(archiveLaunchMatches(saved, args)).toBe(true)
+      expect(archiveLaunchMatches(saved, { ...args, env: { CLAUDE_CONFIG_DIR: '/different' } })).toBe(false)
       expect(acpCanonicalHash16(saved)).toBe(expectedHash)
       expect(acpLaunchFingerprintsCompatible(saved, current)).toBe(true)
       expect(acpSessionLaunchCanContinue(saved, current)).toBe(true)

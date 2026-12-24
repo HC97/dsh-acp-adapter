@@ -748,6 +748,7 @@ export class AcpProfileAdapter extends LlmAdapter {
       (binding.workspaceId !== undefined && binding.workspaceId !== session?.transferLocation?.workspaceId) ||
       !cwd ||
       binding.canonicalCwd !== this.canonicalCwd(cwd) ||
+      !hasPeerIdentity(binding.agent.name) ||
       intent.bindingKey !== modeIntentBindingKey(binding) ||
       !acpLaunchFingerprintsCompatible(binding.launchFingerprint, await this.launchFingerprint(profile)) ||
       !snapshot?.options.some(
@@ -758,8 +759,6 @@ export class AcpProfileAdapter extends LlmAdapter {
       )
     )
       return
-    // Anonymous historical bindings can recover a confirmed picker label.
-    // This does not grant permission to rewrite the Agent's model.
     const feedback = await readManagedModelFeedback(sidecar, sessionId, binding)
     if (!feedback.possiblyDelivered) return acpDeclaredModelRoute(intent.target)
   }
@@ -1154,6 +1153,7 @@ export class AcpProfileAdapter extends LlmAdapter {
         }
       }
       if (profile && !acpLaunchFingerprintsCompatible(binding.launchFingerprint, this.launchFingerprint(profile))) {
+        if (!hasPeerIdentity(binding.agent.name)) throw managedModelUnavailable()
         const restored = await this.recoverEditedLaunch(sessionId, binding, profile, { signal: turnSignal })
         if (restored.kind !== 'restored') throw managedModelUnavailable()
         binding = restored.binding
@@ -1252,11 +1252,7 @@ export class AcpProfileAdapter extends LlmAdapter {
       signal.throwIfAborted()
       const sidecar = this.sidecar
       const profile = snapshotProfile(this.readConfig())
-      if (
-        sidecar === undefined ||
-        profile === undefined ||
-        ((managedOption !== undefined || requireKnownAgent) && !hasPeerIdentity(binding.agent.name))
-      )
+      if (sidecar === undefined || profile === undefined || (requireKnownAgent && !hasPeerIdentity(binding.agent.name)))
         throw unavailable()
       const generation = this.launchIdentity(profile)
       const runtimeKey = `${sessionId}:${generation}`
@@ -1326,17 +1322,24 @@ export class AcpProfileAdapter extends LlmAdapter {
         await assertRuntime()
         if (runtime.acpSessionId !== binding.agentSessionId) throw unavailable()
         const strict = requireKnownAgent || managedOption !== undefined
+        const anonymous =
+          managedOption !== undefined &&
+          binding.agent.name === undefined &&
+          binding.committedPromptOrdinal > 0 &&
+          !requireKnownAgent
         const control = confirmedModelControl(runtime.configOptions)
         const optionId = control?.id
         const verifyPeer = () =>
-          sameSwitchableAgent(binding.agent.name, runtime.agentInfo?.name) &&
+          (anonymous
+            ? runtime.agentInfo?.name === undefined
+            : sameSwitchableAgent(binding.agent.name, runtime.agentInfo?.name)) &&
           runtime.acpSessionId === binding.agentSessionId &&
           (!requireKnownAgent || runtime.agentCapabilities?.loadSession === true)
         if (strict && (!verifyPeer() || !control || (managedOption !== undefined && optionId !== managedOption)))
           throw unavailable()
         restored = true
         this.runtimeBindings.set(runtime, binding)
-        await convergeConfig(runtime, { ...target, signal })
+        if (!anonymous) await convergeConfig(runtime, { ...target, signal })
         await assertRuntime()
         const selected = acpModelSelection(target.model)
         if (
@@ -3911,6 +3914,8 @@ export class AcpProfileAdapter extends LlmAdapter {
       binding.provider !== `acp-${this.profileId}` ||
       this.canonicalCwd(session.workingDirectory) !== binding.canonicalCwd ||
       (binding.workspaceId !== undefined && binding.workspaceId !== session.transferLocation?.workspaceId) ||
+      (!hasPeerIdentity(binding.agent.name) &&
+        !acpLaunchFingerprintsCompatible(binding.launchFingerprint, fingerprint)) ||
       !acpSessionLaunchCanContinue(binding.launchFingerprint, fingerprint)
     )
       return await this.recovery.block(

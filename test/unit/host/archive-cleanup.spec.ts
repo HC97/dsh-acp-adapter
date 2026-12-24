@@ -243,6 +243,28 @@ describe('host-linked capability reader and archive-linked session cleanup', () 
       { ...good, provider: 'acp-other' },
       { ...good, launchFingerprint: acpLaunchFingerprint({ profileId: 'codex', config: replaced }) },
       { ...good, canonicalCwd: 'nonexistent-path' },
+      {
+        ...good,
+        launchFingerprint: {
+          ...good.launchFingerprint,
+          nativeStateEnv: [
+            'HOME',
+            'CODEX_HOME',
+            'KIMI_CODE_HOME',
+            'CLAUDE_CONFIG_DIR',
+            'XDG_CONFIG_HOME',
+            'XDG_DATA_HOME',
+            'XDG_CACHE_HOME',
+            'XDG_STATE_HOME',
+          ].map(
+            (key) =>
+              good.launchFingerprint.nativeStateEnv?.find((item) => item.key === key) ??
+              (key === 'CLAUDE_CONFIG_DIR'
+                ? { key, present: true, hash16: '0000000000000000' }
+                : { key, present: false }),
+          ),
+        },
+      },
     ]) {
       const f = rig({ target })
       await f.emit('first')

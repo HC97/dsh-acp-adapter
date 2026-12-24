@@ -231,13 +231,13 @@ it.each(['completed', 'cancelled'] as const)(
   },
 )
 
-it.each(['original', 'pre-upgrade', 'anonymous'])('recovers the picker label only for its %s binding', async (kind) => {
+it.each(['original', 'pre-upgrade'])('recovers the picker label only for its %s binding', async (kind) => {
   const id = SessionId('old-session')
   let currentBinding: AcpBindingData =
     kind !== 'pre-upgrade'
       ? {
           ...binding,
-          ...(kind === 'anonymous' && { agent: {} }),
+
           executionHost: 'local',
           workspaceId: 'original-workspace',
         }

@@ -196,7 +196,7 @@ export function matchesPreviousLaunchReceipt(saved: string, input: AcpLaunchFing
     runtime === 'codex' &&
     profileId === 'codex' &&
     config.runtime === 'codex' &&
-    !effectiveRuntimeOf('', { command: config.command, args: config.args })
+    effectiveRuntimeOf('', { command: config.command, args: config.args }) !== 'codex'
   )
     return false
   const descriptorId = config.runtime ?? (OLD_IMPLICIT_DESCRIPTORS.includes(profileId) ? profileId : null)
@@ -222,7 +222,7 @@ export function matchesPreviousLaunchReceipt(saved: string, input: AcpLaunchFing
     // rc.1 omitted the runtime discriminant. A launcher carrying a preset
     // name as its profile ID cannot prove a newly privileged wrapper binding.
     if (!runtime && receiptHash(old, descriptorId) === saved) return true
-    if (runtime && !config.runtime && descriptorId === null && receiptHash(old, null) === saved) return true
+    if (runtime && !config.runtime && receiptHash(old, descriptorId) === saved) return true
   }
   return false
 }
@@ -233,6 +233,15 @@ function migrateLaunch(saved: AcpLaunchFingerprint, current: AcpLaunchFingerprin
   const state = saved.nativeStateEnv
   if (!state || !OLD_STATE_KEYS.every((key, i) => state[i]?.key === key)) return saved
   const direct = effectiveRuntimeOf('', { command: saved.command, args: saved.args })
+  // ID-only and explicitly bound Codex wrappers shared a descriptor. Never
+  // infer a new privileged wrapper or silently discard a recorded state root.
+  if (
+    saved.profileId === 'codex' &&
+    saved.descriptorId === 'codex' &&
+    direct !== 'codex' &&
+    (current.descriptorId === 'codex' || state.some((e) => e.key === 'CODEX_HOME' && e.present))
+  )
+    return saved
   const descriptorId =
     saved.profileId === saved.descriptorId &&
     current.descriptorId === null &&
@@ -276,6 +285,27 @@ export function acpLaunchFingerprintsCompatible(saved: AcpLaunchFingerprint, cur
     mcpFingerprint: null,
   })
   return acpCanonicalHash16(normalize(migrateLaunch(saved, current))) === acpCanonicalHash16(normalize(current))
+}
+
+// Deletion requires every recorded environment witness, even a slot that
+// no longer contributes to the ordinary session destination.
+export function archiveLaunchMatches(saved: AcpLaunchFingerprint, input: AcpLaunchFingerprintInput): boolean {
+  const current = acpLaunchFingerprint(input)
+  if (!acpLaunchFingerprintsCompatible(saved, current)) return false
+  if (!saved.nativeStateEnv?.length) return false
+  const inherited = input.env ?? process.env
+  const env = current.nativeStateEnv?.some((e) => e.key === 'USERPROFILE')
+    ? { ...windowsEnvironment(inherited), ...windowsEnvironment(input.config.env) }
+    : { ...inherited, ...input.config.env }
+  const override = saved.executableOverride
+  if (override && override.present !== !!env[override.name]) return false
+  return isDeepStrictEqual(
+    saved.nativeStateEnv,
+    nativeStateEnvFingerprint(
+      env,
+      saved.nativeStateEnv.map((e) => e.key),
+    ),
+  )
 }
 
 // Only routing, credential and state selectors affect where an old native ID is sent.
@@ -346,7 +376,12 @@ function launchDestination(launch: AcpLaunchFingerprint, migrateWindows: boolean
   return {
     profile: launch.profileId,
     instance: launch.profileInstance,
-    runtime: launch.descriptorId,
+    descriptor: launch.descriptorId,
+    runtime: effectiveRuntimeOf('', {
+      command: launch.command,
+      args: launch.args,
+      runtime: launch.descriptorId ?? undefined,
+    }),
     state,
     refs: launch.envRefs,
     env: explicit?.filter(({ key }) => targetEnvironment.test(key) || (migrateWindows && windowsStateKey(key))),

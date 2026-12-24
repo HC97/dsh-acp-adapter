@@ -13,11 +13,7 @@ import { isDirectAntigravityLaunch } from '../../contract/agent-config.ts'
 import type { AcpLogFields } from '../../domain/observability/logging.ts'
 import { buildAcpSpawnPlan } from '../../domain/policy/sandbox.ts'
 import { acpRouteId, type AcpAgentConfig } from '../../domain/session/agent-config.ts'
-import {
-  acpLaunchEnvironment,
-  acpLaunchFingerprint,
-  acpLaunchFingerprintsCompatible,
-} from '../../domain/session/launch-fingerprint.ts'
+import { acpLaunchEnvironment, archiveLaunchMatches } from '../../domain/session/launch-fingerprint.ts'
 import type {
   AcpPurgeSessionResult,
   AcpArchiveStore,
@@ -257,10 +253,7 @@ export function installArchiveSessionCleanup(
         sameWorkspace() &&
         !!active &&
         deps.ownsProvider(provider) &&
-        acpLaunchFingerprintsCompatible(
-          target.launchFingerprint,
-          acpLaunchFingerprint({ profileId, config: active, localExecution: true }),
-        ) &&
+        archiveLaunchMatches(target.launchFingerprint, { profileId, config: active, localExecution: true }) &&
         realpathSync.native(cwd) === cwd
       )
     }

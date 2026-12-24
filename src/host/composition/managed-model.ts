@@ -125,11 +125,16 @@ export async function verifyManagedDispatch({
   const bound = bindingOf(runtime)
   const current = await sidecar.readLatestBinding(sessionId as never)
   const selected = confirmedModelControl(runtime.configOptions)
+  // A pre-existing anonymous session may continue only in place, with
+  // its already-confirmed option. It never acquires a model-switch grant.
+  const anonymous = bound?.agent.name === undefined && (bound?.committedPromptOrdinal ?? 0) > 0
+  const samePeer = () =>
+    anonymous ? runtime.agentInfo?.name === undefined : sameSwitchableAgent(bound?.agent.name, runtime.agentInfo?.name)
   if (
     !bound ||
     current?.status !== 'ok' ||
     !selected?.currentValue ||
-    !sameSwitchableAgent(bound.agent.name, runtime.agentInfo?.name) ||
+    !samePeer() ||
     bound.agentSessionId !== runtime.acpSessionId ||
     modeIntentBindingKey(bound) !== modeIntentBindingKey(current.binding) ||
     !eligible()
@@ -144,7 +149,7 @@ export async function verifyManagedDispatch({
   )
     throw managedModelUnavailable()
   const target = intent?.target ?? selected.currentValue
-  await apply(target)
+  if (!anonymous) await apply(target)
   const effective = confirmedModelControl(runtime.configOptions)
   if (
     effective?.id !== selected.id ||
@@ -160,7 +165,7 @@ export async function verifyManagedDispatch({
       const actual = confirmedModelControl(runtime.configOptions)
       if (
         actual?.id !== selected.id ||
-        !sameSwitchableAgent(bound.agent.name, runtime.agentInfo?.name) ||
+        !samePeer() ||
         actual.currentValue !== target ||
         runtime.acpSessionId !== bound.agentSessionId ||
         bindingOf(runtime) !== bound

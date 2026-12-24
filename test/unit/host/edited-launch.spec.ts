@@ -17,6 +17,7 @@ const nativeId = 'original-82751'
 async function fixture(scenario: string) {
   const cwd = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'dsh-launch-')))
   const sidecar = createAcpSidecar({ root: cwd })
+  const anonymous = scenario.startsWith('anonymous')
   const agentName = scenario === 'managed-disconnected' ? 'codebuddy-code' : 'fixture-agent'
   const journal = path.join(cwd, 'rpc.jsonl')
   const release = path.join(cwd, 'release')
@@ -34,7 +35,7 @@ async function fixture(scenario: string) {
       const edited = process.env.LOG_DETAIL === 'verbose'
       log({method, params, edited, argv:process.execArgv})
       if (method === 'initialize') send({id,result:{protocolVersion:1,
-        agentInfo:{name:${JSON.stringify(agentName)},version:'2'},
+        agentInfo:${anonymous ? 'undefined' : JSON.stringify({ name: agentName, version: '2' })},
         agentCapabilities:${JSON.stringify(scenario === 'resume-only' ? { sessionCapabilities: { resume: {} } } : { loadSession: true })}}})
       else if (method === 'session/load' || method === 'session/resume') {
         const respond = () => {
@@ -71,7 +72,7 @@ async function fixture(scenario: string) {
       ...(['legacy-windows', 'remote-legacy'].includes(scenario) && { platform: 'linux' as const }),
       config: scenario === 'wrapper-moved' ? { ...initial, command: 'former-wrapper' } : initial,
     }),
-    agent: { name: agentName },
+    agent: anonymous ? {} : { name: agentName },
     ...(scenario === 'remote-exact' && { executionHost: 'local' as const }),
     ...(scenario === 'remote-legacy' && { executionHost: 'unidentified' as const }),
     protocolVersion: 1,
@@ -91,7 +92,7 @@ async function fixture(scenario: string) {
   })
   const session = withSessionFacts({
     header: { cwd },
-    managedModelRoute: () => scenario === 'managed-disconnected',
+    managedModelRoute: () => anonymous || scenario === 'managed-disconnected',
     snapshotEvents: () => [
       { type: 'step/start', seq: 4, data: { turn: 2, step: 0 } },
       { type: 'user/message', seq: 5, data: input },
@@ -165,6 +166,44 @@ async function fixture(scenario: string) {
     },
   }
 }
+
+it.each(['anonymous', 'anonymous-mismatch', 'anonymous-edited'])(
+  'resumes only the original anonymous managed session without changing its model (%s)',
+  async (scenario) => {
+    const f = await fixture(scenario)
+    try {
+      await f.sidecar.changeManagedModelIntent(id, {
+        bindingKey: modeIntentBindingKey(f.binding),
+        optionId: 'model',
+        target: scenario === 'anonymous-mismatch' ? 'other' : 'fixture-model',
+        confirmed: true,
+      })
+      if (scenario === 'anonymous-edited') f.edit()
+      const model = ACP_AGENT_MANAGED_MODEL_ID
+      const verify = f.subject.confirmModelSwitch(
+        id,
+        f.session,
+        f.binding,
+        { provider: 'acp-test', model },
+        new AbortController().signal,
+      )
+      if (scenario === 'anonymous') {
+        await verify
+        await f.send(model)
+        expect(f.rpc().filter((r) => r.method === 'session/prompt')).toMatchObject([
+          { params: { sessionId: nativeId } },
+        ])
+        expect(f.rpc().some((r) => r.method === 'session/load')).toBe(true)
+      } else {
+        await expect(verify).rejects.toBeDefined()
+        expect(f.rpc().some((r) => r.method === 'session/prompt')).toBe(false)
+      }
+      expect(f.rpc().some((r) => r.method === 'session/set_config_option')).toBe(false)
+    } finally {
+      await f.close()
+    }
+  },
+)
 
 it.runIf(process.platform === 'win32')(
   'verifies a legacy Windows ID once, then blocks a changed data root before sending it',
