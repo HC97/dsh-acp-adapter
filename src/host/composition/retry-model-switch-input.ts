@@ -10,7 +10,7 @@ import {
   type AcpManagedModelIntent,
   type AcpSidecar,
 } from '../../persistence/sidecar.ts'
-import { observedLength } from './observation-events.ts'
+import { observeSessionEvents, observedLength } from './observation-events.ts'
 import { serviceIdentity } from './service-identity.ts'
 import { managedModelRetryNotice, matchesRetryInput, readModelRetry } from './managed-model-resend.ts'
 import { permitsManagedModelScope, permitsOrdinaryModelScope } from './managed-model.ts'
@@ -123,7 +123,7 @@ export async function retryModelSwitchInput(
     if (!currentOwner()) throw unavailable()
     if (!attached) {
       // A cold observation does not own the session that resolveAgent later activates.
-      using live = await query.observeSession(id, { signal, projectionMode: 'none' })
+      using live = await observeSessionEvents(query, id, signal)
       if (live.source !== 'live' || live.header.id !== id || live.inheritedEventCount !== session.inheritedEventCount)
         throw unavailable()
       if (observedLength(live) !== head) throw unavailable()

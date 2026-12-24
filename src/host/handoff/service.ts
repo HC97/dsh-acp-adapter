@@ -1,4 +1,4 @@
-import { observedLength, readObservedEvents } from '../composition/observation-events.ts'
+import { observeSessionEvents, observedLength, readObservedEvents } from '../composition/observation-events.ts'
 import { randomUUID } from 'node:crypto'
 import { hasLocalToolHost, transferHostError } from './execution-host.ts'
 import { Service, type Context } from '@deepseek-ai/cordis'
@@ -350,7 +350,7 @@ export class AcpHandoffs extends Service {
     const part = source ? 'summary' : 'delivery'
     const query = this.ctx.get('sessionQuery', false)
     if (!query) throw changedSession()
-    using observed = await query.observeSession(SessionId(id), { projectionMode: 'none' })
+    using observed = await observeSessionEvents(query, id)
     const events = await readObservedEvents(observed)
     if (observed.header.id !== id) throw changedSession()
     const receipt = handoffReceipt(source ? events.slice(record.throughSeq + 1) : events, record.id, part)

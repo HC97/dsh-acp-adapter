@@ -1,4 +1,4 @@
-import { observedLength, readObservedEvents } from './observation-events.ts'
+import { observeSessionEvents, observedLength, readObservedEvents } from './observation-events.ts'
 import { isDeepStrictEqual } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
 import { buildForkSeed, SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
@@ -87,7 +87,7 @@ async function replyForkUnsupported(
   const id = SessionId(sessionId)
   const source = ctx.sessions.get(id)
   if (!source) return false
-  using cut = await ctx.sessionQuery.observeSession(id, { projectionMode: 'none' })
+  using cut = await observeSessionEvents(ctx.sessionQuery, id)
   const start = cut.inheritedEventCount
   const end = observedLength(cut)
   if (cut.source !== 'live' || !Number.isSafeInteger(atSeq) || atSeq < start || atSeq >= end || source.seq !== end)

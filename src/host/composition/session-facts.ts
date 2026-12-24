@@ -1,5 +1,5 @@
 import { cacheCoverageProjection } from './cache-coverage.ts'
-import { observedLength, readObservedEvents } from './observation-events.ts'
+import { observeSessionEvents, observedLength, readObservedEvents } from './observation-events.ts'
 import { currentProjections } from './current-projections.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { Service, type Context } from '@deepseek-ai/cordis'
@@ -148,7 +148,7 @@ export function acpSessionView(
     historyContinuationGuard: async (reply, signal) => {
       const query = ctx.get('sessionQuery', false)
       if (!query) return
-      using cut = await query.observeSession(session.id, { projectionMode: 'none', ...(signal && { signal }) })
+      using cut = await observeSessionEvents(query, session.id, signal)
       if (cut.source !== 'live' || signal?.aborted) return
       const events = await readObservedEvents(cut)
       if (

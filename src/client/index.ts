@@ -13,7 +13,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-plugin-manager/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session-panel/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session-status/client'
-import type { ClientRemoteAccess } from '@deepseek-ai/dsh-api-remote-access/client'
+import { sessionAccess, observeHandoffAccess } from './coordinator/native-session-access.ts'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import {
@@ -152,12 +152,7 @@ async function registerUi(ctx: ClientContext): Promise<void> {
     const warning = ctx.locale.bind('settings.acp')('archiveWarning')
     return { text: fallback ? fallback.text + ' ' + warning : warning, tone: 'warning' as const }
   })
-  const sessionAccessSource: SessionAccessSource = (sessionId, action) => {
-    // Host and Client merge different RemoteAccess faces into Cordis Context.
-    // This UI reads only the published Client source, and never grants on absence.
-    const access = ctx.get('remoteAccess') as unknown as ClientRemoteAccess | undefined
-    return typeof access?.source === 'function' ? access.source('session', sessionId, action) : undefined
-  }
+  const sessionAccessSource: SessionAccessSource = (id, action) => sessionAccess(ctx, id, action)
   ctx.slots.inject('conversation.session.header.utilities', () =>
     ctx.slots.register(
       {
@@ -594,52 +589,23 @@ async function registerUi(ctx: ClientContext): Promise<void> {
     ),
   )
   ctx.slots.inject('conversation.composer', () => {
-    const mounted = new Map<string, () => void>()
-    const sync = () => {
-      const drafts = new Set(handoffs.draftDestinations())
-      for (const [id, dispose] of mounted) {
-        if (!drafts.has(id)) {
-          dispose()
-          mounted.delete(id)
-        }
-      }
-      for (const id of drafts) {
-        if (mounted.has(id)) continue
-        const access = ctx.get('remoteAccess') as unknown as ClientRemoteAccess | undefined
-        const source = handoffs.get(id)?.sourceSessionId
-        if (!access || !source) continue
-        const unmount = access.whenResourceAccess('session', id, 'dshAcp/handoff', () =>
-          access.whenResourceAccess('session', source, 'session/events', () =>
-            access.whenResourceAccess('session', id, 'session/events', () =>
-              ctx.slots.register(
-                {
-                  name: 'conversation.composer',
-                  priority: -2,
-                  locale: 'acpActivity',
-                  select: (owner: ComposerChainProps) =>
-                    owner.sessionId === id && !owner.pendingInteraction ? true : null,
-                  inject: () => ({
-                    client: handoffs,
-                    language: (): 'zh' | 'en' =>
-                      ctx.locale.resolveText({ en: 'en', zh: 'zh' }) === 'zh' ? 'zh' : 'en',
-                    ...transitionModelLabels,
-                    hooks: { agentSettings: settingsScope, routeOwnership: managedRoutes.store },
-                  }),
-                },
-                HandoffComposer,
-              ),
-            ),
-          ),
-        )
-        mounted.set(id, unmount)
-      }
-    }
-    const unsubscribe = handoffs.subscribe(sync)
-    sync()
-    return () => {
-      unsubscribe()
-      for (const dispose of mounted.values()) dispose()
-    }
+    return observeHandoffAccess(ctx, handoffs, (id) =>
+      ctx.slots.register(
+        {
+          name: 'conversation.composer',
+          priority: -2,
+          locale: 'acpActivity',
+          select: (owner: ComposerChainProps) => (owner.sessionId === id && !owner.pendingInteraction ? true : null),
+          inject: () => ({
+            client: handoffs,
+            language: (): 'zh' | 'en' => (ctx.locale.resolveText({ en: 'en', zh: 'zh' }) === 'zh' ? 'zh' : 'en'),
+            ...transitionModelLabels,
+            hooks: { agentSettings: settingsScope, routeOwnership: managedRoutes.store },
+          }),
+        },
+        HandoffComposer,
+      ),
+    )
   })
   installNativeTeamOptionGuard(ctx, managedRoutes, composerDefault)
   installAcpModelLabelIcon(ctx, { routes: managedRoutes.store, settings: settingsScope })

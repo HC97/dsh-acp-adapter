@@ -1,3 +1,4 @@
+import { currentTool } from './current-tool.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import { resolveAcpSupplements, type AcpSupplementsConfig } from '../../contract/supplements.ts'
@@ -41,10 +42,6 @@ export async function isCurrentHostSkill(
   }
 }
 
-interface HostToolsService {
-  get(name: string, scope: Agent): unknown
-}
-
 function skillInvocationNameOf(message: unknown): string | undefined {
   if (typeof message !== 'object' || message === null || !('source' in message)) return undefined
   const source = (message as { readonly source?: unknown }).source
@@ -62,10 +59,9 @@ function skillInvocationNameOf(message: unknown): string | undefined {
 }
 
 function hasHostCuaTool(ctx: Context, agent: Agent): boolean {
-  const holder = ctx as Context & { get(name: string, strict?: boolean): unknown }
   try {
-    const tools = holder.get('tools', false) as HostToolsService | undefined
-    return tools?.get('cua_run_code', agent) != null
+    const tools = ctx.get('tools', false)
+    return !!tools && currentTool(tools, 'cua_run_code', agent) != null
   } catch {
     /* optional seam */
   }

@@ -1,5 +1,5 @@
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
-import { observedLength, readObservedEvents } from '../composition/observation-events.ts'
+import { observeSessionEvents, observedLength, readObservedEvents } from '../composition/observation-events.ts'
 import { selectSessionModel } from '../composition/session-model-selection.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -59,7 +59,7 @@ export function changedSession() {
 export function observeHandoffSession(ctx: Context, id: SessionId, signal?: AbortSignal) {
   const query = ctx.get('sessionQuery')
   if (!query) throw new Error('Session history is unavailable.')
-  return query.observeSession(id, { projectionMode: 'none', ...(signal ? { signal } : {}) })
+  return observeSessionEvents(query, id, signal)
 }
 
 export function handoffSessions(ctx: Context) {

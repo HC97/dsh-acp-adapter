@@ -6,7 +6,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/client'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry/remote'
 import type {} from '@deepseek-ai/dsh-api-workspace-controller/remote'
-import type { ClientRemoteAccess } from '@deepseek-ai/dsh-api-remote-access/client'
+import { sessionAccess } from './native-session-access.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { TypertClientRemote } from '@deepseek-ai/dsh-typert-protocol'
 import type { CrossBackendLocation } from '../data/cross-backend-controller.ts'
@@ -26,19 +26,22 @@ export function sessionCreateFailure(error: unknown): SessionCreateError['rpcErr
   return undefined
 }
 
-export async function sourcePresetUnavailable(ctx: Context, preset: string): Promise<boolean> {
-  // Reading the optional roster is advisory: creation has its own Host grant and validation.
+async function nativePresets(ctx: Context) {
   const registry = ctx.get('remote.agentPresets') as TypertClientRemote['agentPresets'] | undefined
   const roster = await registry?.list?.().catch(() => undefined)
-  if (!roster?.ok) return false
-  const row = roster.value.presets.find((entry) => entry.id === preset)
+  return roster?.ok ? roster.value.presets : undefined
+}
+
+export async function sourcePresetUnavailable(ctx: Context, preset: string): Promise<boolean> {
+  // An unavailable roster is advisory. Creation has its own Host verification.
+  const presets = await nativePresets(ctx)
+  if (!presets) return false
+  const row = presets.find((entry) => entry.id === preset)
   return row === undefined || row.broken !== undefined
 }
 
 export async function readDefaultAgentPreset(ctx: Context): Promise<string | undefined> {
-  const registry = ctx.get('remote.agentPresets') as TypertClientRemote['agentPresets'] | undefined
-  const roster = await registry?.list?.().catch(() => undefined)
-  return roster?.ok ? roster.value.presets.find((preset) => preset.isDefault)?.id : undefined
+  return (await nativePresets(ctx))?.find((preset) => preset.isDefault)?.id
 }
 
 export function createIndependentChild(
@@ -64,8 +67,7 @@ export function withDefaultPreset({ agentPreset: _preset, ...location }: CrossBa
 }
 
 export function openIndependentChild(ctx: Context, child: SessionId, paneId?: PaneId): void {
-  const access = ctx.get('remoteAccess') as unknown as ClientRemoteAccess | undefined
-  if (access?.source('session', child, 'session/follow').getSnapshot() !== true)
+  if (sessionAccess(ctx, child, 'session/follow')?.getSnapshot() !== true)
     throw new Error('Session history is unavailable.')
   if (paneId !== undefined) {
     ctx.sidebarRight.openResource(`dsh-resource://subagentchat/session/${encodeURIComponent(child)}`, {
@@ -83,9 +85,7 @@ async function readIndependentBlank(ctx: Context, child: SessionId) {
   if (!list.ok) throw list.error
   const row = list.value.items.find((item) => item.sessionId === child)
   if (!row) {
-    const access = ctx.get('remoteAccess') as unknown as ClientRemoteAccess | undefined
-    if (access?.source('session', child, 'session/list').getSnapshot() !== true)
-      throw new Error('Session list unavailable')
+    if (sessionAccess(ctx, child, 'session/list')?.getSnapshot() !== true) throw new Error('Session list unavailable')
     const observed = await remote.session.projections({ sessionId: child })
     if (!observed.ok) throw observed.error
     if (observed.value === null) return undefined
@@ -108,7 +108,6 @@ async function readIndependentBlank(ctx: Context, child: SessionId) {
 
 export async function reconcileIndependentChild(ctx: Context, child: SessionId, location: CrossBackendLocation) {
   const remote = ctx.remote as TypertClientRemote
-  const access = ctx.get('remoteAccess') as unknown as ClientRemoteAccess | undefined
   if (!(await readIndependentBlank(ctx, child))) return 'missing'
   if (location.workspaceId === undefined) return 'created'
   const controller = new AbortController()
@@ -118,7 +117,7 @@ export async function reconcileIndependentChild(ctx: Context, child: SessionId, 
       if (frame.value.archivedSessionIds.includes(child)) throw new Error('Blank session is archived')
       const workspace = frame.value.items.find((row) => row.workspaceId === location.workspaceId)
       if (workspace?.sessionIds.includes(child)) return 'created'
-      if (workspace !== undefined && access?.source('session', child, 'workspace/follow').getSnapshot() === true)
+      if (workspace !== undefined && sessionAccess(ctx, child, 'workspace/follow')?.getSnapshot() === true)
         return 'ungrouped'
       break
     }

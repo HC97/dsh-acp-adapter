@@ -9,7 +9,6 @@ import type {} from '@deepseek-ai/dsh-tools'
 import {
   TOOL_ABORTED_BEFORE_DISPATCH,
   ToolBatchExecutionError,
-  ToolRegistryUnavailableError,
   type ToolBatchResult,
   type ToolExecutionResult,
 } from '@deepseek-ai/dsh-tools'
@@ -45,11 +44,11 @@ import { createBridgeFeedbackCoordinator, toolErrorInfoCode, toolFailureText } f
 import { createBridgeToolPresenter } from './bridge-presentation.ts'
 import { bridgeToolIdentity } from './bridge-tool-identity.ts'
 import { isCurrentHostSkill } from './skill-invocation-guard.ts'
-import { currentTool } from './current-tool.ts'
+import { currentTool, lookupTool, unavailableRegistry } from './current-tool.ts'
 import { DEFERRED_WAIT_TEXT, DeferredWaitReceipts } from './deferred-wait-receipts.ts'
 import { FileDiffReceipts } from './file-diff-receipts.ts'
 import { revisitForgePanel } from './forge-panel.ts'
-import { dshPatchSyntaxError, hasDynamicToolHost, registersFileTool } from './native-file-routing.ts'
+import { dshPatchSyntaxError, hasDynamicToolHost, nativeFileProvider } from './native-file-routing.ts'
 import { nativeToolProvider } from './native-tool-provider.ts'
 import { isProgramTool, ProgramCallReceipts } from './program-call-receipts.ts'
 import type { ReadStepToolAdmission } from './step-tool-admissions.ts'
@@ -233,14 +232,9 @@ export async function openToolLease(
       if (lifetime.signal.aborted) return
       const livePolicy = readRules()
       for (const [name, running] of callsByTool) {
-        try {
-          const policyAllowed = livePolicy.allows(name)
-          if (policyAllowed && tools.get(name, agent) !== undefined) continue
-        } catch (error) {
-          // Root removal retires the directory, but the Host keeps an accepted batch's root.
-          if (error instanceof ToolRegistryUnavailableError) return
-          throw error
-        }
+        const tool = livePolicy.allows(name) ? lookupTool(tools, name, agent) : undefined
+        if (tool === unavailableRegistry) return
+        if (tool !== undefined) continue
         for (const cancellation of running) cancellation.abort(new Error('DSH tool withdrawn'))
       }
     })
@@ -827,9 +821,7 @@ export async function openToolLease(
                   !executedPrompt.aborted &&
                   result.isError === false &&
                   (name === 'edit' || name === 'write') &&
-                  nativeToolProvider(ctx, agent, definition, '@deepseek-ai/dsh-tool-fs', (owner) =>
-                    registersFileTool(owner, name),
-                  )
+                  nativeFileProvider(ctx, agent, definition, name)
                 )
                   fileMeta = fileDiffReceipts.issue(workspace, name, args, result.meta, content, result.value)
               } catch {

@@ -26,12 +26,19 @@ export function registerNonFileExecution(ctx: Context, handler: Events['tools/ex
   })
 }
 
-export function registersFileTool(fiber: Fiber, name: NativeFileToolName): boolean {
+function registersFileTool(fiber: Fiber, name: NativeFileToolName): boolean {
   const config = fiber.effectiveConfig
   if (typeof config !== 'object' || config === null) return false
   return name === 'apply_patch'
     ? (Reflect.get(config, 'applyPatch') ?? Reflect.get(config, 'edit')) === true
     : Reflect.get(config, name) === true
+}
+
+export function nativeFileProvider(ctx: Context, agent: Agent, definition: ToolDefinition, name: NativeFileToolName) {
+  if (definition.name !== name) return
+  return nativeToolProvider(ctx, agent, definition, '@deepseek-ai/dsh-tool-fs', (owner) =>
+    registersFileTool(owner, name),
+  )
 }
 
 /** Parse only an unambiguous wire argument with the executing suite's own parser.
@@ -55,9 +62,7 @@ export function dshPatchSyntaxError(
   )
     return
   if (definition?.name !== 'apply_patch') return
-  const fileTools = nativeToolProvider(ctx, agent, definition, '@deepseek-ai/dsh-tool-fs', (owner) =>
-    registersFileTool(owner, 'apply_patch'),
-  )
+  const fileTools = nativeFileProvider(ctx, agent, definition, 'apply_patch')
   if (!fileTools) return
   try {
     const { parsePatch, PatchParseError } = createRequire(fileTools)('@deepseek-ai/dsh-fs-patch') as {

@@ -8,7 +8,7 @@ import type { Principal } from '@deepseek-ai/dsh-typert-protocol'
 import { pluginRecordOf } from '@deepseek-ai/dsh-session-store'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
 import { unsentModelSwitchRecord, unsentModelSwitchSchema } from '../../domain/session/unsent-model-switch.ts'
-import { observedLength, readObservedEvents } from './observation-events.ts'
+import { observeSessionEvents, observedLength, readObservedEvents } from './observation-events.ts'
 import { serviceIdentity } from './service-identity.ts'
 
 /** Wakes the native inbox without copying an already-visible user message into history. */
@@ -125,7 +125,7 @@ export async function readCommittedModelRetry(
     return live.retry
   }
   // The notice already started another turn, clearing the unsent projection.
-  using cut = await query.observeSession(session.id, { projectionMode: 'none', ...(signal && { signal }) })
+  using cut = await observeSessionEvents(query, session.id, signal)
   if (cut.source !== 'live' || cut.header.id !== session.id || cut.inheritedEventCount !== session.inheritedEventCount)
     return
   const current = () => {
