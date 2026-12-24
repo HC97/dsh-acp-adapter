@@ -33,10 +33,6 @@ export class RemoteAccess {
       | 'dshAcp/confirmUnsentModel'
       | 'dshAcp/retryModelSwitchInput'
       | 'dshAcp/retryOriginal'
-      | 'dshAcp/setTeamMemberModel'
-      | 'dshAcp/setTeamInteraction'
-      | 'dshAcp/recentApprovalReviews'
-      | 'subagents/selectModelByUser'
       | 'dshAcp/clearAgentPreselection',
   ): boolean {
     if (!this.callerCanReadSession(sessionId)) return false

@@ -55,18 +55,20 @@ async function harness(cancelAt = 1, emitText = true, atomicSteering = false) {
   const promptEntered = Promise.withResolvers<void>()
   const steeredFinish = Promise.withResolvers<void>()
   let beforeCancelled: (() => void) | undefined
-  const adapter = new AcpProfileAdapter(
-    'cancel-test',
-    () => ({ name: 'Cancel test', command: 'scripted-acp', args: [], env: {} }),
-    { ok: true, seam: undefined as never },
-    (id) => acpSessionView(ctx, ctx.sessions.get(id as never)),
-    {
+  const adapter = new AcpProfileAdapter({
+    profileId: 'cancel-test',
+    readConfig: () => ({ name: 'Cancel test', command: 'scripted-acp', args: [], env: {} }),
+    subprocess: { ok: true, seam: undefined as never },
+    sessionOf: (id) => acpSessionView(ctx, ctx.sessions.get(id as never)),
+    ledgerStore: {
       begin: (record) => sidecar.beginDispatch(record),
       settle: (id, key) => sidecar.settleDispatch(id as never, key),
       read: (id, key) => sidecar.readDispatch(id as never, key),
     },
-    () => ({ listModels: async () => [{ id: 'scripted', name: 'Scripted', provider: 'acp-cancel-test' }] }),
-    () => ({
+    probeFactory: () => ({
+      listModels: async () => [{ id: 'scripted', name: 'Scripted', provider: 'acp-cancel-test' }],
+    }),
+    runtimeFactory: () => ({
       acpSessionId: 'same-remote-session',
       start: async () => undefined,
       restore: async () => 'reused',
@@ -102,7 +104,7 @@ async function harness(cancelAt = 1, emitText = true, atomicSteering = false) {
       },
     }),
     sidecar,
-  )
+  })
   ctx.llm.registerAdapter(['acp-cancel-test'], adapter)
   const agent = await ctx.agentLoop.create(sessionId, { provider: 'acp-cancel-test', model: 'scripted' }, { cwd: root })
   const session = agent.session

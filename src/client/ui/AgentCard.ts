@@ -7,13 +7,10 @@ import type { AcpAgentConfig } from '../data/logic.ts'
 import type { HealthState } from '../data/stores/panel-store.ts'
 import { profileIcon } from './AgentIcon.ts'
 import css from './AcpSection.module.css'
-import { accountUsageLinks, accountUsageProvider } from '../../contract/account-usage.ts'
-import { acpProbeConfigKey } from '../../contract/agent-config.ts'
-import { AccountUsageRow } from './AccountUsageRow.ts'
 
 import { AgentForm } from './AgentForm.ts'
 import { healthDiagnostic, stateText } from './agent-health-diagnostics.ts'
-import type { AcpSectionWire, AcpTranslate, DirectoryPicker } from './agent-settings-types.ts'
+import type { AcpSectionWire, AcpTranslate } from './agent-settings-types.ts'
 
 /** 一个已配置 Agent：默认只展示名称、可操作状态和管理动作。 */
 export function AgentCard(props: {
@@ -25,10 +22,8 @@ export function AgentCard(props: {
   editing: boolean
   stale: boolean
   editorOpen: boolean
-  mayReadAccount: boolean
   agents: Record<string, AcpAgentConfig>
   panel: AcpSectionWire
-  picker?: DirectoryPicker | undefined
   onEdit(): void
   onCheck(): void
   onDeleted(id: string): void
@@ -59,37 +54,19 @@ export function AgentCard(props: {
   // A failed check is a fact about that check, shown apart from "never checked".
   // It does not claim to track the Agent's login or installation afterwards.
   const lastCheckFailed = state !== 'ready' && (healthRow?.probe.status === 'error' || checkError !== undefined)
-  const retired = healthRow?.unavailableReason === 'agent-retired'
   const checkingAgent =
-    !retired &&
-    (props.health.checkingAgentIds.includes(id) ||
-      (healthRow?.checking && props.health.status === 'ready' && checkError === undefined))
+    props.health.checkingAgentIds.includes(id) ||
+    (healthRow?.checking && props.health.status === 'ready' && checkError === undefined)
   const readingHealth = !healthRow && (props.health.status === 'idle' || refreshingPanel)
-  const statusText = retired
-    ? t('stateAgentRetired')
-    : lastCheckFailed
-      ? t('stateLastCheckFailed')
-      : state === undefined
-        ? t('stateSavedUnverified')
-        : stateText(t, state)
+  const statusText = lastCheckFailed
+    ? t('stateLastCheckFailed')
+    : state === undefined
+      ? t('stateSavedUnverified')
+      : stateText(t, state)
   const busy = checkingAgent || readingHealth
-  const dot = busy ? 'ongoing' : state === 'ready' ? 'done' : retired || lastCheckFailed ? 'warning' : 'idle'
+  const dot = busy ? 'ongoing' : state === 'ready' ? 'done' : lastCheckFailed ? 'warning' : 'idle'
   const diagnostic = checkingAgent ? undefined : healthDiagnostic(t, config.command, healthRow, checkError)
 
-  const accountProvider = props.mayReadAccount ? accountUsageProvider(id, config) : undefined
-  const accountLinks = accountUsageLinks(id, config)
-  const account =
-    !props.readOnly && !retired && (accountProvider || accountLinks.length)
-      ? h(AccountUsageRow, {
-          key: `account:${accountProvider ?? 'guide'}:${acpProbeConfigKey(config)}`,
-          id,
-          t,
-          provider: accountProvider,
-          read: accountProvider ? panel.accountUsage : undefined,
-          locale: panel.formatLocale?.(),
-          links: accountLinks,
-        })
-      : null
   const launchFailed = healthRow?.probe.status === 'error' && healthRow.probe.failureKind === 'spawn-failure'
   const children: ReactNode[] = [
     h(
@@ -106,7 +83,6 @@ export function AgentCard(props: {
           checkingAgent ? t('refreshing') : readingHealth ? t('readingHealth') : statusText,
         ),
       ),
-      account,
       h(
         'div',
         { className: css.rowActions },
@@ -115,7 +91,7 @@ export function AgentCard(props: {
           {
             variant: 'outline',
             size: 'sm',
-            disabled: props.readOnly || checkingAgent || refreshingPanel || retired,
+            disabled: props.readOnly || checkingAgent || refreshingPanel,
             onClick: props.onCheck,
           },
           t('refresh'),
@@ -214,7 +190,6 @@ export function AgentCard(props: {
   if (props.editing) {
     children.push(
       h(AgentForm, {
-        picker: props.picker,
         key: `edit-${id}-${props.editorKey}`,
         t,
         initial: draftFromAgent(id, config),

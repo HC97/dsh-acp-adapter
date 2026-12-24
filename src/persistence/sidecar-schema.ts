@@ -1,6 +1,5 @@
 import type { DatabaseSync, SQLInputValue, SQLOutputValue } from 'node:sqlite'
 import { EXTERNAL_SUBAGENT_ACTIVITY_ANCHOR } from '../contract/external-subagent.ts'
-import { reviewHistoryIndexes } from './review-history-reader.ts'
 import { independentSessionSchema } from './independent-session.ts'
 import {
   activityDetailPackingEnabled,
@@ -30,7 +29,6 @@ CREATE TABLE IF NOT EXISTS audit (
   PRIMARY KEY (dsh_session_id, record_id)
 ) STRICT;
 CREATE UNIQUE INDEX IF NOT EXISTS audit_session_seq ON audit(dsh_session_id, seq);
-${reviewHistoryIndexes}
 CREATE TABLE IF NOT EXISTS pending_permission_withdrawals (
   dsh_session_id TEXT NOT NULL,
   acp_session_id TEXT NOT NULL,
@@ -71,6 +69,14 @@ CREATE TABLE IF NOT EXISTS bindings (
   acp_session_id TEXT,
   payload TEXT NOT NULL
 ) STRICT;
+CREATE INDEX IF NOT EXISTS archive_external_id ON bindings(acp_session_id);
+CREATE TABLE IF NOT EXISTS archive_deletions (
+  dsh_session_id TEXT NOT NULL,
+  external_id TEXT NOT NULL,
+  binding TEXT NOT NULL,
+  confirmed INTEGER NOT NULL CHECK (confirmed IN (0, 1)),
+  PRIMARY KEY(dsh_session_id, external_id)
+) STRICT;
 CREATE TABLE IF NOT EXISTS managed_model_intents (
   dsh_session_id TEXT PRIMARY KEY,
   binding_key TEXT NOT NULL,
@@ -83,6 +89,15 @@ CREATE TABLE IF NOT EXISTS mode_intents (
   dsh_session_id TEXT PRIMARY KEY,
   binding_key TEXT NOT NULL,
   mode_id TEXT NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS confirmed_modes (
+  dsh_session_id TEXT PRIMARY KEY,
+  binding_key TEXT NOT NULL,
+  agent_session_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('legacy', 'config')),
+  option_id TEXT NOT NULL,
+  option_value TEXT,
+  origin TEXT NOT NULL CHECK (origin IN ('user', 'default'))
 ) STRICT;
 CREATE TABLE IF NOT EXISTS option_snapshots (
   dsh_session_id TEXT PRIMARY KEY,
@@ -202,8 +217,20 @@ function ensureActivityJournalOptionalColumns(db: DatabaseSync): void {
   })
 }
 
+// Foreign-owner rows are projections. Ordinary rows are already covered by
+// the session key. Use this predicate in both the partial index and purge.
+const projectedOwner = 'owner_dsh_session_id IS NOT dsh_session_id'
+export const purgeActivitySql = `DELETE FROM activity_journal
+ WHERE dsh_session_id = ? OR (owner_dsh_session_id = ? AND ${projectedOwner})`
+
 function ensureActivityJournalIndexes(db: DatabaseSync): void {
   const indexes = [
+    // Purging a parent also removes its projected child activities. The existing
+    // dsh_session_id-leading indexes cannot serve the owner arm of that OR.
+    {
+      name: 'activity_by_owner',
+      create: `CREATE INDEX IF NOT EXISTS activity_by_owner ON activity_journal(owner_dsh_session_id) WHERE ${projectedOwner}`,
+    },
     {
       name: 'activity_session_id_revision_desc',
       create:

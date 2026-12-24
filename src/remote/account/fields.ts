@@ -19,12 +19,6 @@ function percent(value: unknown, maximum: number): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= maximum
 }
 
-export function devinPlan(output: string): AccountFields {
-  const text = output.replace(/\x1b\[[0-9;]*m/g, '')
-  const match = /^[\t ]*Plan:[\t ]*([^\r\n]*)$/im.exec(text)
-  return { plan: label(match?.[1]), credits: null, windows: [] }
-}
-
 function codexCredits(value: unknown): AccountFields['credits'] {
   const credits = record(value)
   if (credits.unlimited === true) return { kind: 'unlimited' }

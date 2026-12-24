@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import { dirname, join, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import satisfies from 'semver/functions/satisfies.js'
-import { DSH_SOURCE_VERSION } from './dsh-target.ts'
+import { DSH_SOURCE_VERSION, isDsh } from './dsh-target.ts'
 
 interface InstalledPackage {
   name: string
@@ -17,7 +17,6 @@ interface InstalledPackage {
   peerDependenciesMeta?: Record<string, { optional?: boolean }>
 }
 
-const isDsh = (name: string) => name === '@deepseek-ai/dsh' || name.startsWith('@deepseek-ai/dsh-')
 const isFramework = (name: string) =>
   name === '@deepseek-ai/cordis' ||
   name.startsWith('@deepseek-ai/cordis-plugin-') ||

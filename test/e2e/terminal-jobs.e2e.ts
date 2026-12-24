@@ -21,7 +21,7 @@ function finishFixture(path: string, code: number) {
   renameSync(`${path}.pending`, path)
 }
 
-describe.each(['claude', 'codex', 'devin'])('native terminal jobs: %s', (profile) => {
+describe.each(['antigravity', 'codex', 'generic'])('native terminal jobs: %s', (profile) => {
   it('shows running jobs across reload, isolates owners, and settles without extra model turns', async () => {
     const host = await launchAdapterWorld()
     let browser!: TestBrowser
@@ -36,6 +36,7 @@ describe.each(['claude', 'codex', 'devin'])('native terminal jobs: %s', (profile
         agents: {
           [profile]: {
             name: `Fixture ${profile}`,
+            ...(profile === 'generic' ? {} : { runtime: profile }),
             command: process.execPath,
             args: [join(root, 'test/mock-agent/mock-agent.ts')],
             env: { HOME: host.workspaceCwd, MOCK_SCENARIO: 'regression', MOCK_PROFILE: profile, MOCK_LOG: agentLog },
@@ -123,7 +124,7 @@ describe.each(['claude', 'codex', 'devin'])('native terminal jobs: %s', (profile
       await page.screenshot({ path: join(evidenceDirectory, 'running-output.png'), fullPage: true })
       // Narrow only this isolated client's advertised grants. The same running
       // row and observation must remain usable without offering job/kill.
-      if (profile === 'claude') {
+      if (profile === 'antigravity') {
         const access = vi.spyOn(host.ctx.get('remoteAccess') as RemoteAccessService, 'snapshotFor').mockReturnValue({
           type: 'baseline',
           owner: false,

@@ -2,9 +2,17 @@
 
 ## 开发分支
 
-以 `package.json` 的 `engines.dsh` 为准。上游为 `0.3.0-alpha.*` 或 `0.3.0-rc.*` 时，统一使用 `0.3.0-alpha` 作为开发分支。功能、修复和发布准备都从该分支开始，PR 也合入该分支。完成部署和安装验证后，再通过 PR 将已发布内容及对应文档合入 `main`。
+开发分支跟随 `package.json` 中 `devDependencies["@deepseek-ai/dsh"]` 指定的构建基线。上游为 `0.3.0-alpha.*` 或 `0.3.0-rc.*` 时，统一使用 `0.3.0-alpha` 作为开发分支。功能、修复和发布准备都从该分支开始，PR 也合入该分支。完成部署和安装验证后，再通过 PR 将已发布内容及对应文档合入 `main`。
 
 仅改文档时保留当前版本，无需打标签或运行发布工作流。文档 PR 同样遵守上述分支范围。
+
+## 版本与兼容范围
+
+适配器从 `0.4.0-rc.1` 起独立采用 SemVer。按插件自身的功能和兼容性变更递增版本，Git 标签使用 `v<插件版本>`，npm 通道跟随插件的预发布标识。宿主升级不会自动扩大已发布包的兼容范围。即使只扩大宿主范围，也要发布新的插件版本，保留原包和标签。
+
+- 构建、类型生成和源码回归使用精确的 DSH 开发依赖，所有 DSH 开发包版本一致。更新基线时同步更新锁文件，检查客户端平台模块和会话格式。
+- 运行范围由 `engines.dsh` 声明。用 `||` 分隔具体的已测版本，包含构建基线。先在候选分支填入待测集合，运行 `pnpm sync:host-peers` 同步现有 DSH 可选 peer。该命令保留其他依赖和开发版本。缺少的版本、重复项和开放范围会被拒绝。
+- 运行[已发布宿主兼容性矩阵](../test/e2e/README.md#已发布宿主兼容性矩阵)。各版本须通过同一包的安装和启动、真实网关、浏览器控件、模拟 ACP 工具调用、重启恢复与卸载验证。若宿主接口变更涉及数据迁移，另做旧会话升级和误降级测试。未通过的宿主不能加入支持列表。
 
 ## 发布适配器
 
@@ -18,7 +26,7 @@
 
 1. 对照[原生复用说明](native-reuse.md)核实兼容边界。按 [E2E 指南](../test/e2e/README.md)在 PR 中分别说明 Web、桌面端、协议夹具和真实 Agent 的验证范围。日志、配置与候选包留在已忽略的 `.local/`。
 2. 核对 `package.json` 中的插件版本、宿主版本和依赖。在 [CHANGELOG](../CHANGELOG.md) 中为该版本写中英文摘要，发布工作流会用到它。
-3. 更新两份 README 和 `docs/plugin-detail*.md`。安装表暂时保留已发布的 Alpha 和 RC，另列本地候选包的安装方式。确认详情页的 `blob/v<插件版本>/README…` 链接指向本次标签。打包测试会核对详情页和清单。
+3. 更新两份 README 和 `docs/plugin-detail*.md`。安装表暂时保留已发布的 Alpha 和 RC，另列本地候选包的安装方式和全部支持的 DSH 版本。确认详情页的 `blob/v<插件版本>/README…` 链接指向本次标签。打包测试会核对详情页和清单。
 4. PR 通过必需检查后合入开发分支。核对合并后的提交内容，记录提交 SHA，确认该提交的 CI 通过。
 
 ### 打标签与发布
@@ -66,15 +74,15 @@ node scripts/github-release.ts --tag v0.1.6-alpha.2.0 --backfill --changelog CHA
 
 ## Agent 目录快照
 
-目录快照随插件包发布，运行时不联网刷新。发布前的 Registry 同步只有完整验证通过才替换本次构建输入。网络或校验失败时沿用该标签中的已验证快照。实际使用的 JSON、哈希和报告保存在 `release-registry-snapshot` CI artifact，工作流重试应复用它。同步成功可能改变包内容却不回写 Git tag，因此复现发行须使用归档快照或实际发布 tarball，不能只 checkout 标签。
+完整目录快照仅用作构建输入。安装包保留 Codex 预设和版本对照，运行时不联网刷新。发布前的 Registry 同步只有完整验证通过才替换本次构建输入。网络或校验失败时沿用该标签中的已验证快照。实际使用的 JSON、哈希和报告保存在 `release-registry-snapshot` CI artifact，工作流重试应复用它。同步成功可能改变包内容却不回写 Git tag，因此复现发行须使用归档快照或实际发布 tarball，不能只 checkout 标签。
 
 如需离线演练同一次运行的快照复用，在 [Manual checks](../.github/workflows/manual-checks.yml) 勾选 `registry_checkpoint`，首次成功后重跑该任务。
 
 要更新仓库里的回退基线，手动运行 [registry sync 工作流](../.github/workflows/registry-sync.yml)，检查 `registry-snapshot-for-review` 的报告，只将成功验证的两个 JSON 通过普通 PR 放回 `assets/registry/`。`fallback` 结果不代表新目录。目录快照校验也不等于逐个 Agent 的运行验收。
 
-同步报告的 **Agent icons** 会列出需要复核的条目。先看 [图标来源清单](../assets/agent-icons/sources.json) 和[字段说明](../assets/agent-icons/NOTICE.md)。同步只比对固定 ACP CDN 上的图标，网址变化、文件内容变化、新增或缺失 ID、读取失败都交给人工复核。重跑使用首次报告。图标读取失败不阻断目录更新，未知条目使用通用图标。
+同步报告只核对两个预设的图标。查看[图标来源](../assets/agent-icons/sources.json)和[授权说明](../assets/agent-icons/NOTICE.md)，核实固定 ACP CDN 地址、内容摘要和对应产品。
 
-复核时对照产品官网，确认小尺寸、深浅色和别名。保留证据不足的原图，标记 `unconfirmed`。确认变更后再更新 `icons.json`、来源和摘要，执行 `pnpm exec vitest run test/unit/client/agent-icon.spec.ts test/unit/scripts/agent-icons.spec.ts`。同步不会自动替换素材，也不会检测官网单独换标。
+复核小尺寸、深浅色和产品标识。确认变更后再更新图标、来源和摘要，运行图标与目录回归测试。
 
 ## 桌面版本与回退
 

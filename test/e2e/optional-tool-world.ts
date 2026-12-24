@@ -18,6 +18,7 @@ export async function launchOptionalToolWorld(
   optionalBundles: readonly OptionalBundle[],
   fixture: {
     profile?: string
+    cordisInspect?: boolean
     extraPatches?: readonly string[]
     script?: string
     remoteAuthority?: string | undefined
@@ -34,8 +35,9 @@ export async function launchOptionalToolWorld(
   try {
     const resultsPath = join(host.workspaceCwd, 'optional-tools-results.jsonl')
     const agentLog = join(host.workspaceCwd, 'optional-agent.log')
-    const profile = fixture.profile ?? 'devin'
+    const profile = fixture.profile ?? 'generic'
     await host.ctx.settings.replace('dsh-acp-adapter', {
+      ...(fixture.cordisInspect === undefined ? {} : { acpSupplements: { cordisInspect: fixture.cordisInspect } }),
       agents: {
         [profile]: {
           name: 'Official optional tools fixture',

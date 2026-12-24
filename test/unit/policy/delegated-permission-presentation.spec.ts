@@ -127,7 +127,7 @@ it('uses the dedicated presenter for a verified Codex authorization scope withou
       required: ['persist'],
     },
   } as acp.CreateElicitationRequest
-  expect(await createAcpNativeElicitationHandler(deps)(request)).toEqual({
+  expect(await createAcpNativeElicitationHandler({ ...deps, permissionProfile: 'codex' })(request)).toEqual({
     action: 'accept',
     content: { persist: 'session' },
   })
@@ -162,7 +162,9 @@ it.each(['unverified', 'ordinary-form', 'additional-field', 'free-text-scope'] a
         required: ['persist'],
       },
     } as acp.CreateElicitationRequest
-    expect(await createAcpNativeElicitationHandler(deps)(request)).toEqual({ action: 'cancel' })
+    expect(await createAcpNativeElicitationHandler({ ...deps, permissionProfile: 'codex' })(request)).toEqual({
+      action: 'cancel',
+    })
     expect(direct).toHaveBeenCalledOnce()
     expect(present).not.toHaveBeenCalled()
   },
@@ -175,6 +177,7 @@ it('preserves the existing singleton-once Codex approval carrier', async () => {
   const present = vi.fn(async () => ({ answers: [] }))
   const approveDelegatedOnce = vi.fn(async () => true)
   const handler = createAcpNativeElicitationHandler({
+    permissionProfile: 'codex',
     userQuestions: { ask: direct },
     permissionQuestions: { ask: present },
     getAgent: () => liveChild,

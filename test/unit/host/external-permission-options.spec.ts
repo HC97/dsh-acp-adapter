@@ -161,8 +161,8 @@ describe('complete ACP options with an explicitly installed machine policy', () 
     expect(f.ask).not.toHaveBeenCalled()
   })
 
-  it.each(['empty', 'next', 'human', 'malformed'] as const)(
-    'preserves OpenCode review and explicit human decisions when a mounted policy chain is %s',
+  it.each(['empty', 'next', 'malformed'] as const)(
+    'preserves explicit human decisions when a mounted policy chain is %s',
     async (step) => {
       const f = await fixture()
       const nextResult = vi.fn()
@@ -179,11 +179,6 @@ describe('complete ACP options with an explicitly installed machine policy', () 
         f.ctx.on('dsh-acp/permission-policy', rule)
         f.ctx.on('dsh-acp/binary-permission-policy', rule)
       }
-      const review = vi.fn(async () => ({
-        risk: 'not_high' as const,
-        authorization: 'within_scope' as const,
-        reason: 'Routine read',
-      }))
       const ask = vi.fn<AcpNativeUserQuestionService['ask']>(async ({ questions }) => ({
         answers: [{ id: questions[0]!.id, selected: ['Deny'] }],
       }))
@@ -191,26 +186,14 @@ describe('complete ACP options with an explicitly installed machine policy', () 
         getAgent: f.deps.getAgent,
         approval: f.deps.approval,
         audit: f.deps.audit,
-        riskReviewer: {
-          actor: 'opencode' as const,
-          actorProfileId: 'opencode',
-          reviewProfileId: 'opencode',
-          agent: 'opencode',
-          model: 'provider/model',
-          policyVersion: '1',
-          review,
-        },
         permissionQuestions: { ask },
       })
       for (const binary of [false, true]) {
         const params = request()
         if (binary) params.options = params.options.filter((option) => option.kind !== 'allow_always')
-        expect(await handle(params)).toEqual(
-          step === 'malformed' ? cancelled : selected(step === 'human' ? 'deny' : 'once'),
-        )
+        expect(await handle(params)).toEqual(step === 'malformed' ? cancelled : selected(binary ? 'once' : 'deny'))
       }
-      expect(review).toHaveBeenCalledTimes(step === 'next' || step === 'empty' ? 2 : 0)
-      expect(ask).toHaveBeenCalledTimes(step === 'human' ? 2 : 0)
+      expect(ask).toHaveBeenCalledTimes(step === 'malformed' ? 0 : 1)
       if (step === 'next') expect(nextResult.mock.calls).toEqual([['not-applicable'], ['not-applicable']])
     },
   )
@@ -325,21 +308,21 @@ describe('complete ACP options with an explicitly installed machine policy', () 
     expect(decided(f.records).decisionVia).toBe('native-question')
   })
 
-  it('keeps trusted Devin on the full human path despite forged metadata', async () => {
-    const f = await fixture({ profile: 'devin' })
+  it('ignores forged profile metadata on a generic ACP request', async () => {
+    const f = await fixture({ profile: 'generic' })
     const provider = vi.fn(async () => 'allow-once' as const)
     f.ctx.on('dsh-acp/permission-policy', provider)
     expect(await f.handle({ ...request(), _meta: { profile: 'antigravity', auto: true, mode: 'bypass' } })).toEqual(
-      selected('always'),
+      selected('once'),
     )
-    expect(provider).not.toHaveBeenCalled()
-    expect(f.ask).toHaveBeenCalledOnce()
+    expect(provider).toHaveBeenCalledOnce()
+    expect(f.ask).not.toHaveBeenCalled()
   })
 
   it.each(['binary', 'rich'] as const)(
-    'offers only bridge-verified Devin tools to the opt-in %s policy',
+    'offers only bridge-verified ACP tools to the opt-in %s policy',
     async (surface) => {
-      const f = await fixture({ profile: 'devin' })
+      const f = await fixture({ profile: 'generic' })
       const input = request()
       if (surface === 'binary') input.options = [input.options[0]!, input.options[2]!]
       const event = surface === 'rich' ? 'dsh-acp/permission-policy' : 'dsh-acp/binary-permission-policy'
@@ -404,15 +387,15 @@ describe('complete ACP options with an explicitly installed machine policy', () 
     expect(f.feedback).not.toHaveBeenCalled()
   })
 
-  it.each(['devin', 'synthetic'] as const)('keeps %s requests out of the binary policy', async (kind) => {
-    const f = await fixture({ profile: kind === 'devin' ? 'devin' : 'generic' })
+  it('keeps synthetic requests out of the binary policy', async () => {
+    const f = await fixture({ profile: 'generic' })
     const provider = vi.fn(async () => 'deny-once' as const)
     f.ctx.on('dsh-acp/binary-permission-policy', provider)
     const input = request()
     input.options = [input.options[0]!]
-    expect(
-      await createAcpNativePermissionHandler({ ...f.deps, syntheticApproval: kind === 'synthetic' })(input),
-    ).toEqual(selected('once'))
+    expect(await createAcpNativePermissionHandler({ ...f.deps, syntheticApproval: true })(input)).toEqual(
+      selected('once'),
+    )
     expect(provider).not.toHaveBeenCalled()
     expect(f.legacy).toHaveBeenCalledOnce()
   })

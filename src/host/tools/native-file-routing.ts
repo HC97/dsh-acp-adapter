@@ -1,71 +1,44 @@
-import { Context } from '@deepseek-ai/cordis'
-import type { EffectMeta, Events, Fiber } from '@deepseek-ai/cordis'
+import type { Context, Events, Fiber } from '@deepseek-ai/cordis'
 import { createRequire } from 'node:module'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { nativeFileToolNames, type NativeFileToolName } from '../../contract/delegation.ts'
-import type { StepToolAdmission } from './step-tool-admissions.ts'
 import { plainToolRecord } from '../../agents/mcp-tool.ts'
-import { currentTool } from './current-tool.ts'
-import {
-  moduleOf,
-  namedExport,
-  service,
-  providerAtScope,
-  nativeToolScopes,
-  nativeToolProvider,
-  someToolEffect,
-} from './native-tool-provider.ts'
+import { nativeToolProvider } from './native-tool-provider.ts'
 
 // Grants and local file substitution are decided before a concrete execution host is resolved.
 export function hasDynamicToolHost(tool: ToolDefinition): boolean {
   return tool.host === 'explicit' || tool.resolveHost !== undefined
 }
 
-/** Supplied by the installed profile after matching the local launcher and workspace. */
-export type ReadNativeFileTools = () => readonly NativeFileToolName[] | undefined
-
-const nonFilePolicies = new WeakSet<EffectMeta>()
-
-/** Record just this registration. A second guard in the very same fiber still
- * needs to preserve the Host tool, since a guard can inspect its arguments. */
+/** Register a tool guard that leaves native file tools unaffected. */
 export function registerNonFileGuard(ctx: Context, guard: Parameters<Context['tools']['guard']>[0]) {
-  const dispose = ctx.tools.guard((exec) => {
+  return ctx.tools.guard((exec) => {
     if (!nativeFileToolNames.some((name) => name === exec.name)) return guard(exec)
   })
-  const effect = typeof dispose === 'function' && (Reflect.get(dispose, Context.effect) as EffectMeta | undefined)
-  if (effect && effect.label === 'tools.guard()') nonFilePolicies.add(effect)
-  return dispose
 }
 
-/** Keep the file bypass structural, including when the same fiber also
- * installs unrelated middleware that must retain the native DSH tools. */
+/** Register a `tools/execute` listener that leaves native file tools unaffected. */
 export function registerNonFileExecution(ctx: Context, handler: Events['tools/execute']) {
-  const dispose = ctx.on('tools/execute', function (exec, next) {
+  return ctx.on('tools/execute', function (exec, next) {
     if (nativeFileToolNames.some((name) => name === exec.name)) return next()
     return handler.call(this, exec, next)
   })
-  const effect = Reflect.get(dispose, Context.effect) as EffectMeta | undefined
-  if (effect?.label === 'ctx.on("tools/execute")') nonFilePolicies.add(effect)
-  return dispose
 }
 
-function localFilesystem(ctx: Context): 'bare' | 'sandbox' | undefined {
-  const fs = service(ctx, 'fs')?.value as object | undefined
-  if (fs === undefined) return undefined
-  const ctor: unknown = Object.getPrototypeOf(fs)?.constructor
-  if (typeof ctor !== 'function') return undefined
-  if (ctor === namedExport(moduleOf(ctx, '@deepseek-ai/dsh-fs-local'), 'LocalFileSystem')) return 'bare'
-  if (ctor === namedExport(moduleOf(ctx, '@deepseek-ai/dsh-fs-sandbox'), 'SandboxedFileSystem')) return 'sandbox'
-  return undefined
-}
-
-export function registersFileTool(fiber: Fiber, name: NativeFileToolName): boolean {
+function registersFileTool(fiber: Fiber, name: NativeFileToolName): boolean {
   const config = fiber.effectiveConfig
   if (typeof config !== 'object' || config === null) return false
   return name === 'apply_patch'
     ? (Reflect.get(config, 'applyPatch') ?? Reflect.get(config, 'edit')) === true
     : Reflect.get(config, name) === true
+}
+
+export function nativeFileProvider(ctx: Context, agent: Agent, definition: ToolDefinition, name: NativeFileToolName) {
+  if (definition.name !== name) return
+  return nativeToolProvider(ctx, agent, definition, '@deepseek-ai/dsh-tool-fs', (owner) =>
+    registersFileTool(owner, name),
+  )
 }
 
 /** Parse only an unambiguous wire argument with the executing suite's own parser.
@@ -89,9 +62,7 @@ export function dshPatchSyntaxError(
   )
     return
   if (definition?.name !== 'apply_patch') return
-  const fileTools = nativeToolProvider(ctx, agent, definition, '@deepseek-ai/dsh-tool-fs', (owner) =>
-    registersFileTool(owner, 'apply_patch'),
-  )
+  const fileTools = nativeFileProvider(ctx, agent, definition, 'apply_patch')
   if (!fileTools) return
   try {
     const { parsePatch, PatchParseError } = createRequire(fileTools)('@deepseek-ai/dsh-fs-patch') as {
@@ -113,123 +84,4 @@ export function dshPatchSyntaxError(
     // An optional peer or its precise registration could not be verified.
     return
   }
-}
-
-/** DSH does not enumerate scoped ToolGuard callbacks. Its public Cordis
- * effect inventory does identify their registrations and middleware owners.
- * Leave arguments and policy decisions to the Host when an owner is unknown. */
-function hasFileExecutionPolicy(
-  ctx: Context,
-  scopes: ReadonlySet<object | undefined>,
-  scopeOf: (ctx: Context) => object | undefined,
-): boolean {
-  const standard = new Map<string, unknown[]>([
-    ['ctx.on("tools/pre-execute")', [namedExport(moduleOf(ctx, '@deepseek-ai/dsh-tool-jobs'), 'apply')]],
-    [
-      'ctx.on("tools/execute")',
-      ['@deepseek-ai/dsh-tool-call-timeout-policy', '@deepseek-ai/dsh-session-checkpoint-policy'].map((name) =>
-        namedExport(moduleOf(ctx, name), 'apply'),
-      ),
-    ],
-    [
-      'ctx.on("tools/post-execute")',
-      ['@deepseek-ai/dsh-tool-fs-search', '@deepseek-ai/dsh-spill-policy', '@deepseek-ai/dsh-repeat-tool-reminder'].map(
-        (name) => namedExport(moduleOf(ctx, name), 'apply'),
-      ),
-    ],
-  ])
-  return someToolEffect(ctx, scopes, scopeOf, (fiber, effect) => {
-    if (nonFilePolicies.has(effect)) return false
-    if (effect.label === 'tools.guard()') return true
-    const owners = standard.get(effect.label)
-    return !!owners && (!fiber.runtime || !owners.includes(fiber.runtime.callback))
-  })
-}
-
-/** Only the official unscoped root and suites establish the original registration.
- * Within that root duplicate names are rejected. An Agent scope can still shadow
- * the global tool, so both its current and declared identities must also match.
- */
-export function nativeFileRoutes(
-  ctx: Context,
-  agent: Agent,
-  definitions: ReadonlyMap<string, ToolDefinition>,
-  admission: StepToolAdmission | undefined,
-  selected: readonly NativeFileToolName[] | undefined,
-): Set<NativeFileToolName> {
-  const routed = new Set<NativeFileToolName>()
-  if (
-    !selected?.length ||
-    !admission ||
-    admission.agent !== agent ||
-    admission.toolStep.agent !== agent ||
-    !agent.ctx ||
-    !selected.some((name) => definitions.has(name))
-  )
-    return routed
-
-  try {
-    const scopes = nativeToolScopes(ctx, agent)
-    if (!scopes) return routed
-    const { scopeOf, scopeChainOf } = scopes
-    const subprocess = service(ctx, 'subprocess')
-    if (
-      !subprocess?.value ||
-      service(agent.ctx, 'subprocess') !== subprocess ||
-      Object.getPrototypeOf(subprocess.value)?.constructor !==
-        namedExport(moduleOf(ctx, '@deepseek-ai/dsh-subprocess-local'), 'LocalSubprocessRuntime')
-    )
-      return routed
-    const fs = localFilesystem(ctx)
-    if (
-      !fs ||
-      service(agent.ctx, 'fs') !== service(ctx, 'fs') ||
-      service(agent.ctx, 'workingDirectory') !== service(ctx, 'workingDirectory')
-    )
-      return routed
-    const tools = ctx.get('tools', false)
-    if (!tools) return routed
-    const suite = providerAtScope(ctx, scopeOf, '@deepseek-ai/dsh-tool-fs')
-    const search = providerAtScope(ctx, scopeOf, '@deepseek-ai/dsh-tool-fs-search')
-    // Cordis dispatch returns callbacks without calling them. Where a dispatch
-    // observer itself would receive instrumentation, preserve the DSH path.
-    const observesFiles = () =>
-      ctx.events.dispatch('emit', ['internal/dispatch']).length > 0 ||
-      ['fs/observed', 'fs/write-intent', 'fs/edit-intent', 'fs/delete-intent'].some(
-        (event) => ctx.events.dispatch('emit', [event]).length > 0,
-      )
-    for (const name of selected) {
-      const definition = definitions.get(name)
-      if (
-        !definition ||
-        // A shared execution host entry can resolve the target for each call, even after this step was admitted.
-        definition.origin !== undefined ||
-        hasDynamicToolHost(definition) ||
-        !admission.toolStep.declares(definition) ||
-        currentTool(tools, name, agent) !== definition ||
-        currentTool(tools, name) !== definition
-      )
-        continue
-      const isSearch = name === 'glob' || name === 'grep'
-      const owner = isSearch ? search : suite
-      if (!owner || service(owner.ctx, 'workingDirectory') !== service(ctx, 'workingDirectory')) continue
-      if (isSearch) {
-        if (service(owner.ctx, 'subprocess') !== service(ctx, 'subprocess')) continue
-      } else if (
-        service(owner.ctx, 'fs') !== service(ctx, 'fs') ||
-        !registersFileTool(owner, name) ||
-        observesFiles() ||
-        (name !== 'read' && fs !== 'bare')
-      )
-        continue
-      routed.add(name)
-    }
-    if (routed.size && hasFileExecutionPolicy(ctx, new Set([undefined, ...scopeChainOf(agent)]), scopeOf))
-      routed.clear()
-  } catch {
-    // A root can disappear or a Loader entry can be replaced while a directory
-    // is being prepared. Never remove a fallback on inconclusive evidence.
-    routed.clear()
-  }
-  return routed
 }

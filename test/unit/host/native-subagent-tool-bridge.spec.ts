@@ -6,7 +6,7 @@ import { Context } from '@deepseek-ai/cordis'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
-import { createDshToolBridge } from '../../../src/host/tools/bridge.ts'
+import { createFixtureToolBridge } from '../../support/fixture-tool-lease.ts'
 import { apply as installControl } from '@deepseek-ai/dsh-tool-subagent-control'
 
 describe('published native subagent tools survive the ACP bridge', () => {
@@ -54,10 +54,10 @@ describe('published native subagent tools survive the ACP bridge', () => {
               : undefined
             : ctx.get(name as never),
     }
-    let lease: Awaited<ReturnType<typeof createDshToolBridge>>
+    let lease: Awaited<ReturnType<typeof createFixtureToolBridge>>
     let client: Client | undefined
     try {
-      lease = await createDshToolBridge(
+      lease = await createFixtureToolBridge(
         bridgeCtx as never,
         agent.id,
         { mcpCapabilities: { http: true } },

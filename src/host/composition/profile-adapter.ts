@@ -1,12 +1,16 @@
 /** ACP profile as an ordinary DSH LLM provider route. */
 /// <reference types="node" />
 
+import { restoreListingDetail } from '../../protocol/v1/peer-status.ts'
+import { liveNotice } from './session-events.ts'
 import { stagePlanReplay } from './identified-plans.ts'
+import { admitTurnInput } from './turn-admission.ts'
 import { turnActivities } from './turn-activities.ts'
 import {
   ProfileStreamDispatch,
   assertConversationRequest,
   waitForBindingSettlement,
+  knownTerminalSettlement,
   SteeringFailure,
   abortReason,
   awaitWithSignal,
@@ -33,12 +37,27 @@ import {
   directoryForkSettlementKey,
   type AcpLocalSettlementSink,
 } from './profile-binding-settlement.ts'
-import { profilePermissionHandlers, type AcpNativeQuestionBinding } from './profile-permissions.ts'
+import type { AcpNativeQuestionBinding } from './profile-permissions.ts'
+import { effectiveAcpPermissionModeId } from '../../contract/session-modes.ts'
+import {
+  canReturnToBoundDirectory,
+  directoryForkUnavailableMessage,
+  forkWorkingDirectory,
+  isAutomaticDirectoryHandoff,
+  isExactForkCut,
+} from './profile-directory-fork.ts'
+import {
+  probeAcpSessionSkills,
+  resolveAcpHostPromptFilters,
+  profilePromptOptions,
+  type AcpHostPromptFilterResolution,
+  type SessionSkillsCacheEntry,
+} from './profile-prompt-filters.ts'
+import { buildProfileRuntimeOptions } from './profile-runtime-options.ts'
+import { normalizeAcpNativeCommandDirectory } from '../tools/native-command-catalog.ts'
 
-import { activityRawDetail } from './notification-activities.ts'
+import { externalProjection, type ExternalProjector } from './external-projection.ts'
 import { sameTransferLocation } from '../../contract/handoff.ts'
-import { hasLocalToolHost } from '../handoff/execution-host.ts'
-import { createCodeBuddyReviewRecorder } from './codebuddy-review.ts'
 import { SessionControls, acpSelectValues } from './session-controls.ts'
 import type {
   AcpAgentSessionSnapshotView as AgentSessionSnapshotView,
@@ -51,11 +70,9 @@ import type * as acp from '@agentclientprotocol/sdk/unstable'
 import { RequestError } from '@agentclientprotocol/sdk/unstable'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from './live-diagnostics.ts'
-import { admitEncodedImages } from '@deepseek-ai/dsh-attachment'
-import type { AttachmentStore, ImageMediaType } from '@deepseek-ai/dsh-attachment'
+
 import { LlmAdapter, LlmError, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type {
-  FinishReason,
   GenerateOptions,
   LlmCallConfig,
   ToolSchema,
@@ -66,7 +83,6 @@ import type {
   StreamChunk,
   UserMessage,
 } from '@deepseek-ai/dsh-llm'
-import { checkedReviewModels } from './llm-stub.ts'
 import type { AcpProbeCacheEntry } from './llm-stub.ts'
 import type { AcpStubAgentConfig } from '../../domain/session/agent-config.ts'
 import type { SubprocessSeamResolution } from '../../runtime/process/subprocess.ts'
@@ -75,18 +91,16 @@ import {
   AcpForkPreDispatchError,
   AcpForkHistoryUnverifiedError,
   AcpPromptNotDispatchedError,
-  AcpSessionRefreshAbortedError,
-  AcpSessionRefreshRetryError,
   AcpRestoreUnsupportedError,
   AcpSessionRuntime,
 } from '../../runtime/session/session-runtime.ts'
-import type { AcpRuntimeContextUsage } from '../../runtime/session/session-runtime.ts'
 import {
   acpLaunchFingerprint,
   acpLaunchFingerprintsCompatible,
   acpSessionLaunchCanContinue,
   requiresNativeWindowsRestore,
   profileLaunchIdentityHash,
+  matchesPreviousLaunchReceipt,
 } from '../../domain/session/launch-fingerprint.ts'
 import {
   assertIdleForLaunchReplacement,
@@ -100,20 +114,12 @@ import {
   startHistoryContinuation,
   historyControlKey,
 } from './history-continuation.ts'
-import { prepareAgentLaunch } from './agent-launch.ts'
-import { openCodeProjectToolSelection } from './local-profile-file-tools.ts'
-import { isAgyPreToolUseCandidate } from '../../runtime/process/agy-pre-tool-use.ts'
-import { agyPreToolPolicy } from './agy-pre-tool-policy.ts'
-import { acpProbeConfigKey, effectiveRuntimeOf, retiredAgentReason } from '../../contract/agent-config.ts'
-import {
-  sameSwitchableAgent,
-  sessionCompatibilityOptions,
-  supportsAgentManagedModels,
-} from '../../agents/compatibility.ts'
+import { acpRouteId, effectiveRuntimeOf } from '../../contract/agent-config.ts'
+import { hasConfirmedPerTurnPromptUsage, sameSwitchableAgent, hasPeerIdentity } from '../../agents/compatibility.ts'
+import { translateAcpPromptUsage } from '../../domain/session/prompt-usage.ts'
 import { captureImDisconnect, imInputKey, isImInput, proveImContinuation } from './im-continuation.ts'
 import { originalSessionSetup } from './original-session-setup.ts'
 import { DispatchLedger } from '../../runtime/session/dispatch-ledger.ts'
-import { managedModelResendSource } from './managed-model-resend.ts'
 import {
   managedModelUnavailable,
   managedModelSnapshot,
@@ -130,220 +136,151 @@ import {
 import { firstTurnOptionsForModel, firstTurnOptionsSchema } from '../../domain/session/first-turn-options.ts'
 import {
   confirmFirstTurnOptions,
+  confirmsAgentOption,
   discoveredSessionOptions,
   confirmSessionOptions,
+  hasExplicitModePreselection,
   offersFirstTurnOption,
+  preferredDefaultModeWrite,
   preselectionUnavailable,
   updatedPreselection,
+  withDefaultPreselectionMode,
   withPreselection,
 } from './first-turn-options.ts'
-import {
-  captureDelegatedMode,
-  delegatedModeUnavailable,
-  memberModeError,
-  hasDelegatedModePolicy,
-} from './delegated-member-mode.ts'
+import { memberModeError } from './session-controls.ts'
 import { StreamHandoff } from './stream-handoff.ts'
 import type { ConfirmedNamedModelSwitch, NamedModelSteps } from './named-model-compaction.ts'
 import type { DispatchLedgerStore } from '../../runtime/session/dispatch-ledger.ts'
-import { isAutoResumeMessage } from '../../contract/message-source.ts'
 import { admitCurrentStep } from '../../domain/session/current-step-admission.ts'
 import { admitAcpInput } from './session-reference-guard.ts'
-import { AcpAdmissionError } from '../../domain/session/current-step-admission.ts'
 import type { CurrentStepProof, SessionLike } from '../../domain/session/current-step-admission.ts'
-import { type ExternalDelegationObservation } from '../../domain/subagent/external-delegation.ts'
 import {
   acpCanonicalHash16,
   hasReconnectableDispatch,
   modeIntentBindingKey,
   permitsLaunchVerification,
 } from '../../persistence/sidecar.ts'
-import type {
-  AcpBindingData,
-  AcpFileSystemAuditData,
-  AcpManagedModelIntent,
-  AcpRecoveryState,
-  AcpSidecar,
-} from '../../persistence/sidecar.ts'
-import type { AcpSessionForkReason, AcpTerminalAuditData } from '../../domain/policy/events.ts'
+import type { AcpBindingData, AcpManagedModelIntent, AcpRecoveryState, AcpSidecar } from '../../persistence/sidecar.ts'
+import type { AcpSessionForkReason } from '../../domain/policy/events.ts'
 import { hostSystemPrompt } from '../../domain/session/host-system-prompt.ts'
-import { AcpPromptContentError, prepareAcpPrompt, skillRouteForTools } from '../../domain/session/prompt-content.ts'
-import { generatedContextBlock, type AcpPromptProjection } from '../../runtime/text-block-boundary.ts'
-import { createAcpFileSystemHandlers } from '../../runtime/client-capabilities/filesystem.ts'
-import { createAcpTerminalHandlers } from '../../runtime/client-capabilities/terminal.ts'
+import { AcpPromptContentError, prepareAcpPrompt } from '../../domain/session/prompt-content.ts'
+import type { AcpSupplementPolicyState } from '../tools/supplement-policy.ts'
+import { generatedContextBlock } from '../../runtime/text-block-boundary.ts'
 import { HostTerminalOutcomes } from './terminal-outcomes.ts'
-import { activityHostToolControlOutcome, type AcpHostToolControlOutcome } from '../../contract/tool-control-outcome.ts'
+import { finishReason, profileTurnOutcome } from './profile-turn-outcome.ts'
 import type { AcpTerminalJobStarter } from '../../runtime/client-capabilities/terminal-job.ts'
 import { permissionCopy } from '../../domain/policy/permission-copy.ts'
-import type { AcpPromptOptions, AcpRuntimeBindingRef } from '../../runtime/session/session-runtime.ts'
-import { verifyOpenCodeActorOrigin } from '../approval-review/opencode/review-config.ts'
-import {
-  approvalReviewAgent,
-  supportsLocalApprovalReview,
-  type ReviewHighRiskAction,
-} from '../../contract/approval-review.ts'
-import { SessionReviewActivity, type ApprovalReviewConnection } from '../approval-review/session-activity.ts'
-import { type ReviewDestination, ApprovalReviewScope } from '../approval-review/scope.ts'
-import { approvalReviewInput, type ApprovalReviewIntents } from '../subagent/approval-intent.ts'
 import { acpSelectOption, normalizeAcpConfigOptionKey } from '../../contract/config-options.ts'
 import {
   acpDeclaredModelRoute,
   acpModelConfigOption,
+  confirmedModelControl,
   acpModelSelection,
   isAcpAgentManagedModel,
 } from '../../contract/model-selection.ts'
 import { redactSecretText } from '../../contract/redaction.ts'
 import { hostLocale } from './host-locale.ts'
-import { acpDirectoryForkMessage } from '../../contract/fork-messages.ts'
-import { forkReplayMatchesBinding, forkSourceHint, inheritedForkMessage } from './native-fork.ts'
+import { forkSourceHint, inheritedForkMessage } from './native-fork.ts'
 import { AcpClientError, AcpDisconnectedError } from '../../protocol/v1/errors.ts'
 import { AcpHostContinuity, ensureHostContinuity } from './host-continuity.ts'
 import { AcpHostSettlementError } from '../../runtime/session/mcp-lease.ts'
 import { AcpSteeringRequestError, supportsFork } from '../../protocol/v1/connection.ts'
-import type { AcpSessionNotification } from '../../protocol/v1/types.ts'
 import type { AcpHistoryForkPoint } from '../../contract/fork-point.ts'
-import { ReplySegments } from './reply-segments.ts'
+import { turnContent, type AcpAttachmentStore } from './turn-content.ts'
+import { PromptInstructions, turnEvidence } from './turn-delivery.ts'
 import { AcpLocalSettlementError } from './local-settlement.ts'
 import type { AcpLocalSettlementStatus } from './local-settlement.ts'
 
 export type AcpLocalSettlementViewStatus = AcpLocalSettlementStatus | 'finishing-tools'
 
-type AcpAttachmentStore = Pick<AttachmentStore, 'readImage' | 'imageLimits'> &
-  Partial<Pick<AttachmentStore, 'saveImages'>>
-/** Prove the seed ends at a committed binding boundary, with an explicit position for older history. */
-function isExactForkCut(
-  session: SessionLike | undefined,
-  parentSessionId: string,
-  parentBinding: AcpBindingData,
-): boolean {
-  if (session === undefined || session.facts.inheritedRemaining !== 0) return false
-  return forkReplayMatchesBinding(session.facts.forkReplay, parentSessionId, parentBinding)
-}
-
-function finishReason(stopReason: string, locale?: string): FinishReason {
-  if (stopReason === 'max_tokens') return { kind: 'max-tokens' }
-  const isChinese = locale !== undefined && /^zh(?:[-_]|$)/i.test(locale)
-  if (stopReason === 'refusal')
-    return {
-      kind: 'error',
-      failure: {
-        code: 'ACP_REFUSAL',
-        message: isChinese
-          ? 'ACP 智能体拒绝了此请求。继续对话时，它会跳过本轮内容。'
-          : 'The ACP agent declined this request. When you continue, it will skip this turn.',
-      },
-    }
-  if (stopReason === 'max_turn_requests')
-    return {
-      kind: 'error',
-      failure: {
-        code: 'ACP_MAX_TURN_REQUESTS',
-        message: isChinese ? 'ACP 智能体已达到本轮请求次数上限。' : 'The ACP agent reached its turn request limit.',
-      },
-    }
-  if (stopReason === 'cancelled')
-    return { kind: 'aborted', failure: { code: 'ACP_ABORTED', message: 'ACP prompt was cancelled' } }
-  return { kind: 'stop' }
-}
-
-export interface AcpProfileRuntime {
-  /** Negotiate capabilities without creating session/new. */
-  initialize?(signal?: AbortSignal): Promise<void>
-  start(signal?: AbortSignal): Promise<void>
-  /**
-   * Fork a parent ACP session; absent means the Agent cannot fork.
-   * AcpForkPreDispatchError establishes that no remote fork was dispatched.
-   * validateBeforeDispatch runs synchronously after durable intent persistence.
-   */
-  fork?(
-    parentSessionId: string,
-    signal?: AbortSignal,
-    expected?: { readonly agent?: AcpBindingData['agent']; readonly protocolVersion?: number },
-    beforeDispatch?: () => Promise<void>,
-    validateBeforeDispatch?: () => void,
-    historyForkPoint?: AcpHistoryForkPoint,
-    readSourcePrefix?: (messageId: string) => Promise<string | undefined>,
-  ): Promise<acp.ForkSessionResponse>
-  /** Restore an existing binding; absent implementations fail closed. */
-  restore?(
-    binding: AcpRuntimeBindingRef,
-    signal?: AbortSignal,
-    onReplay?: (notification: AcpSessionNotification) => void,
-  ): Promise<'reused' | 'resumed' | 'loaded'>
-  restoreForLaunchEdit?(
-    binding: AcpRuntimeBindingRef,
-    signal?: AbortSignal,
-    beforeRestore?: () => void,
-    onReplay?: (notification: AcpSessionNotification) => void,
-  ): Promise<'resumed' | 'loaded'>
-  commitLaunchRestore?(): void
-  closeForReplacement?(): Promise<void>
-  /** Retire a cancelled vendor process after its response and local settlement complete. */
-  retireCancelledSession?(): Promise<void>
-  readonly acpSessionId?: string | undefined
-  readonly nativeCommands?: AcpSessionRuntime['nativeCommands']
-  readonly agentInfo?: acp.Implementation | null | undefined
-  readonly approvalReviewConnection?: ApprovalReviewConnection | undefined
-  readonly agentCapabilities?: acp.AgentCapabilities | undefined
-  readonly liveAgentCapabilities?: acp.AgentCapabilities | undefined
-  /** Negotiated image input; absent when the owning connection is unavailable. */
-  readonly inputImageSupported?: boolean | undefined
-  readonly protocolVersion?: number | undefined
-  /** Latest ACP session-scoped configuration used for configuration convergence. */
-  readonly configOptions?: readonly acp.SessionConfigOption[] | undefined
-  readonly currentModeId?: string | undefined
-  readonly modes?: acp.SessionModeState | undefined
-  readonly contextUsage?: AcpRuntimeContextUsage | undefined
-  readonly historyForkPoint?: AcpHistoryForkPoint | undefined
-  readCodexForkPrefix?: AcpSessionRuntime['readCodexForkPrefix']
-  isHistoryForkPointAvailable?(point: AcpHistoryForkPoint): boolean
-  readonly lastRestoreRefreshedCancelledSession?: boolean | undefined
-  readonly cancelledSessionRefreshPending?: boolean | undefined
-  readonly idleNativeProcessExited?: boolean
-  readonly cancelledSessionRefreshBindingId?: string | undefined
-  readonly isBusy?: boolean
-  readonly diagnosticWaitStage?: AcpSessionRuntime['diagnosticWaitStage']
-  hasPendingHostCalls?(): boolean
-  toolControlOutcome?(toolCallId: string): AcpHostToolControlOutcome | undefined
-  hasUncommittedHostFeedback?(): boolean
-  hasRetainedHostFeedback?(): boolean
-  waitForHostCallsSettled?(): Promise<void>
-  readonly hostSettlementPending?: boolean
-  flushHostFeedback?(): Promise<void>
-  readonly canSteer?: boolean
-  /**
-   * Implementations that send steering must call `onDispatch` immediately
-   * before the RPC request is handed to the transport. Returning `injected`
-   * without calling it is treated as acceptance-unknown; a response-time call
-   * is too late to project intervening notifications safely.
-   */
-  steer?(
-    content: acp.ContentBlock[],
-    onDispatch?: () => void,
-    projection?: AcpPromptProjection,
-  ): Promise<'injected' | 'promptRequired'>
-  /** ACP session-scoped writes. Implementations must confirm the resulting snapshot. */
-  setConfigOption?: AcpSessionRuntime['setConfigOption']
-  setMode?: AcpSessionRuntime['setMode']
-  prompt(
-    content: acp.ContentBlock[],
-    onUpdate: (notification: AcpSessionNotification) => void,
-    signal?: AbortSignal,
-    onTeamReport?: () => void,
-    onTurnConcluded?: () => void,
-    onSuccessfulToolResult?: () => void,
-    options?: AcpPromptOptions,
-  ): Promise<acp.PromptResponse>
-  close(): Promise<void>
-}
-
+import type { AcpProfileRuntime } from './profile-runtime.ts'
+export type { AcpProfileRuntime } from './profile-runtime.ts'
 export type { AcpNativeQuestionBinding } from './profile-permissions.ts'
+
+export interface AcpProfileDependencies {
+  readonly profileId: string
+  readonly readConfig: () => AcpStubAgentConfig | undefined
+  readonly subprocess: SubprocessSeamResolution
+  readonly sessionOf?: ((sessionId: string) => SessionLike | undefined) | undefined
+  readonly ledgerStore: DispatchLedgerStore
+  readonly probeFactory?: ((config: AcpStubAgentConfig) => ProfileGeneration['probe']) | undefined
+  readonly runtimeFactory?:
+    ((options: ConstructorParameters<typeof AcpSessionRuntime>[0]) => AcpProfileRuntime) | undefined
+  readonly sidecar?: AcpSidecar | undefined
+  readonly attachments?: AcpAttachmentStore | undefined
+  readonly resolveQuestions?: ((dshSessionId: string) => AcpNativeQuestionBinding | undefined) | undefined
+  readonly projectExternalDelegation?: ExternalProjector | undefined
+  readonly log?: ((message: string, fields?: AcpLogFields) => void) | undefined
+  readonly terminalJobs?: ((sessionId: string) => AcpTerminalJobStarter | undefined) | undefined
+  readonly createMcpLease?:
+    | ((
+        sessionId: string,
+        capabilities: acp.AgentCapabilities | undefined,
+        wireProfile?: string,
+        schemas?: readonly ToolSchema[],
+      ) => Promise<import('../../runtime/session/mcp-lease.ts').AcpMcpLease | undefined>)
+    | undefined
+  readonly mcpKey?:
+    ((sessionId: string, schemas?: readonly ToolSchema[], capabilities?: acp.AgentCapabilities) => unknown) | undefined
+  readonly controlsChanged?: ((sessionId: string) => void) | undefined
+  readonly hostRoot?: Context | undefined
+  readonly continuity?: AcpHostContinuity | undefined
+  readonly namedSteps?: NamedModelSteps | undefined
+  readonly readSupplementPolicy?:
+    | ((
+        capabilities?: acp.AgentCapabilities,
+        sessionId?: string,
+        schemas?: readonly ToolSchema[],
+      ) => AcpSupplementPolicyState)
+    | undefined
+}
 
 /** One independent adapter and runtime per configured ACP profile. */
 export class AcpProfileAdapter extends LlmAdapter {
-  private approvalReview: ApprovalReviewScope | undefined
-  private reviewRequested = false
-  private readonly reviewActivity = new SessionReviewActivity((id) => this.controlsChanged?.(id))
+  private accountEpoch = 0
+  get accountRevision() {
+    return this.accountEpoch
+  }
+  /** No account selection can be inferred across concurrent Agent processes. */
+  private accountOwner() {
+    if (this.closing) return
+    const live = [...this.runtimes].filter(([, runtime]) => runtime.acpSessionId && !runtime.idleNativeProcessExited)
+    const profile = this.readConfig()
+    if (!profile || live.length !== 1) return
+    const [key, runtime] = live[0]!
+    const suffix = ':' + this.launchIdentity(profile)
+    if (!key.endsWith(suffix)) return
+    const sessionId = key.slice(0, -suffix.length)
+    const session = this.sessionOf(sessionId)
+    if (
+      !session ||
+      session.facts.turnOpen ||
+      this.retiringRecoveryOwners.has(session.identity ?? session) ||
+      this.handoffs.has(sessionId) ||
+      this.continuity.settlements.status(sessionId) !== undefined
+    )
+      return
+    const binding = this.runtimeBindings.get(runtime)
+    if (
+      this.runtimeOwners.get(runtime) !== (session.identity ?? session) ||
+      binding?.agentSessionId !== runtime.acpSessionId
+    )
+      return
+    return runtime
+  }
+  async readPeerAccount(signal: AbortSignal, authorize: () => void) {
+    const runtime = this.accountOwner()
+    if (!runtime?.readPeerAccount) return
+    const epoch = this.accountEpoch
+    const binding = this.runtimeBindings.get(runtime)
+    const current = () =>
+      this.accountEpoch === epoch && this.accountOwner() === runtime && this.runtimeBindings.get(runtime) === binding
+    const result = await runtime.readPeerAccount(signal, () => {
+      authorize()
+      if (!current()) throw Error('Account connection changed')
+    })
+    return current() && result ? { ...result, isCurrent: current } : undefined
+  }
   private readonly models: ProfileModelCatalog
   private readonly runtimes = new Map<string, AcpProfileRuntime>()
   private readonly terminalOutcomes = new WeakMap<AcpProfileRuntime, HostTerminalOutcomes>()
@@ -354,7 +291,6 @@ export class AcpProfileAdapter extends LlmAdapter {
   private readonly admittedToolSchemas = new Map<string, readonly ToolSchema[] | undefined>()
   private readonly admittedToolSchemaOwners = new Map<string, object>()
   private readonly sessionControls: SessionControls<AcpProfileRuntime>
-  private claudeDraftDegradationReported = false
   private projectionAdmissionClosed = false
   private readonly pendingExternalProjections = new Set<Promise<void>>()
   /** Prompt response handlers can enqueue terminal writes after transport cancellation. */
@@ -382,52 +318,72 @@ export class AcpProfileAdapter extends LlmAdapter {
   private readonly handoffs = new Map<string, HandoffOwner>()
   private readonly recovery: ProfileRecovery
   private readonly deliveredHostInstructions = new WeakMap<AcpProfileRuntime, string>()
+  private readonly deliveredContextKinds = new WeakMap<
+    AcpProfileRuntime,
+    ReadonlySet<'runtime-context' | 'skill-catalog'>
+  >()
+  private readonly sessionSkillsCache = new Map<string, SessionSkillsCacheEntry>()
 
-  constructor(
-    readonly profileId: string,
-    private readonly readConfig: () => AcpStubAgentConfig | undefined,
-    private readonly subprocess: SubprocessSeamResolution,
-    private readonly sessionOf: (sessionId: string) => SessionLike | undefined = () => undefined,
-    ledgerStore: DispatchLedgerStore,
-    private readonly probeFactory: (config: AcpStubAgentConfig) => ProfileGeneration['probe'] = (config) =>
-      createNativeProfileProbe(profileId, subprocess, config, log),
-    private readonly runtimeFactory: (
-      options: ConstructorParameters<typeof AcpSessionRuntime>[0],
-    ) => AcpProfileRuntime = (options) => new AcpSessionRuntime(options),
-    private readonly sidecar?: AcpSidecar,
-    private readonly attachments?: AcpAttachmentStore,
-    private readonly resolveQuestions?: (dshSessionId: string) => AcpNativeQuestionBinding | undefined,
-    private readonly projectExternalDelegation?: (
-      operation: (
-        project: (
-          observation: ExternalDelegationObservation,
-          context: {
-            readonly profileId: string
-            readonly bindingGeneration: number
-            readonly rootAcpSessionId: string
-            readonly parentDshSessionId: string
-            readonly parentCwd: string
-            readonly parentDelegationDepth?: number
-          },
-        ) => Promise<string | undefined>,
-      ) => Promise<void>,
-    ) => Promise<void>,
-    private readonly log?: (message: string, fields?: AcpLogFields) => void,
-    private readonly terminalJobs?: (sessionId: string) => AcpTerminalJobStarter | undefined,
-    private readonly createMcpLease?: (
-      sessionId: string,
-      capabilities: acp.AgentCapabilities | undefined,
-      wireProfile?: string,
-      schemas?: readonly ToolSchema[],
-    ) => Promise<import('../../runtime/session/mcp-lease.ts').AcpMcpLease | undefined>,
-    private readonly mcpKey?: (sessionId: string, schemas?: readonly ToolSchema[]) => unknown,
-    private readonly controlsChanged?: (sessionId: string) => void,
-    private readonly hostRoot?: Context,
-    continuity?: AcpHostContinuity,
-    private readonly namedSteps?: NamedModelSteps,
-    private readonly reviewIntents?: ApprovalReviewIntents,
-  ) {
+  readonly profileId: AcpProfileDependencies['profileId']
+  private readonly readConfig: AcpProfileDependencies['readConfig']
+  private readonly subprocess: AcpProfileDependencies['subprocess']
+  private readonly sessionOf: NonNullable<AcpProfileDependencies['sessionOf']>
+  private readonly probeFactory: NonNullable<AcpProfileDependencies['probeFactory']>
+  private readonly runtimeFactory: NonNullable<AcpProfileDependencies['runtimeFactory']>
+  private readonly sidecar: AcpProfileDependencies['sidecar']
+  private readonly attachments: AcpProfileDependencies['attachments']
+  private readonly resolveQuestions: AcpProfileDependencies['resolveQuestions']
+  private readonly projectExternalDelegation: AcpProfileDependencies['projectExternalDelegation']
+  private readonly log: AcpProfileDependencies['log']
+  private readonly terminalJobs: AcpProfileDependencies['terminalJobs']
+  private readonly createMcpLease: AcpProfileDependencies['createMcpLease']
+  private readonly mcpKey: AcpProfileDependencies['mcpKey']
+  private readonly controlsChanged: AcpProfileDependencies['controlsChanged']
+  private readonly hostRoot: AcpProfileDependencies['hostRoot']
+  private readonly namedSteps: AcpProfileDependencies['namedSteps']
+  private readonly readSupplementPolicy: AcpProfileDependencies['readSupplementPolicy']
+
+  constructor({
+    profileId,
+    readConfig,
+    subprocess,
+    sessionOf = () => undefined,
+    ledgerStore,
+    probeFactory = (config) => createNativeProfileProbe(profileId, subprocess, config, log),
+    runtimeFactory = (options) => new AcpSessionRuntime(options),
+    sidecar,
+    attachments,
+    resolveQuestions,
+    projectExternalDelegation,
+    log,
+    terminalJobs,
+    createMcpLease,
+    mcpKey,
+    controlsChanged,
+    hostRoot,
+    continuity,
+    namedSteps,
+    readSupplementPolicy,
+  }: AcpProfileDependencies) {
     super()
+    this.profileId = profileId
+    this.readConfig = readConfig
+    this.subprocess = subprocess
+    this.sessionOf = sessionOf
+    this.probeFactory = probeFactory
+    this.runtimeFactory = runtimeFactory
+    this.sidecar = sidecar
+    this.attachments = attachments
+    this.resolveQuestions = resolveQuestions
+    this.projectExternalDelegation = projectExternalDelegation
+    this.log = log
+    this.terminalJobs = terminalJobs
+    this.createMcpLease = createMcpLease
+    this.mcpKey = mcpKey
+    this.controlsChanged = controlsChanged
+    this.hostRoot = hostRoot
+    this.namedSteps = namedSteps
+    this.readSupplementPolicy = readSupplementPolicy
     this.ledger = new DispatchLedger(ledgerStore)
     this.ownsContinuity = continuity === undefined && hostRoot === undefined
     this.continuity = continuity ?? (hostRoot === undefined ? new AcpHostContinuity() : ensureHostContinuity(hostRoot))
@@ -447,7 +403,6 @@ export class AcpProfileAdapter extends LlmAdapter {
           lifetime.signal,
         ).finally(lifetime.dispose)
       },
-      mcpKey,
       log,
       execute: (options, generation, handoff, offset, confirmedSwitch) =>
         this.executionStream(options, generation, handoff, offset, confirmedSwitch),
@@ -462,6 +417,7 @@ export class AcpProfileAdapter extends LlmAdapter {
       (profile) => this.launchIdentity(profile),
     )
     this.sessionControls = new SessionControls(this.profileId, {
+      preset: () => effectiveRuntimeOf(this.profileId, this.readConfig()),
       locale: () => hostLocale(this.hostRoot),
       ...(this.sidecar === undefined
         ? {}
@@ -474,6 +430,12 @@ export class AcpProfileAdapter extends LlmAdapter {
                 this.sidecar!.writeModeIntent(id as never, intent),
               clearModeIntent: (id: string, intent: import('../../persistence/sidecar.ts').AcpModeIntent) =>
                 this.sidecar!.clearModeIntent(id as never, intent),
+              readConfirmedMode: (id: string) =>
+                this.sidecar!.readConfirmedMode?.(id as never) ?? Promise.resolve(undefined),
+              writeConfirmedMode: (id: string, mode: import('../../persistence/sidecar.ts').AcpConfirmedMode) =>
+                this.sidecar!.writeConfirmedMode?.(id as never, mode) ?? Promise.resolve(),
+              clearConfirmedMode: (id: string, bindingKey?: string) =>
+                this.sidecar!.clearConfirmedMode?.(id as never, bindingKey) ?? Promise.resolve(),
             },
           }),
       runtime: (id) => {
@@ -495,7 +457,6 @@ export class AcpProfileAdapter extends LlmAdapter {
         )
       },
       recovery: async (id) => this.recoveryStateFallback(id) ?? (await this.sidecar?.readRecoveryState(id as never)),
-      restoreCancelledRuntime: (id, runtime) => this.restoreCancelledRuntimeForControl(id, runtime),
       persistSnapshot: (id, runtime) => this.persistRuntimeSnapshot(id, runtime),
       changed: (id) => this.controlsChanged?.(id),
     })
@@ -503,6 +464,32 @@ export class AcpProfileAdapter extends LlmAdapter {
 
   override providerInfo(provider: string): LlmProviderInfo {
     return { id: provider, name: `${this.readConfig()?.name ?? this.profileId} · ACP` }
+  }
+
+  /** Apply the same native-first rule to /name, Codex $name and the host loader. */
+  async nativeSkillNames(sessionId: string): Promise<ReadonlySet<string>> {
+    const profile = this.readConfig()
+    const runtime = effectiveRuntimeOf(this.profileId, profile)
+    if (!profile || (runtime !== 'antigravity' && runtime !== 'codex') || this.closing) return new Set()
+    // Reuse the menu's validated cold snapshot after restart. Reading the
+    // controls never starts a new process.
+    const session = this.sessionOf(sessionId)
+    const cwd = session?.workingDirectory ?? session?.header?.cwd
+    const directory =
+      this.nativeCommandView(sessionId).nativeCommands ??
+      this.commandsForDirectory(session ? await this.sessionControls.compatibleCommands(sessionId) : undefined, cwd) ??
+      this.probeCommandView(acpRouteId(this.profileId), cwd).nativeCommands
+    const names = new Set<string>()
+    for (const entry of directory?.commands ?? []) {
+      if (entry.kind !== 'skill') continue
+      names.add(entry.name.replace(/^\$/, ''))
+    }
+    return names
+  }
+
+  /** Latest host-probed skill summary for a live session, consumed by the MCP bridge policy reader. */
+  cachedSessionSkills(sessionId: string): SessionSkillsCacheEntry | undefined {
+    return this.sessionSkillsCache.get(sessionId)
   }
 
   /** An idle bound connection can establish a missing capability without starting a process. */
@@ -524,7 +511,6 @@ export class AcpProfileAdapter extends LlmAdapter {
       this.runtimeOwners.get(runtime) !== owner ||
       runtime.isBusy ||
       runtime.hostSettlementPending ||
-      runtime.cancelledSessionRefreshPending ||
       this.handoffs.has(sessionId) ||
       this.continuity.settlements.status(sessionId) ||
       this.recoveryStateFallback(sessionId)
@@ -569,67 +555,29 @@ export class AcpProfileAdapter extends LlmAdapter {
     action: 'keepDirectory' | 'restoreDirectory',
     capabilities?: acp.AgentCapabilities,
   ): string {
-    return acpDirectoryForkMessage(
-      hostLocale(this.hostRoot),
-      action,
-      capabilities !== undefined && !supportsFork(capabilities),
-    )
+    return directoryForkUnavailableMessage(this.hostRoot, action, capabilities)
+  }
+
+  private directoryForkReadHost() {
+    return {
+      profileId: this.profileId,
+      sidecar: this.sidecar,
+      recoveryStateFallback: (sessionId: string) => this.recoveryStateFallback(sessionId),
+      sessionOf: (sessionId: string) => this.sessionOf(sessionId),
+      readConfig: () => this.readConfig(),
+      canonicalCwd: (cwd: string | undefined) => this.canonicalCwd(cwd),
+      launchFingerprint: (profile: AcpStubAgentConfig) => this.launchFingerprint(profile),
+    }
   }
 
   /** Returning to the saved directory needs no fork. Reconnect still verifies the remote session. */
   async canReturnToBoundDirectory(sessionId: string, owner: object, target: string): Promise<boolean> {
-    if (!this.sidecar || this.recoveryStateFallback(sessionId)) return false
-    const recovery = await this.sidecar.readRecoveryState(sessionId as never)
-    if (recovery?.kind !== 'reconciliation-required' || recovery.cause !== 'cwd-changed') return false
-    const lookup = await this.sidecar.readLatestBinding(sessionId as never)
-    const session = this.sessionOf(sessionId)
-    const profile = this.readConfig()
-    if (lookup?.status !== 'ok' || !session || (session.identity ?? session) !== owner || !profile) return false
-    const binding = lookup.binding
-    return (
-      !this.recoveryStateFallback(sessionId) &&
-      binding.profileId === this.profileId &&
-      binding.provider === `acp-${this.profileId}` &&
-      recovery.dshSessionId === sessionId &&
-      recovery.provider === binding.provider &&
-      recovery.acpSessionId === binding.agentSessionId &&
-      recovery.generation === binding.generation &&
-      binding.canonicalCwd === this.canonicalCwd(target) &&
-      acpLaunchFingerprintsCompatible(binding.launchFingerprint, this.launchFingerprint(profile))
-    )
+    return await canReturnToBoundDirectory(this.directoryForkReadHost(), sessionId, owner, target)
   }
 
   /** Display-only: a settled Stop handoff needs Continue, not recovery clicks. */
   async isAutomaticDirectoryHandoff(sessionId: string, state: AcpRecoveryState): Promise<boolean> {
-    if (
-      state.dshSessionId !== sessionId ||
-      state.kind !== 'reconnect-required' ||
-      state.cause !== 'cwd-handoff-pending' ||
-      state.targetCwd === undefined ||
-      this.sidecar === undefined ||
-      this.recoveryStateFallback(sessionId) !== undefined
-    )
-      return false
-    try {
-      const lookup = await this.sidecar.readLatestBinding(sessionId as never)
-      const profile = this.readConfig()
-      const session = this.sessionOf(sessionId)
-      if (lookup?.status !== 'ok' || profile === undefined || session?.workingDirectory === undefined) return false
-      const binding = lookup.binding
-      return (
-        binding.profileId === this.profileId &&
-        binding.provider === `acp-${this.profileId}` &&
-        state.provider === binding.provider &&
-        state.acpSessionId === binding.agentSessionId &&
-        state.generation === binding.generation &&
-        state.targetCwd === this.canonicalCwd(session.workingDirectory) &&
-        acpLaunchFingerprintsCompatible(binding.launchFingerprint, this.launchFingerprint(profile)) &&
-        this.recoveryStateFallback(sessionId) === undefined
-      )
-    } catch {
-      // Failed proof retains the real recovery view; it never authorizes a fork.
-      return false
-    }
+    return await isAutomaticDirectoryHandoff(this.directoryForkReadHost(), sessionId, state)
   }
 
   /** A confirmed terminal precedes this operation; never fork an active prompt or start blank. */
@@ -643,141 +591,35 @@ export class AcpProfileAdapter extends LlmAdapter {
     cwd: string,
     signal: AbortSignal,
   ): Promise<AcpBindingData> {
-    if (runtime.fork === undefined || !supportsFork(runtime.agentCapabilities))
-      await this.recovery.block(
-        sessionKey,
-        {
-          kind: 'reconciliation-required',
-          cause: 'cwd-changed',
-          detail: this.directoryForkUnavailable('restoreDirectory', runtime.liveAgentCapabilities),
+    return await forkWorkingDirectory(
+      {
+        hostRoot: this.hostRoot,
+        sidecar: this.sidecar,
+        recovery: this.recovery,
+        canonicalCwd: (value) => this.canonicalCwd(value),
+        releaseRuntime: (key, current) => this.releaseRuntime(key, current),
+        installRuntime: (key, id, cfg, nextCwd, owner) => {
+          const next = this.createRuntime(id, cfg, nextCwd)
+          this.runtimes.set(key, next)
+          this.runtimeOwners.set(next, owner)
+          return next
         },
-        binding,
-      )
-    if (runtime.hasPendingHostCalls?.() || runtime.hasUncommittedHostFeedback?.())
-      throw LlmError.fromFailure({
-        message: 'Host tool results must settle before changing the ACP directory',
-        code: 'ACP_RECOVERY_REQUIRED',
-      })
-    // A Stop before RPC dispatch leaves a known, retryable handoff rather than
-    // turning a completed native cwd change into an unknown remote outcome.
-    await this.sidecar!.writeRecoveryState({
-      dshSessionId: sessionKey,
-      kind: 'reconnect-required',
-      cause: 'cwd-handoff-pending',
-      targetCwd: cwd,
-      provider: binding.provider,
-      acpSessionId: binding.agentSessionId,
-      generation: binding.generation,
-      updatedAt: Date.now(),
-      detail: 'The directory change is saved. Its ACP context handoff will finish when you continue.',
-    })
-    signal.throwIfAborted()
-    await this.releaseRuntime(runtimeKey, runtime)
-    const next = this.createRuntime(sessionKey, profile, cwd)
-    this.runtimes.set(runtimeKey, next)
-    this.runtimeOwners.set(next, session.identity ?? session)
-    let forkDispatched = false
-    let childId: string
-    try {
-      if (next.fork === undefined) throw new AcpForkPreDispatchError('ACP_FORK_UNSUPPORTED')
-      await next.fork(
-        binding.agentSessionId,
-        signal,
-        {
-          agent: binding.agent,
-          protocolVersion: binding.protocolVersion,
+        bindRuntime: (next, replacement) => {
+          this.runtimeBindings.set(next, replacement)
         },
-        async () => {
-          signal.throwIfAborted()
-          if (this.canonicalCwd(session.workingDirectory) !== cwd)
-            throw new Error('ACP directory changed again before fork')
-          await this.sidecar!.writeRecoveryState({
-            dshSessionId: sessionKey,
-            kind: 'outcome-unknown',
-            cause: 'fork-intent',
-            detail: 'ACP directory handoff was dispatched; the new binding is not durable yet.',
-            provider: binding.provider,
-            acpSessionId: binding.agentSessionId,
-            generation: binding.generation,
-            updatedAt: Date.now(),
-          })
-          forkDispatched = true
-        },
-        () => {
-          if (signal.aborted || this.canonicalCwd(session.workingDirectory) !== cwd)
-            throw new AcpForkPreDispatchError('ACP_FORK_PRECONDITION_FAILED')
-        },
-      )
-      if (next.acpSessionId === undefined || next.acpSessionId === binding.agentSessionId)
-        throw new Error('ACP fork did not return a new session identity')
-      childId = next.acpSessionId
-    } catch (error) {
-      await this.releaseRuntime(runtimeKey, next)
-      const outcomeUnknown = forkDispatched && !(error instanceof AcpForkPreDispatchError)
-      return await this.recovery.block(
-        sessionKey,
-        {
-          kind: outcomeUnknown ? 'outcome-unknown' : signal.aborted ? 'reconnect-required' : 'reconciliation-required',
-          cause: outcomeUnknown ? 'fork-intent' : signal.aborted ? 'cwd-handoff-pending' : 'cwd-changed',
-          ...(!outcomeUnknown && signal.aborted ? { targetCwd: cwd } : {}),
-          detail:
-            !signal.aborted && error instanceof AcpForkPreDispatchError && error.code === 'ACP_FORK_UNSUPPORTED'
-              ? acpDirectoryForkMessage(hostLocale(this.hostRoot), 'restoreDirectory', next.fork !== undefined)
-              : `ACP directory handoff did not complete; no blank session was started. ${error instanceof Error ? error.message : String(error)}`,
-        },
-        binding,
-      )
-    }
-    // A returned child identity is a confirmed remote outcome, even if Stop or
-    // another directory change arrived while the response was in flight.
-    const replacement: AcpBindingData = {
-      ...binding,
-      agentSessionId: childId,
-      canonicalCwd: cwd,
-      generation: binding.generation + 1,
-      bindingEpoch: binding.bindingEpoch + 1,
-      establishedAt: Date.now(),
-      capabilityHash: acpCanonicalHash16(next.agentCapabilities ?? {}),
-    }
-    const childModel = acpModelConfigOption(next.configOptions)
-    try {
-      await this.continuity.settlements.settle(
-        sessionKey,
-        directoryForkSettlementKey(binding.agentSessionId, binding.generation),
-        (sink) =>
-          sink.commitDirectoryFork(
-            sessionKey,
-            binding,
-            replacement,
-            childModel && { id: childModel.id, value: childModel.currentValue },
+        settleDirectoryFork: (id, key, commit) =>
+          this.continuity.settlements.settle(
+            id,
+            key,
+            commit,
+            this,
+            () => this.controlsChanged?.(id),
+            this.settlementSink,
+            this.profileId,
           ),
-        this,
-        () => this.controlsChanged?.(sessionKey),
-        this.settlementSink,
-        this.profileId,
-      )
-    } catch (error) {
-      throw LlmError.fromFailure(
-        {
-          code: 'ACP_LOCAL_SETTLEMENT_FAILED',
-          message: 'The Agent fork completed. Saving its new session binding failed.',
-        },
-        { cause: error },
-      )
-    }
-    this.runtimeBindings.set(next, replacement)
-    signal.throwIfAborted()
-    if (this.canonicalCwd(session.workingDirectory) !== cwd)
-      return await this.recovery.block(
-        sessionKey,
-        {
-          kind: 'reconciliation-required',
-          cause: 'cwd-changed',
-          detail: 'The working directory changed again during the ACP fork.',
-        },
-        replacement,
-      )
-    return replacement
+      },
+      { sessionKey, session, binding, runtimeKey, runtime, profile, cwd, signal },
+    )
   }
 
   override providerRetryPolicy(_provider: string): ResolvedRetryPolicy {
@@ -906,28 +748,76 @@ export class AcpProfileAdapter extends LlmAdapter {
       (binding.workspaceId !== undefined && binding.workspaceId !== session?.transferLocation?.workspaceId) ||
       !cwd ||
       binding.canonicalCwd !== this.canonicalCwd(cwd) ||
-      !supportsAgentManagedModels(binding.agent.name, profile) ||
+      !hasPeerIdentity(binding.agent.name) ||
       intent.bindingKey !== modeIntentBindingKey(binding) ||
       !acpLaunchFingerprintsCompatible(binding.launchFingerprint, await this.launchFingerprint(profile)) ||
-      !snapshot?.options.some((option) => option.id === intent.optionId && option.value === intent.target)
+      !snapshot?.options.some(
+        (option) =>
+          option.id === intent.optionId &&
+          option.value === intent.target &&
+          (option.category === 'model' || (!option.category && option.id === 'model')),
+      )
     )
       return
     const feedback = await readManagedModelFeedback(sidecar, sessionId, binding)
     if (!feedback.possiblyDelivered) return acpDeclaredModelRoute(intent.target)
   }
 
-  /** The actual command list lives only on the transport that owns the committed binding. */
-  private nativeCommandView(sessionId: string): Pick<AgentSessionSnapshotView, 'nativeCommands'> {
+  private commandsForDirectory(directory: AgentSessionSnapshotView['nativeCommands'], cwd: string | undefined) {
+    if (!directory) return undefined
+    return normalizeAcpNativeCommandDirectory({
+      profileId: this.profileId,
+      profile: this.readConfig(),
+      directory,
+      cwd,
+      enrichFromFilesystem: true,
+    })
+  }
+
+  /** Shared authority for live commands, notices and off-turn activity writes. */
+  private boundRuntime(sessionId: string, session = this.sessionOf(sessionId)): AcpProfileRuntime | undefined {
     const profile = this.readConfig()
-    const session = this.sessionOf(sessionId)
-    if (!profile || !session || this.closing) return {}
+    if (!profile || !session || this.closing) return
     const owner = session.identity ?? session
     const runtime = this.runtimes.get(`${sessionId}:${this.launchIdentity(profile)}`)
-    if (!runtime || this.runtimeOwners.get(runtime) !== owner || this.retiringRecoveryOwners.has(owner)) return {}
+    if (!runtime || this.runtimeOwners.get(runtime) !== owner || this.retiringRecoveryOwners.has(owner)) return
     const binding = this.runtimeBindings.get(runtime)
-    if (!binding || runtime.acpSessionId !== binding.agentSessionId) return {}
-    const nativeCommands = runtime.nativeCommands
-    return nativeCommands === undefined ? {} : { nativeCommands }
+    if (binding && runtime.acpSessionId === binding.agentSessionId) return runtime
+  }
+
+  /** The actual command list lives on the committed runtime, falling back to verified probe discovery when cold. */
+  private nativeCommandView(sessionId: string): Pick<AgentSessionSnapshotView, 'nativeCommands'> {
+    const session = this.sessionOf(sessionId)
+    const runtime = this.boundRuntime(sessionId, session)
+    if (!session || !runtime?.nativeCommands) return {}
+    const normalized = this.commandsForDirectory(
+      runtime.nativeCommands,
+      session.workingDirectory ?? session.header?.cwd,
+    )
+    return normalized === undefined ? {} : { nativeCommands: normalized }
+  }
+
+  private probeCommandView(
+    provider: string,
+    sessionCwd?: string | undefined,
+  ): Pick<AgentSessionSnapshotView, 'nativeCommands'> {
+    const profile = this.readConfig()
+    if (this.closing || !profile) return {}
+    const discovered = this.models.availableCommands(provider)
+    const normalized = normalizeAcpNativeCommandDirectory({
+      profileId: this.profileId,
+      profile,
+      directory:
+        discovered === undefined
+          ? undefined
+          : {
+              connectionId: `probe:${provider}`,
+              commands: discovered,
+            },
+      cwd: sessionCwd,
+      enrichFromFilesystem: true,
+    })
+    return normalized === undefined ? {} : { nativeCommands: normalized }
   }
 
   /** Never start a process when a composer subscribes. Only the selected Agent in an eligible blank conversation may borrow discovery choices. */
@@ -949,19 +839,25 @@ export class AcpProfileAdapter extends LlmAdapter {
     if (runtime && (this.runtimeBindings.get(runtime)?.committedPromptOrdinal ?? 0) > 0) return
     const probe = this.probeSnapshot(provider)?.result
     const source = runtime ?? (probe?.kind === 'ok' ? discoveredSessionOptions(probe, model) : undefined)
+    const liveCommands = this.nativeCommandView(sessionId)
+    const sessionCwd = session.workingDirectory ?? session.header?.cwd
     return withPreselection(
-      {
-        ...this.sessionControls.liveAgentSessionSnapshot(sessionId, source ?? {}),
-        ...this.nativeCommandView(sessionId),
-        ...this.approvalReviewStatus(sessionId, runtime),
-        preselection: true,
-        preselectionRevision: Math.max(
-          session.facts.preselectionRevision ?? 0,
-          (session.facts.lastModelSelectionSeq ?? -1) + 1,
-        ),
-        freshness: 'stale',
-        editable: !session.facts.turnOpen && !this.handoffs.has(sessionId) && !this.closing,
-      },
+      withDefaultPreselectionMode(
+        {
+          ...this.sessionControls.liveAgentSessionSnapshot(sessionId, source ?? {}),
+          ...liveNotice(this.boundRuntime(sessionId)),
+          ...(liveCommands.nativeCommands !== undefined ? liveCommands : this.probeCommandView(provider, sessionCwd)),
+          preselection: true,
+          preselectionRevision: Math.max(
+            session.facts.preselectionRevision ?? 0,
+            (session.facts.lastModelSelectionSeq ?? -1) + 1,
+          ),
+          freshness: 'stale',
+          editable: !session.facts.turnOpen && !this.handoffs.has(sessionId) && !this.closing,
+        },
+        source,
+        effectiveRuntimeOf(this.profileId, this.readConfig()),
+      ),
       pending,
     )
   }
@@ -990,7 +886,7 @@ export class AcpProfileAdapter extends LlmAdapter {
       choice === null
         ? []
         : updatedPreselection(
-            previous?.generation === generation.id && previous.provider === provider
+            previous?.provider === provider && this.matchesGeneration(generation, previous.generation)
               ? firstTurnOptionsForModel(previous, model).choices
               : [],
             scoped && choice.kind === 'config' ? { ...choice, forModel: model } : choice,
@@ -1030,31 +926,24 @@ export class AcpProfileAdapter extends LlmAdapter {
         named,
       )
     }
+    const liveCommands = this.nativeCommandView(sessionId)
+    const sessionCwd = session?.workingDirectory ?? session?.header?.cwd
+    const coldSnapshotCommands = liveCommands.nativeCommands
+      ? undefined
+      : this.commandsForDirectory(
+          view.nativeCommands ??
+            (view.freshness === 'live' ? await this.sessionControls.compatibleCommands(sessionId) : undefined),
+          sessionCwd,
+        )
     return {
       ...view,
-      ...this.approvalReviewStatus(sessionId, this.runtimeForSession(sessionId)),
-      ...this.nativeCommandView(sessionId),
+      ...liveNotice(this.boundRuntime(sessionId)),
+      ...(liveCommands.nativeCommands !== undefined
+        ? liveCommands
+        : coldSnapshotCommands !== undefined
+          ? { nativeCommands: coldSnapshotCommands }
+          : this.probeCommandView(provider, sessionCwd)),
     }
-  }
-
-  private approvalReviewStatus(sessionId: string, runtime: AcpProfileRuntime | undefined) {
-    const connection = runtime?.approvalReviewConnection
-    if (!this.reviewRequested || this.closing || !connection) return {}
-    const profile = this.readConfig()
-    const actor = profile && approvalReviewAgent(this.profileId, profile)
-    const model = this.approvalReview?.reviewModel || acpModelConfigOption(runtime.configOptions)?.currentValue
-    const view = this.reviewActivity.snapshot(
-      sessionId,
-      connection,
-      actor,
-      this.subprocess.ok &&
-        this.subprocess.seam.localExecution === true &&
-        supportsLocalApprovalReview(process.platform),
-      model,
-      this.approvalReview?.reviewerUnavailable === true,
-    )
-    const historyRevision = this.reviewActivity.historyRevision(sessionId)
-    return { approvalReview: historyRevision === undefined ? view : { ...view, historyRevision } }
   }
 
   recoveryStateFallback(sessionId: string): AcpRecoveryState | undefined {
@@ -1094,13 +983,6 @@ export class AcpProfileAdapter extends LlmAdapter {
     const runtime = this.runtimeForSession(sessionId)
     if (runtime?.hostSettlementPending === true) return 'finishing-tools'
     return undefined
-  }
-
-  async setTeamMemberMode(sessionId: string, modeId: string): Promise<AgentSessionSnapshotView> {
-    return {
-      ...(await this.sessionControls.setTeamMemberMode(sessionId, modeId)),
-      ...this.nativeCommandView(sessionId),
-    }
   }
 
   async setAgentSessionOption(
@@ -1145,7 +1027,7 @@ export class AcpProfileAdapter extends LlmAdapter {
           typeof request.value !== 'string' ||
           !request.value ||
           lookup?.status !== 'ok' ||
-          !supportsAgentManagedModels(lookup.binding.agent.name, this.readConfig()) ||
+          !hasPeerIdentity(lookup.binding.agent.name) ||
           intent.bindingKey !== modeIntentBindingKey(lookup.binding)
         )
           throw managedModelUnavailable()
@@ -1169,6 +1051,7 @@ export class AcpProfileAdapter extends LlmAdapter {
             requestSignal,
             intent.optionId,
             authorized,
+            true,
           )
           await this.persistRuntimeSnapshot(sessionId, active)
           return true
@@ -1189,6 +1072,7 @@ export class AcpProfileAdapter extends LlmAdapter {
             requestSignal,
             intent.optionId,
             authorized,
+            true,
           )
           if (!authorized()) throw managedModelUnavailable()
           await sidecar.changeManagedModelIntent(sessionId as never, { ...pending, confirmed: true }, pending)
@@ -1232,7 +1116,7 @@ export class AcpProfileAdapter extends LlmAdapter {
     turnSignal: AbortSignal,
     requireKnownAgent = false,
   ): Promise<string> {
-    await this.sessionControls.serializeSessionControlWrite(sessionId, async (controlOwner) => {
+    const optionId = await this.sessionControls.serializeSessionControlWrite(sessionId, async (controlOwner) => {
       if (controlOwner !== owner) throw managedModelUnavailable()
       const session = this.sessionOf(sessionId)
       if (
@@ -1254,7 +1138,7 @@ export class AcpProfileAdapter extends LlmAdapter {
             !profile ||
             !intent?.confirmed ||
             intent.bindingKey !== modeIntentBindingKey(binding) ||
-            !supportsAgentManagedModels(binding.agent.name, profile) ||
+            !hasPeerIdentity(binding.agent.name) ||
             !permitsLaunchVerification(disconnected, sessionId, binding, disconnected.disconnectedDispatchKey) ||
             binding.canonicalCwd !== this.canonicalCwd(session.workingDirectory) ||
             (!acpLaunchFingerprintsCompatible(binding.launchFingerprint, this.launchFingerprint(profile)) &&
@@ -1269,6 +1153,7 @@ export class AcpProfileAdapter extends LlmAdapter {
         }
       }
       if (profile && !acpLaunchFingerprintsCompatible(binding.launchFingerprint, this.launchFingerprint(profile))) {
+        if (!hasPeerIdentity(binding.agent.name)) throw managedModelUnavailable()
         const restored = await this.recoverEditedLaunch(sessionId, binding, profile, { signal: turnSignal })
         if (restored.kind !== 'restored') throw managedModelUnavailable()
         binding = restored.binding
@@ -1324,7 +1209,7 @@ export class AcpProfileAdapter extends LlmAdapter {
           handoff.options.signal?.aborted ||
           actual?.id !== intent.optionId ||
           actual.currentValue !== intent.target ||
-          !sameSwitchableAgent(binding.agent.name, runtime.agentInfo?.name, profile)
+          !sameSwitchableAgent(binding.agent.name, runtime.agentInfo?.name)
         )
           throw managedModelUnavailable()
         return
@@ -1339,7 +1224,8 @@ export class AcpProfileAdapter extends LlmAdapter {
         eligible,
       )
     })
-    return modeIntentBindingKey(binding)
+    const key = modeIntentBindingKey(binding)
+    return optionId === undefined ? key : JSON.stringify([key, optionId])
   }
 
   private async verifyBoundModel(
@@ -1351,7 +1237,7 @@ export class AcpProfileAdapter extends LlmAdapter {
     managedOption?: string,
     authorized?: () => boolean,
     requireKnownAgent = false,
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     const zh = this.resolveQuestions?.(sessionId)?.locale?.toLowerCase().startsWith('zh')
     const unavailable = () =>
       LlmError.fromFailure({
@@ -1366,11 +1252,7 @@ export class AcpProfileAdapter extends LlmAdapter {
       signal.throwIfAborted()
       const sidecar = this.sidecar
       const profile = snapshotProfile(this.readConfig())
-      if (
-        sidecar === undefined ||
-        profile === undefined ||
-        ((managedOption !== undefined || requireKnownAgent) && !supportsAgentManagedModels(binding.agent.name, profile))
-      )
+      if (sidecar === undefined || profile === undefined || (requireKnownAgent && !hasPeerIdentity(binding.agent.name)))
         throw unavailable()
       const generation = this.launchIdentity(profile)
       const runtimeKey = `${sessionId}:${generation}`
@@ -1439,28 +1321,34 @@ export class AcpProfileAdapter extends LlmAdapter {
         await this.recovery.restoreBinding(sessionId, runtime, binding, signal, { requireFreshConfig: true })
         await assertRuntime()
         if (runtime.acpSessionId !== binding.agentSessionId) throw unavailable()
-        if (
-          requireKnownAgent &&
-          (!sameSwitchableAgent(binding.agent.name, runtime.agentInfo?.name, profile) ||
-            runtime.agentCapabilities?.loadSession !== true)
-        )
-          throw unavailable()
-        if (
+        const strict = requireKnownAgent || managedOption !== undefined
+        const anonymous =
           managedOption !== undefined &&
-          (!sameSwitchableAgent(binding.agent.name, runtime.agentInfo?.name, profile) ||
-            acpModelConfigOption(runtime.configOptions)?.id !== managedOption)
-        )
+          binding.agent.name === undefined &&
+          binding.committedPromptOrdinal > 0 &&
+          !requireKnownAgent
+        const control = confirmedModelControl(runtime.configOptions)
+        const optionId = control?.id
+        const verifyPeer = () =>
+          (anonymous
+            ? runtime.agentInfo?.name === undefined
+            : sameSwitchableAgent(binding.agent.name, runtime.agentInfo?.name)) &&
+          runtime.acpSessionId === binding.agentSessionId &&
+          (!requireKnownAgent || runtime.agentCapabilities?.loadSession === true)
+        if (strict && (!verifyPeer() || !control || (managedOption !== undefined && optionId !== managedOption)))
           throw unavailable()
         restored = true
         this.runtimeBindings.set(runtime, binding)
-        await convergeConfig(runtime, { ...target, signal })
+        if (!anonymous) await convergeConfig(runtime, { ...target, signal })
         await assertRuntime()
         const selected = acpModelSelection(target.model)
         if (
           selected.kind !== 'declared-model' ||
-          acpModelConfigOption(runtime.configOptions ?? [])?.currentValue !== selected.value
+          acpModelConfigOption(runtime.configOptions ?? [])?.currentValue !== selected.value ||
+          (strict && (!verifyPeer() || confirmedModelControl(runtime.configOptions)?.id !== optionId))
         )
           throw unavailable()
+        return strict ? optionId : undefined
       } catch (error) {
         // A negative RPC receipt or an unsupported local choice leaves the
         // live session inspectable. A cancelled/ambiguous write must get a
@@ -1493,125 +1381,9 @@ export class AcpProfileAdapter extends LlmAdapter {
     }
   }
 
-  /** Refresh controls on the saved native session. Apply its staged plans after the binding is revalidated. */
-  private async restoreCancelledRuntimeForControl(sessionId: string, runtime: AcpProfileRuntime): Promise<void> {
-    if (runtime.cancelledSessionRefreshPending !== true) return
-    if (runtime.restore === undefined || this.sidecar === undefined)
-      throw LlmError.fromFailure({
-        message: 'The cancelled ACP session cannot be restored for this control change',
-        code: 'ACP_BINDING_UNAVAILABLE',
-      })
-    const lookup = await this.sidecar.readLatestBinding(sessionId as never)
-    const profile = this.readConfig()
-    if (
-      lookup?.status !== 'ok' ||
-      lookup.binding.provider !== `acp-${this.profileId}` ||
-      lookup.binding.profileId !== this.profileId ||
-      lookup.binding.agentSessionId !== runtime.cancelledSessionRefreshBindingId ||
-      profile === undefined ||
-      !acpLaunchFingerprintsCompatible(lookup.binding.launchFingerprint, await this.launchFingerprint(profile))
-    )
-      throw LlmError.fromFailure({
-        message: 'The original ACP session binding is unavailable for this control change',
-        code: 'ACP_BINDING_UNAVAILABLE',
-      })
-    const binding = lookup.binding
-    const recovery = this.recoveryStateFallback(sessionId) ?? (await this.sidecar.readRecoveryState(sessionId as never))
-    if (recovery !== undefined && recovery.kind !== 'healthy')
-      throw LlmError.fromFailure({
-        message: 'The ACP session must be recovered before its controls can be changed',
-        code: 'ACP_RECOVERY_REQUIRED',
-      })
-    const session = this.sessionOf(sessionId)
-    const expectedOwner = session?.identity ?? session
-    if (expectedOwner !== undefined && this.runtimeOwners.get(runtime) !== expectedOwner)
-      throw LlmError.fromFailure({
-        message: 'The ACP session owner changed before its controls could be restored',
-        code: 'ACP_BINDING_UNAVAILABLE',
-      })
-    const plans = stagePlanReplay(sessionId, binding, this.sidecar, session)
-    const method = await runtime.restore({ agentSessionId: binding.agentSessionId }, undefined, plans.observe)
-    const latest = await this.sidecar.readLatestBinding(sessionId as never)
-    const latestRecovery =
-      this.recoveryStateFallback(sessionId) ?? (await this.sidecar.readRecoveryState(sessionId as never))
-    if (
-      this.runtimeForSession(sessionId) !== runtime ||
-      runtime.isBusy === true ||
-      (expectedOwner !== undefined && this.runtimeOwners.get(runtime) !== expectedOwner) ||
-      (latestRecovery !== undefined && latestRecovery.kind !== 'healthy') ||
-      latest?.status !== 'ok' ||
-      latest.binding.provider !== binding.provider ||
-      latest.binding.agentSessionId !== binding.agentSessionId ||
-      latest.binding.generation !== binding.generation ||
-      latest.binding.bindingEpoch !== binding.bindingEpoch
-    )
-      throw LlmError.fromFailure({
-        message: 'The ACP session changed while restoring its controls',
-        code: 'ACP_SESSION_OPTIONS_READ_ONLY',
-      })
-    if (method === 'loaded') await plans.commit(this.log)
-  }
-
   private runtimeForSession(sessionId: string): AcpProfileRuntime | undefined {
     for (const [key, runtime] of this.runtimes) if (key.startsWith(`${sessionId}:`)) return runtime
     return undefined
-  }
-
-  private async confirmDelegatedMemberMode(
-    sessionId: string,
-    session: SessionLike | undefined,
-    generation: string,
-    runtime: AcpProfileRuntime,
-    binding: AcpBindingData,
-    onLive: () => void,
-    signal?: AbortSignal,
-  ): Promise<(() => void) | undefined> {
-    const plan = captureDelegatedMode(this.hostRoot, sessionId, session, this.profileId, (agent) => {
-      const source = this.runtimes.get(`${agent.id}:${generation}`)
-      const bound = source && this.runtimeBindings.get(source)
-      if (
-        !source?.liveAgentCapabilities ||
-        !bound ||
-        source.acpSessionId !== bound.agentSessionId ||
-        source.cancelledSessionRefreshPending ||
-        this.runtimeOwners.get(source) !== agent.session ||
-        (agent.id !== sessionId &&
-          (!binding.agent.name ||
-            bound.agent.name !== binding.agent.name ||
-            !acpLaunchFingerprintsCompatible(bound.launchFingerprint, binding.launchFingerprint)))
-      )
-        return undefined
-      return this.sessionControls.confirmedNativeMode(agent.id, source, bound, agent.id === sessionId)
-    })
-    if (!plan) return undefined
-    const assertOwner = () => {
-      if (
-        !runtime.liveAgentCapabilities ||
-        runtime.cancelledSessionRefreshPending ||
-        !session?.identity ||
-        this.runtimeOwners.get(runtime) !== session.identity ||
-        this.runtimes.get(`${sessionId}:${generation}`) !== runtime ||
-        this.runtimeBindings.get(runtime) !== binding ||
-        binding.profileId !== this.profileId ||
-        binding.provider !== `acp-${this.profileId}` ||
-        runtime.acpSessionId !== binding.agentSessionId
-      )
-        throw delegatedModeUnavailable(hostLocale(this.hostRoot))
-      plan.verify()
-    }
-    assertOwner()
-    onLive()
-    const choice = this.sessionControls.nativeModeChoice(sessionId, runtime, plan.id)
-    if (!choice) throw delegatedModeUnavailable(hostLocale(this.hostRoot))
-    const verifySetting = await confirmSessionOptions(runtime, [choice.write], signal)
-    const verify = () => {
-      assertOwner()
-      verifySetting()
-      if (!this.sessionControls.nativeModeChoice(sessionId, runtime, plan.id)?.current)
-        throw delegatedModeUnavailable(hostLocale(this.hostRoot))
-    }
-    verify()
-    return verify
   }
 
   private async persistRuntimeSnapshot(sessionId: string, runtime: AcpProfileRuntime, strict = false): Promise<void> {
@@ -1630,9 +1402,14 @@ export class AcpProfileAdapter extends LlmAdapter {
         if (strict) throw new Error('ACP profile is unavailable for terminal snapshot persistence')
         return
       }
+      const session = this.sessionOf(sessionId)
       await this.sidecar.writeOptionSnapshot(
         sessionId as never,
-        runtimeControlsSnapshot(runtime, this.launchIdentity(profile)),
+        runtimeControlsSnapshot(runtime, this.launchIdentity(profile), {
+          profileId: this.profileId,
+          profile,
+          cwd: session?.workingDirectory ?? session?.header?.cwd,
+        }),
       )
     } catch (error) {
       if (strict) throw error
@@ -1662,6 +1439,24 @@ export class AcpProfileAdapter extends LlmAdapter {
           code: 'ACP_BINDING_UNAVAILABLE',
         })
       const durableSidecar = self.sidecar
+      // DSH may replace a session under the same id while admission or a ledger write is awaiting I/O.
+      // Only the explicit identity is stable across freshly derived session views.
+      const owner = opening?.sessionIdentity
+      const assertAdmissionCurrent = (beforeWire = false) => {
+        if (
+          !self.closing &&
+          !options.signal?.aborted &&
+          opening?.stream === handoff &&
+          self.handoffs.get(sessionKey) === opening &&
+          (owner === undefined ||
+            (!self.retiringRecoveryOwners.has(owner) && self.sessionOf(sessionKey)?.identity === owner))
+        )
+          return
+        const error = new AcpPromptNotDispatchedError(options.signal?.aborted === true)
+        if (beforeWire) throw error
+        throw LlmError.fromFailure({ code: error.code, message: error.message }, { cause: error })
+      }
+      assertAdmissionCurrent()
       const session = self.sessionOf(sessionKey)
       const managedRoute = isAcpAgentManagedModel(options.model)
       const selection = acpModelSelection(options.model)
@@ -1669,104 +1464,36 @@ export class AcpProfileAdapter extends LlmAdapter {
         selection.kind === 'declared-model' &&
         session?.committedNamedModel?.(options.provider) === true &&
         self.supportsNamedModelSwitch(options.provider)
+      const switching = confirmedSwitch?.kind === 'switch'
+      if (switching && !verifiedNamed) throw managedModelUnavailable()
       if (managedRoute && !session?.managedModelRoute?.(options.provider)) throw managedModelUnavailable()
-      let admissionProof: CurrentStepProof | undefined
-      let messages: readonly import('@deepseek-ai/dsh-llm').UserMessage[]
-      try {
-        messages = admitCurrentStep(options, session, (proof) => {
-          admissionProof = proof
-        })
-      } catch (error: unknown) {
-        if (error instanceof AcpAdmissionError) throw LlmError.fromFailure({ message: error.message, code: error.code })
-        throw error
-      }
-      let references = admitAcpInput(self.hostRoot, sessionKey, messages)
-      // After a crash the dispatch guard can be the only durable evidence.
-      // A Host restart instruction cannot authorize reconnect or a new session.
-      // The ledger still checks for races atomically at the send boundary.
-      if (messages.some(isAutoResumeMessage) && (await durableSidecar.blockUnconfirmedAutoResume(sessionKey as never)))
-        throw LlmError.fromFailure({
-          code: 'ACP_RECOVERY_REQUIRED',
-          message: hostLocale(self.hostRoot)?.startsWith('zh')
-            ? '上次请求的结果尚未确认。自动继续已暂停，请先核对上次操作。'
-            : 'Automatic continuation paused. Check the outcome of the previous ACP request.',
-        })
-      // The route ID can survive replacement of the CLI between pre-step and prepareCall.
-      // Verify the immutable generation before acquiring a transport or sending any context.
-      if (
-        messages.some(
-          ({ source }) =>
-            (source.kind === 'acp-handoff' && source.launchIdentity !== generation?.id) ||
-            (source.kind === 'dsh-acp-adapter/agent-task' && source.profileIdentity !== generation?.id),
-        )
-      )
-        throw LlmError.fromFailure({
-          message: 'The Agent selected for this request changed.',
-          code: 'ACP_PROMPT_NOT_DISPATCHED',
-        })
-      const launchScopes = messages.flatMap(({ source }) =>
-        (source.kind === 'acp-handoff' || source.kind === 'dsh-acp-adapter/agent-task') && source.launchScope
-          ? [source.launchScope]
-          : [],
-      )
-      const transferring = messages.some(
-        ({ source }) =>
-          source.kind === 'dsh-acp-adapter/agent-task' || (source.kind === 'acp-handoff' && source.part === 'delivery'),
-      )
-      const verifyTransferLocation = (beforeWire = false) => {
-        if (
-          (transferring && self.hostRoot && !hasLocalToolHost(self.hostRoot, sessionKey)) ||
-          launchScopes.some((expected) => !sameTransferLocation(session?.transferLocation, expected))
-        ) {
-          const error = new AcpPromptNotDispatchedError(false, 'working-location')
-          if (beforeWire) throw error
-          throw LlmError.fromFailure({ message: error.message, code: error.code }, { cause: error })
-        }
-      }
-      verifyTransferLocation()
-      const sessionFacts = session?.facts
-      const firstTurnDraft =
-        sessionFacts?.firstTurnOptions?.provider === options.provider
-          ? firstTurnOptionsForModel(sessionFacts.firstTurnOptions, options.model)
-          : undefined
-      const pendingFirstOptions = firstTurnDraft?.choices.length ? firstTurnDraft : undefined
-      const selectionRevision = sessionFacts?.preselectionRevision
-      const retries = messages.filter((message) => message.source.kind === managedModelResendSource)
-      let originalInputSeq = session?.facts.openSteps.at(-1)?.directInput?.seq
-      let confirmedRetry: ((key: string, ordinal: number) => boolean) | undefined
-      if (retries.length) {
-        const retry = retries[0]!
-        if (
-          !(managedRoute || verifiedNamed || session?.firstTurnAcpRoute?.(options.provider)) ||
-          retries.length !== 1 ||
-          retry.source.kind !== managedModelResendSource ||
-          messages.some((message) => message.source.kind === 'user')
-        )
-          throw managedModelUnavailable()
-        const recovered = await session?.readCommittedModelRetry?.(retry.source.failureSeq, options.signal, retry.id)
-        const binding = await durableSidecar.readLatestBinding(sessionKey as never)
-        if (
-          !recovered?.ticket.committed ||
-          binding?.status !== 'ok' ||
-          recovered.ticket.bindingKey !== acpCanonicalHash16(modeIntentBindingKey(binding.binding)) ||
-          (await durableSidecar.readDispatch(sessionKey as never, recovered.ticket.committed.dispatchKey))
-        )
-          throw managedModelUnavailable()
-        const target = recovered.ticket.modelConfirmation
-        if (target?.provider === options.provider && target.model === options.model) {
-          // A persisted inbox notice cannot restore the user's one-use authority after a restart.
-          confirmedRetry = recovered.confirmedModel ?? (() => false)
-        } else if (recovered.confirmedModel) throw managedModelUnavailable()
-        originalInputSeq = recovered.ticket.committed.inputSeq
-        messages = messages.map((input) => (input.id === retry.id ? recovered.input : input))
-        // The retry notice itself does not carry the sender of the original input.
-        references = admitAcpInput(self.hostRoot, sessionKey, messages)
-      }
+      const {
+        admissionProof,
+        messages,
+        references,
+        verifyTransferLocation,
+        firstTurnDraft,
+        pendingFirstOptions,
+        selectionRevision,
+        retrying,
+        originalInputSeq,
+        confirmedRetry,
+      } = await admitTurnInput({
+        options,
+        session,
+        hostRoot: self.hostRoot,
+        sessionKey,
+        durableSidecar,
+        matchesGeneration: (saved) => self.matchesGeneration(generation, saved),
+        managedRoute,
+        verifiedNamed,
+      })
+      assertAdmissionCurrent()
       const captureRemoteCancellationHook = (proof: CurrentStepProof | undefined) =>
         proof === undefined
           ? undefined
           : session?.captureRemoteCancelledTurn?.({ turn: proof.turn, step: proof.step, startSeq: proof.startSeq })
-      let remoteCancellationHook = captureRemoteCancellationHook(admissionProof)
+      const remoteCancellationHook = captureRemoteCancellationHook(admissionProof)
       // Only admitted model requests may change the native tool directory.
       // Missing schemas are retained as missing and therefore fail closed.
       self.admittedToolSchemas.set(sessionKey, options.tools)
@@ -1795,7 +1522,7 @@ export class AcpProfileAdapter extends LlmAdapter {
           binding.agentSessionId === state.acpSessionId &&
           binding.provider === state.provider &&
           admissionProof &&
-          !retries.length
+          !retrying
         ) {
           if (hasIm) {
             if (!state.imDisconnect) return
@@ -1881,22 +1608,23 @@ export class AcpProfileAdapter extends LlmAdapter {
           code: 'ACP_PROFILE_CHANGED',
         })
       }
+      assertAdmissionCurrent()
       const runtimeCwd = self.canonicalCwd(session?.workingDirectory)
       self.assertLocalWorkingDirectory(runtimeCwd)
-      let runtime = self.runtimes.get(runtimeKey) ?? self.createRuntime(sessionKey, profile, runtimeCwd)
+      const existing = self.runtimes.get(runtimeKey)
+      if (owner && existing && self.runtimeOwners.get(existing) !== owner)
+        throw LlmError.fromFailure({
+          code: 'ACP_SESSION_UNAVAILABLE',
+          message: 'The previous DSH session is still releasing this Agent.',
+        })
+      let runtime = existing ?? self.createRuntime(sessionKey, profile, runtimeCwd)
       if (self.replacedBindingKeys.has(runtime)) verifiedLaunch ??= self.runtimeBindings.get(runtime)
-      const previousOwner = self.runtimeOwners.get(runtime)
-      if (
-        previousOwner &&
-        previousOwner !== (session?.identity ?? session) &&
-        hasDelegatedModePolicy(self.hostRoot, session, self.profileId)
-      )
-        throw delegatedModeUnavailable(hostLocale(self.hostRoot))
       self.runtimes.set(runtimeKey, runtime)
       if (session !== undefined) self.runtimeOwners.set(runtime, session.identity ?? session)
       let retainHealthyRuntimeAfterNotDispatched = false
-      let retainCancelledRuntimeForRefreshRetry = false
       let bindingForModeRestore: AcpBindingData | undefined
+      let coldRestoredBinding = false
+      let createdFreshSession = false
       let reconnectLifetime: ReturnType<AcpProfileAdapter['sessionOperationLifetime']> | undefined
       let terminalSettlementLifetime: (() => void) | undefined
       let stopWatchingTerminalOutcomes: (() => void) | undefined
@@ -1921,10 +1649,14 @@ export class AcpProfileAdapter extends LlmAdapter {
         }
         const setupOriginal = originalSessionSetup(options.signal, reconnectSignal, () => runtime.close())
         let promptSystem: string | undefined
+        const promptSignalForPrep = options.signal ?? new AbortController().signal
         // Capability negotiation is deliberately before session/new, restore,
         // WAL, or prompt. Invalid/unsupported input therefore cannot create an
         // ACP session or a durable dispatch record.
         try {
+          // Probe host skills before initialize() so the initial MCP bridge and
+          // connectionNeedsRefresh() already know whether any non-masked DSH host skills exist.
+          await self.probeSessionSkills(sessionKey, profile, runtimeCwd, promptSignalForPrep)
           // Only the real runtime exposes the side-effect-free initialize seam.
           // Legacy test/embedding runtimes must not be started here: start() may
           // create session/new, and doing it before fork/restore both duplicates
@@ -1959,7 +1691,7 @@ export class AcpProfileAdapter extends LlmAdapter {
                 {
                   kind: 'reconnect-required',
                   cause: 'load-failed',
-                  detail: redactSecretText(String(error)).slice(0, 1024),
+                  detail: redactSecretText(String(error)).slice(0, 1024) + restoreListingDetail(error),
                   ...(retryableRestoreReason(error) && {
                     disconnectedDispatchKey: interrupted.key,
                     ...(interrupted.imDisconnect && { imDisconnect: interrupted.imDisconnect }),
@@ -1975,7 +1707,15 @@ export class AcpProfileAdapter extends LlmAdapter {
           persistedRecovery = await durableSidecar.readRecoveryState(sessionKey as never)
           forceBlank = persistedRecovery?.lastUserAction === 'rebind-blank'
           const modelContextSnapshots = session?.currentModelContextSnapshots?.()
-          promptSystem = hostSystemPrompt(options)
+          const promptFilters = self.resolveHostPromptFilters(
+            sessionKey,
+            profile,
+            options.tools,
+            runtime.agentCapabilities,
+            messages,
+            modelContextSnapshots,
+          )
+          promptSystem = hostSystemPrompt(options, promptFilters.hostSystemPromptFilter)
           const previous =
             runtime.acpSessionId === undefined || self.runtimeBindings.get(runtime)?.historyContinuationSource
               ? await durableSidecar.readLatestBinding(sessionKey as never)
@@ -1991,6 +1731,8 @@ export class AcpProfileAdapter extends LlmAdapter {
                 live.sessionCapabilities?.resume == null))
           const deliveredSystem =
             forceBlank || preparingHistory ? undefined : self.deliveredHostInstructions.get(runtime)
+          const priorDeliveredContextKinds =
+            forceBlank || preparingHistory ? undefined : self.deliveredContextKinds.get(runtime)
           // A session that ACP never executed may already hold conversation:
           // another plugin answered this route, or an earlier turn failed
           // before any Agent session existed. Its first Agent session receives
@@ -2006,18 +1748,19 @@ export class AcpProfileAdapter extends LlmAdapter {
             !facts.acpReplaySeen &&
             facts.soleRequestProvider === options.provider &&
             (await durableSidecar.readLatestBinding(sessionKey as never)) === undefined
-          const promptOptions = {
-            ...(deliveredSystem === promptSystem ? {} : { system: promptSystem }),
-            ...(modelContextSnapshots === undefined ? {} : { modelContextSnapshots }),
-            ...(forceBlank || preparingHistory || undeliveredStart
-              ? { reboundAgentInstructions: options.messages }
-              : {}),
-            ...(undeliveredStart ? { undeliveredHistory: options.messages } : {}),
-            skillRoute: skillRouteForTools(options.tools),
+          const promptOptions = profilePromptOptions({
+            promptFilters,
+            deliveredSystem,
+            promptSystem,
+            modelContextSnapshots,
+            priorDeliveredContextKinds,
             imageEnabled: runtime.agentCapabilities?.promptCapabilities?.image === true,
-            ...(self.attachments === undefined ? {} : { attachments: self.attachments }),
-            signal: options.signal ?? new AbortController().signal,
-          }
+            attachments: self.attachments,
+            signal: promptSignalForPrep,
+            ...(forceBlank || preparingHistory || undeliveredStart
+              ? { replay: { kind: undeliveredStart ? 'history' : 'instructions', messages: options.messages } }
+              : {}),
+          })
           validatedPrompt = await prepareAcpPrompt(messages, promptOptions)
         } catch (error: unknown) {
           await self.releaseRuntime(runtimeKey, runtime)
@@ -2037,7 +1780,7 @@ export class AcpProfileAdapter extends LlmAdapter {
         let needsModelConfirmation = false
         const recordUnsentModelInput = async () => {
           if (
-            (managedRoute || verifiedNamed || pendingFirstOptions || retries.length) &&
+            (managedRoute || verifiedNamed || pendingFirstOptions || retrying) &&
             admissionProof &&
             originalInputSeq !== undefined &&
             !options.signal?.aborted
@@ -2124,6 +1867,7 @@ export class AcpProfileAdapter extends LlmAdapter {
             code: 'ACP_RECOVERY_REQUIRED',
           })
         }
+        if (switching && !binding) throw managedModelUnavailable()
         bindingForModeRestore = binding
         if (binding === undefined) self.sessionControls.forget(sessionKey)
         const currentFingerprint = await self.launchFingerprint(profile)
@@ -2214,6 +1958,7 @@ export class AcpProfileAdapter extends LlmAdapter {
               capabilities.loadSession !== true &&
               capabilities.sessionCapabilities?.resume == null)
           const pendingHistory = binding.committedPromptOrdinal === 0 && binding.historyContinuationSource !== undefined
+          if (switching && (coldWithoutRestore || pendingHistory)) throw managedModelUnavailable()
           if (coldWithoutRestore || pendingHistory) {
             const original = binding
             const proof = admissionProof
@@ -2271,10 +2016,9 @@ export class AcpProfileAdapter extends LlmAdapter {
               !proof ||
               proof.startSeq < original.dshCommittedSeq ||
               interruptedDispatchKey ||
-              retries.length ||
+              retrying ||
               session?.facts.soleRequestProvider !== options.provider ||
               (!hasIm && !messages.some((m) => m.source.kind === 'user')) ||
-              runtime.cancelledSessionRefreshPending ||
               runtime.hasPendingHostCalls?.() ||
               runtime.hasRetainedHostFeedback?.() ||
               runtime.hasUncommittedHostFeedback?.() ||
@@ -2304,7 +2048,8 @@ export class AcpProfileAdapter extends LlmAdapter {
               })
               self.sessionControls.advanceBinding(sessionKey, original, binding)
             } else if (runtime.acpSessionId !== binding.agentSessionId) {
-              await self.recovery.restoreBinding(sessionKey, runtime, binding, options.signal)
+              const restoreMethod = await self.recovery.restoreBinding(sessionKey, runtime, binding, options.signal)
+              if (restoreMethod !== 'reused') coldRestoredBinding = true
             }
             const destination = binding
             self.runtimeBindings.set(runtime, destination)
@@ -2346,45 +2091,25 @@ export class AcpProfileAdapter extends LlmAdapter {
             try {
               const original = binding
               await setupOriginal(
-                (signal) =>
-                  self.recovery.restoreBinding(
+                async (signal) => {
+                  const restoreMethod = await self.recovery.restoreBinding(
                     sessionKey,
                     runtime,
                     original,
                     signal,
-                    managedRoute ||
-                      verifiedNamed ||
-                      pendingFirstOptions ||
-                      (original.committedPromptOrdinal === 0 &&
-                        hasDelegatedModePolicy(self.hostRoot, session, self.profileId))
-                      ? { requireFreshConfig: true }
-                      : undefined,
-                  ),
+                    managedRoute || verifiedNamed || pendingFirstOptions ? { requireFreshConfig: true } : undefined,
+                  )
+                  if (restoreMethod !== 'reused') coldRestoredBinding = true
+                },
                 () => interruptedDispatchKey !== undefined,
               )
               reconnectLifetime?.signal.throwIfAborted()
               if (interruptedDispatchKey !== undefined && runtime.acpSessionId !== binding.agentSessionId)
                 throw new Error('The Agent did not restore the original session ID')
             } catch (error: unknown) {
-              const cancelledRefreshPending = runtime.cancelledSessionRefreshPending === true
-              if (
-                (error instanceof AcpSessionRefreshRetryError || error instanceof AcpSessionRefreshAbortedError) &&
-                cancelledRefreshPending
-              ) {
-                // The previous prompt has a confirmed cancelled terminal and its
-                // result is already settled. Keep the original binding/runtime
-                // marker so a later user request can retry session/load without
-                // creating a recovery gate or dispatching this prompt.
-                retainCancelledRuntimeForRefreshRetry = true
-                throw LlmError.fromFailure({ message: error.message, code: error.code }, { cause: error })
-              }
-              if (options.signal?.aborted === true && cancelledRefreshPending) {
-                retainCancelledRuntimeForRefreshRetry = true
-                throw abortReason(options.signal)
-              }
               if (reconnectLifetime?.signal.aborted || self.runtimes.get(runtimeKey) !== runtime) throw error
               await self.releaseRuntime(runtimeKey, runtime)
-              const detail = `ACP session restore failed: ${error instanceof Error ? error.message : String(error)}`
+              const detail = `ACP session restore failed: ${error instanceof Error ? error.message : String(error)}${restoreListingDetail(error)}`
               if (interruptedDispatchKey !== undefined && options.signal?.aborted) throw abortReason(options.signal)
               const recovery = classifyRestoreFailure(error, binding.agentSessionId)
               const retryHint =
@@ -2639,7 +2364,8 @@ export class AcpProfileAdapter extends LlmAdapter {
           // missing executable/login/session creation does not poison recovery.
           if (!forked) {
             try {
-              await runtime.start(options.signal)
+              await runtime.start(options.signal, selection.kind === 'declared-model' ? selection.value : undefined)
+              createdFreshSession = true
             } catch (error: unknown) {
               // Session setup (including MCP capability validation) failed
               // before session/new. Reclaim the initialized connection so an
@@ -2739,29 +2465,53 @@ export class AcpProfileAdapter extends LlmAdapter {
         // dispatch WAL: a rejected or unconfirmed change must cause zero WAL and
         // zero prompt, never a silent request with a different model/effort.
         const restoreSavedMode =
-          !pendingFirstOptions && self.sessionControls.needsModeRestore(sessionKey, bindingForModeRestore)
+          !pendingFirstOptions &&
+          (await self.sessionControls.shouldRestoreConfirmedMode(
+            sessionKey,
+            bindingForModeRestore,
+            coldRestoredBinding,
+          ))
         let managedDispatch: ManagedDispatchReceipt | undefined
         let verifyDispatchModel: (() => void) | undefined
         let verifyFirstOptions: (() => void) | undefined
-        let verifyMemberMode: (() => void) | undefined
         try {
           if (!managedRoute) {
             const bound = self.runtimeBindings.get(runtime)
-            if (verifiedNamed) {
-              if (
-                !bound ||
-                bound.agentSessionId !== runtime.acpSessionId ||
-                !sameSwitchableAgent(bound.agent.name, runtime.agentInfo?.name, profile)
+            const originalControl = confirmedModelControl(runtime.configOptions)
+            const rewriting =
+              verifiedNamed &&
+              (bound?.committedPromptOrdinal ?? 0) > 0 &&
+              acpModelConfigOption(runtime.configOptions)?.currentValue !== selection.value
+            const switchMatches = () => {
+              const current = confirmedModelControl(runtime.configOptions)
+              return (
+                !!bound &&
+                !!current &&
+                current.id === originalControl?.id &&
+                runtime.agentCapabilities?.loadSession === true &&
+                sameSwitchableAgent(bound.agent.name, runtime.agentInfo?.name) &&
+                confirmedSwitch?.matches(
+                  session?.identity ?? session,
+                  admissionProof,
+                  JSON.stringify([modeIntentBindingKey(bound), current.id]),
+                  options,
+                )
               )
-                throw managedModelUnavailable()
+            }
+            if (verifiedNamed) {
+              if (!bound || bound.agentSessionId !== runtime.acpSessionId) throw managedModelUnavailable()
               const key = modeIntentBindingKey(bound)
               const ordinal = bound.committedPromptOrdinal
-              const mismatch =
-                ordinal > 0 && acpModelConfigOption(runtime.configOptions)?.currentValue !== selection.value
-              if (mismatch) {
+
+              if (
+                (switching && !switchMatches()) ||
+                ((rewriting || hasPeerIdentity(bound.agent.name)) &&
+                  !sameSwitchableAgent(bound.agent.name, runtime.agentInfo?.name))
+              )
+                throw managedModelUnavailable()
+              if (rewriting && !switching) {
                 needsModelConfirmation = confirmedSwitch?.kind === 'continuation'
-                if (!confirmedSwitch?.matches(session?.identity ?? session, admissionProof, key, options))
-                  throw managedModelUnavailable()
+                if (!switchMatches()) throw managedModelUnavailable()
                 if (
                   needsModelConfirmation &&
                   !(confirmedRetry
@@ -2791,6 +2541,7 @@ export class AcpProfileAdapter extends LlmAdapter {
                 if (
                   runtime.acpSessionId !== sessionId ||
                   self.runtimeBindings.get(runtime) !== bound ||
+                  ((switching || rewriting) && !switchMatches()) ||
                   (confirmedRetry &&
                     (!bound || !confirmedRetry(modeIntentBindingKey(bound), bound.committedPromptOrdinal))) ||
                   acpModelConfigOption(runtime.configOptions)?.currentValue !== selection.value
@@ -2807,14 +2558,20 @@ export class AcpProfileAdapter extends LlmAdapter {
             // If it disappeared from the Agent's supported choices, keep the
             // live controls available and send no prompt under a different mode.
             retainHealthyRuntimeAfterNotDispatched = true
-            if (!(await self.sessionControls.restoreConfirmedUserMode(sessionKey, runtime, bindingForModeRestore!)))
+            if (
+              !(await self.sessionControls.restoreConfirmedUserMode(
+                sessionKey,
+                runtime,
+                bindingForModeRestore!,
+                coldRestoredBinding,
+              ))
+            )
               throw memberModeError(hostLocale(self.hostRoot), 'restoreUnsupported')
           }
           if (managedRoute) {
             managedDispatch = await verifyManagedDispatch({
               sidecar: durableSidecar,
               sessionId: sessionKey,
-              profile,
               runtime,
               bindingOf: (peer) => self.runtimeBindings.get(peer),
               eligible: () => session?.managedModelRoute?.(options.provider) === true,
@@ -2832,7 +2589,12 @@ export class AcpProfileAdapter extends LlmAdapter {
               !session?.firstTurnAcpRoute?.(options.provider)
             )
               throw preselectionUnavailable()
-            const verify = await confirmFirstTurnOptions(runtime, pendingFirstOptions, generation.id, options.signal)
+            const verify = await confirmFirstTurnOptions(
+              runtime,
+              pendingFirstOptions,
+              (saved) => self.matchesGeneration(generation, saved),
+              options.signal,
+            )
             const confirmedBinding = bindingForModeRestore
             verifyFirstOptions = () => {
               try {
@@ -2855,21 +2617,33 @@ export class AcpProfileAdapter extends LlmAdapter {
             }
           }
           if (
-            !forceBlank &&
-            bindingForModeRestore?.committedPromptOrdinal === 0 &&
-            session?.header?.origin === 'subagent'
+            createdFreshSession &&
+            bindingForModeRestore !== undefined &&
+            session?.header?.origin !== 'subagent' &&
+            !hasExplicitModePreselection(runtime, pendingFirstOptions)
           ) {
-            verifyMemberMode = await self.confirmDelegatedMemberMode(
-              sessionKey,
-              session,
-              generation.id,
-              runtime,
-              bindingForModeRestore,
-              () => {
-                retainHealthyRuntimeAfterNotDispatched = true
-              },
-              options.signal,
-            )
+            const defaultMode = preferredDefaultModeWrite(runtime, effectiveRuntimeOf(self.profileId, profile))
+            if (
+              defaultMode !== undefined &&
+              !(await self.sessionControls.hasConfirmedMode(sessionKey, bindingForModeRestore))
+            ) {
+              let defaultModeActive = confirmsAgentOption(runtime, defaultMode)
+              if (!defaultModeActive) {
+                try {
+                  await confirmSessionOptions(runtime, [defaultMode], options.signal)
+                  defaultModeActive = true
+                } catch (defaultModeError: unknown) {
+                  if (options.signal?.aborted) throw defaultModeError
+                  self.log?.(
+                    `dsh-acp: preferred default mode ${JSON.stringify(defaultMode)} could not be applied (${defaultModeError instanceof Error ? defaultModeError.message : String(defaultModeError)})`,
+                    { operation: 'session-mode' },
+                  )
+                }
+              }
+              if (defaultModeActive) {
+                await self.sessionControls.rememberDefaultMode(sessionKey, runtime, defaultMode, bindingForModeRestore)
+              }
+            }
           }
           await self.persistRuntimeSnapshot(sessionKey, runtime)
         } catch (error: unknown) {
@@ -2899,13 +2673,7 @@ export class AcpProfileAdapter extends LlmAdapter {
           // Keep the verified session and its model choices available when only
           // the attachment is unsupported. The original input is still unsent.
           try {
-            assertManagedModelImageInput(
-              managedDispatch.binding,
-              profile,
-              managedDispatch.target,
-              runtime.agentCapabilities?.promptCapabilities?.image,
-              prompt,
-            )
+            assertManagedModelImageInput(runtime.agentCapabilities?.promptCapabilities?.image, prompt)
           } catch (error) {
             retainHealthyRuntimeAfterNotDispatched = true
             await recordUnsentModelInput()
@@ -2918,6 +2686,7 @@ export class AcpProfileAdapter extends LlmAdapter {
           if (imFence && !imProof?.(imFence)) throw new AcpPromptNotDispatchedError(options.signal?.aborted === true)
         }
         if (references) await references.checkAudience(options.signal)
+        assertAdmissionCurrent()
         verifyTransferLocation()
         verifyHistoryTarget?.()
         verifyImContinuation()
@@ -2988,7 +2757,12 @@ export class AcpProfileAdapter extends LlmAdapter {
           session,
           bindingSettlementTarget,
           runtime,
-          captureSnapshot: () => runtimeControlsSnapshot(runtime, self.launchIdentity(profile)),
+          captureSnapshot: () =>
+            runtimeControlsSnapshot(runtime, self.launchIdentity(profile), {
+              profileId: self.profileId,
+              profile,
+              cwd: session?.workingDirectory ?? session?.header?.cwd,
+            }),
           log: self.log,
           consumeFirstTurn: () => {
             if (firstTurnDraft) {
@@ -3009,91 +2783,30 @@ export class AcpProfileAdapter extends LlmAdapter {
             ),
         })
         const queue: StreamChunk[] = []
-        let currentAnchor = admissionProof?.anchorMessageId ?? `prompt:${dispatchKey}`
-        let activityIndexOffset = 0
-        const profileKind = effectiveRuntimeOf(self.profileId, profile) ?? self.profileId
+        let evidence = turnEvidence(
+          admissionProof?.anchorMessageId ?? `prompt:${dispatchKey}`,
+          0,
+          remoteCancellationHook,
+          true,
+        )
+        const profileKind = effectiveRuntimeOf(self.profileId, profile) ?? 'generic'
         let wake: (() => void) | undefined
         let done = false
         let failure: unknown
-        let cancelledRuntimeRetirement: Promise<void> | undefined
-        let visibleContentEmitted = false
         const blockedReasons = new Set<string>()
-        // ACP has no final-vs-progress text marker. For the observed Devin
-        // preamble-only failure, retain ordering evidence rather than guessing
-        // from prose. A late terminal patch must not invalidate a reply sent
-        // after the tool was first observed.
-        let responseObservationSeq = 0
-        const lastVisibleResponseByAnchor = new Map<string, number>()
-        const deliveredHostConclusionByAnchor = new Map<string, number>()
-        const noteVisibleResponse = (observation: { anchor: string; seq: number }): void => {
-          visibleContentEmitted = true
-          lastVisibleResponseByAnchor.set(observation.anchor, observation.seq)
-        }
         const pushChunk = (chunk: StreamChunk): void => {
           queue.push(chunk)
           wake?.()
           wake = undefined
         }
-        const reply = new ReplySegments(contentOffset, pushChunk)
-        const emitAgentContent = async (
-          content: acp.ContentBlock,
-          observation: { anchor: string; seq: number },
-          messageId?: string | null,
-        ): Promise<void> => {
-          if (content.type === 'text') {
-            // DSH treats whitespace-only assistant content as non-visible. Keep
-            // the same terminal-response rule here so formatting whitespace
-            // cannot mask ACP_NO_VISIBLE_RESPONSE.
-            if (content.text.trim().length > 0) noteVisibleResponse(observation)
-            reply.text(content.text, messageId)
-            return
-          }
-          if (content.type === 'image' && self.attachments?.saveImages !== undefined) {
-            try {
-              const [attachment] = await admitEncodedImages(self.attachments as AttachmentStore, [
-                {
-                  mediaType: content.mimeType as ImageMediaType,
-                  data: content.data,
-                },
-              ])
-              if (attachment === undefined) throw new Error('attachment store returned no image reference')
-              reply.image(attachment)
-              noteVisibleResponse(observation)
-              return
-            } catch {
-              // Invalid/unsupported image bytes and storage failures remain
-              // visible without exposing the raw base64 payload.
-            }
-          }
-          reply.fallback(content)
-          noteVisibleResponse(observation)
-        }
-        const writeUnsupportedChunkAudit = async (): Promise<void> => {
-          const data = reply.degradation
-          if (data === undefined || self.sidecar === undefined) return
-          try {
-            await self.sidecar.append(sessionKey as never, { kind: 'degradation', data })
-          } catch {
-            /* best effort: audit failure never changes the prompt outcome */
-          }
-        }
-        // Attachment admission is asynchronous while ACP notifications are not.
-        // Serialize all assistant chunks through one tail so text/image/text
-        // cannot be reordered by image validation or storage latency.
-        let contentDeliveryTail = Promise.resolve()
-        const scheduleContent = (task: () => void | Promise<void>): void => {
-          contentDeliveryTail = contentDeliveryTail.then(async () => {
-            await task()
-          })
-        }
+        const delivery = turnContent(contentOffset, pushChunk, sessionKey, self.attachments, self.sidecar)
+        const { reply, emitAgentContent, scheduleContent, writeUnsupportedChunkAudit } = delivery
         const managedTurn = managedDispatch
           ? new ManagedModelTurnObservation(managedDispatch.target, managedDispatch.binding.agentSessionId)
           : undefined
         const activities = turnActivities({
           sessionId: sessionKey,
           profileId: self.profileId,
-          profile,
-          profileKind,
           runtime,
           storage: durableSidecar,
           terminalOutcomes: self.terminalOutcomes.get(runtime),
@@ -3103,8 +2816,7 @@ export class AcpProfileAdapter extends LlmAdapter {
           reply,
           scheduleContent,
           emitAgentContent,
-          owner: () => ({ anchor: currentAnchor, offset: activityIndexOffset }),
-          observe: () => ({ anchor: currentAnchor, seq: ++responseObservationSeq }),
+          owner: () => ({ anchor: evidence.currentAnchor, offset: evidence.offset }),
         })
         stopWatchingTerminalOutcomes = activities.stopWatchingTerminalOutcomes
         // Interrupt only the ACP execution. The native turn remains alive and
@@ -3129,24 +2841,14 @@ export class AcpProfileAdapter extends LlmAdapter {
         let interruptedForInput = false
         let changedWorkingDirectory: string | undefined
         let remoteSettled = false
-        let steeringInstructionsPending = false
-        let hostInstructionOutcome: 'pending' | 'succeeded' | 'failed' = 'pending'
-        const updateDeliveredHostInstructions = (): void => {
-          if (
-            hostInstructionOutcome === 'succeeded' &&
-            !steeringInstructionsPending &&
-            !promptSignal.aborted &&
-            promptSystem !== undefined
-          )
-            self.deliveredHostInstructions.set(runtime, promptSystem)
-          else self.deliveredHostInstructions.delete(runtime)
-        }
-        let teammateReportEligible = true
-        let teammateReportConfirmed = false
-        let turnConclusionEligible = true
-        let turnConclusionConfirmed = false
-        let successfulToolResultEligible = true
-        let successfulToolResultConfirmed = false
+        const instructions = new PromptInstructions(
+          runtime,
+          promptSignal,
+          self.deliveredHostInstructions,
+          self.deliveredContextKinds,
+          promptSystem,
+          validatedPrompt.deliveredContextKinds,
+        )
         handoff.cancel = () => {
           inputAbort.abort(new Error('ACP stream consumer ended'))
         }
@@ -3175,14 +2877,9 @@ export class AcpProfileAdapter extends LlmAdapter {
           if (!remoteSettled && !promptSignal.aborted)
             directoryAbort.abort(new Error('ACP interrupted for a working-directory handoff'))
         })
-        const reviewModel = () => acpModelConfigOption(runtime.configOptions)?.currentValue
-        const taskInput = (inputs: readonly UserMessage[]) =>
-          approvalReviewInput(inputs, reviewModel, () =>
-            self.approvalReview?.enabled
-              ? self.reviewIntents?.capture(sessionKey, session?.identity ?? session, inputs)
-              : undefined,
-          )
-        let reviewInput = taskInput(messages)
+        // Skill discovery and capability negotiation determine which tools were exposed.
+        // Keep this identity across steers so a same-name replacement retires the prompt.
+        const toolDirectoryKey = self.mcpKey?.(sessionKey, options.tools, runtime.agentCapabilities)
         handoff.resume = async (nextOptions) => {
           let nextProof: CurrentStepProof | undefined
           let nextMessages: readonly UserMessage[]
@@ -3196,20 +2893,37 @@ export class AcpProfileAdapter extends LlmAdapter {
             if (nextProof?.turn !== admissionProof?.turn) return false
             steeringReferences = admitAcpInput(self.hostRoot, sessionKey, nextMessages)
             const modelContextSnapshots = session?.currentModelContextSnapshots?.()
-            nextSystem = hostSystemPrompt(nextOptions)
-            nextPrompt = await prepareAcpPrompt(nextMessages, {
-              ...(promptSystem === nextSystem ? {} : { system: nextSystem }),
-              ...(modelContextSnapshots === undefined ? {} : { modelContextSnapshots }),
-              skillRoute: skillRouteForTools(nextOptions.tools),
-              imageEnabled: runtime.agentCapabilities?.promptCapabilities?.image === true,
-              ...(self.attachments === undefined ? {} : { attachments: self.attachments }),
-              signal: promptSignal,
-            })
+            await self.probeSessionSkills(sessionKey, profile, runtimeCwd, promptSignal)
+            if (toolDirectoryKey !== self.mcpKey?.(sessionKey, nextOptions.tools, runtime.agentCapabilities))
+              return false
+            const nextFilters = self.resolveHostPromptFilters(
+              sessionKey,
+              profile,
+              nextOptions.tools,
+              runtime.agentCapabilities,
+              nextMessages,
+              modelContextSnapshots,
+            )
+            nextSystem = hostSystemPrompt(nextOptions, nextFilters.hostSystemPromptFilter)
+            const priorDeliveredContextKinds = self.deliveredContextKinds.get(runtime)
+            nextPrompt = await prepareAcpPrompt(
+              nextMessages,
+              profilePromptOptions({
+                promptFilters: nextFilters,
+                deliveredSystem: instructions.system,
+                promptSystem: nextSystem,
+                modelContextSnapshots,
+                priorDeliveredContextKinds,
+                imageEnabled: runtime.agentCapabilities?.promptCapabilities?.image === true,
+                attachments: self.attachments,
+                signal: promptSignal,
+              }),
+            )
             if (remoteSettled || runtime.canSteer !== true || runtime.steer === undefined) return false
             // Finish notifications already admitted before the steering request.
             // Agents may emit new tools before acknowledging injection, so the
             // request boundary, rather than its response, owns their projection.
-            await contentDeliveryTail
+            await delivery.drain()
             if (steeringReferences && !remoteSettled) await steeringReferences.checkAudience(nextOptions.signal)
             if (remoteSettled) return false
           } catch (error) {
@@ -3218,69 +2932,33 @@ export class AcpProfileAdapter extends LlmAdapter {
           let restoreProjection: (() => void) | undefined
           let missingDirectory: LlmError | undefined
           const applyProjectionAtDispatch = (): void => {
+            assertAdmissionCurrent(true)
+            if (promptSignal.aborted || nextOptions.signal?.aborted) throw new AcpPromptNotDispatchedError(true)
             if (steeringReferences && !steeringReferences.actorsAllowed()) throw new AcpPromptNotDispatchedError()
             missingDirectory = self.unavailableLocalWorkingDirectory(runtimeCwd)
             if (missingDirectory) throw missingDirectory
             verifyDispatchModel?.()
             if (managedDispatch) {
-              assertManagedModelImageInput(
-                managedDispatch.binding,
-                profile,
-                managedDispatch.target,
-                runtime.agentCapabilities?.promptCapabilities?.image,
-                nextPrompt.content,
-              )
+              assertManagedModelImageInput(runtime.agentCapabilities?.promptCapabilities?.image, nextPrompt.content)
             }
             // The original prompt can still report completed tools while the
             // connection waits to dispatch steering. Save its facts here.
-            const previousAnchor = currentAnchor
-            const previousReviewInput = reviewInput
-            const previousOffset = activityIndexOffset
-            const previousReportEligible = teammateReportEligible
-            const previousReportConfirmed = teammateReportConfirmed
-            const previousTurnConclusionEligible = turnConclusionEligible
-            const previousTurnConclusionConfirmed = turnConclusionConfirmed
-            const previousSuccessfulToolResultEligible = successfulToolResultEligible
-            const previousSuccessfulToolResultConfirmed = successfulToolResultConfirmed
-            const previousRemoteCancellationHook = remoteCancellationHook
-            const previousSystem = promptSystem
+            const previous = evidence
             const restoreSegment = reply.holdSteeringBoundary()
-            restoreProjection = (): void => {
-              promptSystem = previousSystem
-              steeringInstructionsPending = false
-              updateDeliveredHostInstructions()
-              remoteCancellationHook = previousRemoteCancellationHook
-              currentAnchor = previousAnchor
-              reviewInput = previousReviewInput
-              activityIndexOffset = previousOffset
-              teammateReportEligible = previousReportEligible
-              teammateReportConfirmed = previousReportConfirmed
-              turnConclusionEligible = previousTurnConclusionEligible
-              turnConclusionConfirmed = previousTurnConclusionConfirmed
-              successfulToolResultEligible = previousSuccessfulToolResultEligible
-              successfulToolResultConfirmed = previousSuccessfulToolResultConfirmed
+            restoreProjection = () => {
+              instructions.rollback()
+              evidence = previous
               restoreSegment()
             }
-            // Dispatch owns output projection, but only the ACK establishes
-            // whether the Agent accepted these replacement instructions.
-            steeringInstructionsPending = true
-            self.deliveredHostInstructions.delete(runtime)
-            remoteCancellationHook = captureRemoteCancellationHook(nextProof)
-            currentAnchor = nextProof!.anchorMessageId
-            reviewInput = taskInput(nextMessages)
-            // A pending pull may contain the old segment's final text. It will
-            // occupy a block in the next native reply before injected output.
-            activityIndexOffset = Math.min(
+            instructions.dispatch()
+            const hook = captureRemoteCancellationHook(nextProof)
+            // A pending pull can still contain the old segment's final text.
+            const offset = Math.min(
               reply.position,
               handoff.pendingIndex ?? reply.position,
               ...queue.flatMap((chunk) => ('index' in chunk ? [chunk.index] : [])),
             )
-            teammateReportEligible = false
-            teammateReportConfirmed = false
-            turnConclusionEligible = false
-            turnConclusionConfirmed = false
-            successfulToolResultEligible = false
-            successfulToolResultConfirmed = false
+            evidence = turnEvidence(nextProof!.anchorMessageId, offset, hook, false)
           }
           let result: 'injected' | 'promptRequired'
           try {
@@ -3292,37 +2970,23 @@ export class AcpProfileAdapter extends LlmAdapter {
             const remoteRequestSent = !(error instanceof AcpSteeringRequestError) || error.remoteRequestSent
             if (!remoteRequestSent) restoreProjection?.()
             else {
-              hostInstructionOutcome = 'failed'
-              updateDeliveredHostInstructions()
+              instructions.settle(false)
             }
             throw new SteeringFailure(missingDirectory ?? error, remoteRequestSent)
           }
           if (result === 'injected' && restoreProjection === undefined) {
-            hostInstructionOutcome = 'failed'
-            updateDeliveredHostInstructions()
+            instructions.settle(false)
             throw new SteeringFailure(new Error('ACP steering runtime did not confirm its dispatch boundary'), true)
           }
           if (result !== 'injected') {
             restoreProjection?.()
             return false
           }
-          promptSystem = nextSystem
-          steeringInstructionsPending = false
-          // The old prompt may have completed while this ACK was in flight.
-          // Its settlement never waits for the steering response.
-          updateDeliveredHostInstructions()
+          instructions.acknowledge(nextSystem, nextPrompt.deliveredContextKinds)
           // A racing later insertion gets its own native admission boundary.
           stopWatchingInput?.()
           stopWatchingInput = watchInput()
           return true
-        }
-        // This callback is host-owned evidence from a completed native send_message.
-        // Steering a newly admitted request disables the evidence for this prompt.
-        const noteDeliveredHostConclusion = (): void => {
-          // Callback signatures carry no anchor. Only the original admitted
-          // anchor, before steering disables eligibility, is provable here.
-          if (admissionProof?.anchorMessageId === currentAnchor)
-            deliveredHostConclusionByAnchor.set(currentAnchor, ++responseObservationSeq)
         }
         // Some CLIs clear their connection state as soon as the process exits.
         const originalBinding = self.runtimeBindings.get(runtime)
@@ -3348,26 +3012,17 @@ export class AcpProfileAdapter extends LlmAdapter {
           activities.onUpdate,
           promptSignal,
           () => {
-            if (teammateReportEligible) {
-              teammateReportConfirmed = true
-              noteDeliveredHostConclusion()
+            if (evidence.original) {
+              evidence.turnConclusionConfirmed = true
             }
           },
           () => {
-            if (turnConclusionEligible) {
-              turnConclusionConfirmed = true
-              noteDeliveredHostConclusion()
-            }
-          },
-          () => {
-            if (successfulToolResultEligible) {
-              successfulToolResultConfirmed = true
+            if (evidence.original) {
+              evidence.successfulToolResultConfirmed = true
             }
           },
           {
             onDelegationBlocked,
-            onReviewReply: activities.reviewReply,
-            ...(approvalReviewAgent(self.profileId, profile) !== undefined ? { reviewInput: () => reviewInput } : {}),
             projection: validatedPrompt.projection,
             hostBodySignal,
             ...(references && {
@@ -3385,74 +3040,33 @@ export class AcpProfileAdapter extends LlmAdapter {
                 }
               },
             }),
-            ...(self.executionHost() === 'local' ||
-            references ||
-            verifyDispatchModel ||
-            verifyFirstOptions ||
-            verifyMemberMode ||
-            imFence ||
-            launchScopes.length ||
-            transferring ||
-            verifiedLaunch ||
-            verifyHistoryTarget
-              ? {
-                  beforeDispatch: () => {
-                    if (references && !references.actorsAllowed()) throw new AcpPromptNotDispatchedError()
-                    self.assertLocalWorkingDirectory(runtimeCwd, true)
-                    if (verifiedLaunch) {
-                      const latest = self.readConfig()
-                      if (
-                        !latest ||
-                        !acpLaunchFingerprintsCompatible(
-                          verifiedLaunch.launchFingerprint,
-                          self.launchFingerprint(latest),
-                        )
-                      )
-                        throw new AcpPromptNotDispatchedError(false, 'agent-settings')
-                    }
-                    verifyHistoryTarget?.()
-                    verifyTransferLocation(true)
-                    verifyImContinuation()
-                    verifyDispatchModel?.()
-                    verifyFirstOptions?.()
-                    try {
-                      verifyMemberMode?.()
-                    } catch {
-                      throw new AcpPromptNotDispatchedError(options.signal?.aborted === true, 'agent-settings')
-                    }
-                  },
-                }
-              : {}),
+            beforeDispatch: () => {
+              assertAdmissionCurrent(true)
+              if (references && !references.actorsAllowed()) throw new AcpPromptNotDispatchedError()
+              self.assertLocalWorkingDirectory(runtimeCwd, true)
+              if (verifiedLaunch) {
+                const latest = self.readConfig()
+                if (
+                  !latest ||
+                  !acpLaunchFingerprintsCompatible(verifiedLaunch.launchFingerprint, self.launchFingerprint(latest))
+                )
+                  throw new AcpPromptNotDispatchedError(false, 'agent-settings')
+              }
+              verifyHistoryTarget?.()
+              verifyTransferLocation(true)
+              verifyImContinuation()
+              verifyDispatchModel?.()
+              verifyFirstOptions?.()
+            },
           },
         )
         self.controlsChanged?.(sessionKey)
-        const waitForKnownTerminalSettlement = async (): Promise<void> => {
-          try {
-            await self.continuity.settlements.wait(sessionKey, terminalSettlementSignal)
-            if (terminalSettlementSignal.aborted) throw abortReason(terminalSettlementSignal)
-          } catch (error) {
-            // Record only an error proven to come from this local waiter. A
-            // remote prompt can independently reject with the same signal's
-            // reason, and must still propagate as a provider failure.
-            if (terminalSettlementSignal.aborted && error === abortReason(terminalSettlementSignal))
-              handoff.localSettlementAbortReason = error
-            throw error
-          }
-        }
-        const settleKnownRemoteTerminalAndWait = async (): Promise<AcpBindingData | undefined> => {
-          const settling = terminalSettlement.settle()
-          try {
-            // Let the first short, foreground local batch finish even when the
-            // remote prompt was cancelled. Only a retained background retry is
-            // a cancellable wait; a successful known-terminal settle must land
-            // before the aborted consumer returns.
-            return await settling
-          } catch (error) {
-            if (!(error instanceof AcpLocalSettlementError)) throw error
-            await waitForKnownTerminalSettlement()
-            return terminalSettlement.committed()
-          }
-        }
+        const { waitForKnownTerminalSettlement, settleKnownRemoteTerminalAndWait } = knownTerminalSettlement({
+          terminalSettlement,
+          wait: (signal) => self.continuity.settlements.wait(sessionKey, signal),
+          signal: terminalSettlementSignal,
+          handoff,
+        })
         const handlePromptResponse = async (
           response: acp.PromptResponse,
           settlementAlreadyComplete = false,
@@ -3460,19 +3074,19 @@ export class AcpProfileAdapter extends LlmAdapter {
           remoteSettled = true
           stopWatchingInput?.()
           if (response.stopReason !== 'end_turn' || promptSignal.aborted) {
-            hostInstructionOutcome = 'failed'
-            updateDeliveredHostInstructions()
+            instructions.settle(false)
           }
-          if (response.stopReason === 'cancelled')
-            self.sessionControls.markConfirmedUserModeForRestore(sessionKey, runtime)
           const confirmedRemoteCancellation =
             response.stopReason === 'cancelled' &&
             options.signal?.aborted !== true &&
             !promptSignal.aborted &&
             !interruptedForInput
           try {
-            await contentDeliveryTail
-            activities.finishExternalDelegations()
+            if (response.stopReason === 'cancelled')
+              self.sessionControls.markCancelledMode(sessionKey, runtime, self.runtimeBindings.get(runtime))
+            if (response.stopReason === 'end_turn')
+              await self.sessionControls.syncCompletedTurnMode(sessionKey, runtime, self.runtimeBindings.get(runtime))
+            await delivery.drain()
             if (historyNotice)
               activities.scheduleActivity({
                 activityId: 'history-continuation',
@@ -3529,98 +3143,19 @@ export class AcpProfileAdapter extends LlmAdapter {
                 terminalSettlementSignal,
               )
             }
-            const projectAfterFinish = async (): Promise<void> => {
-              if (
-                activities.externalDelegations.length === 0 ||
-                committedBinding === undefined ||
-                self.projectExternalDelegation === undefined
-              )
-                return
-              const binding = committedBinding
-              const projectBatch: Parameters<NonNullable<typeof self.projectExternalDelegation>>[0] = async (
-                project,
-              ) => {
-                for (const delegation of activities.externalDelegations) {
-                  try {
-                    const childSessionId = await project(delegation, {
-                      profileId: self.profileId,
-                      bindingGeneration: binding.generation,
-                      rootAcpSessionId: binding.agentSessionId,
-                      parentDshSessionId: sessionKey,
-                      // Child transcript metadata retains the immutable parent project.
-                      parentCwd: self.canonicalCwd(session?.header?.cwd),
-                      ...(session?.header?.delegationDepth === undefined
-                        ? {}
-                        : { parentDelegationDepth: session.header.delegationDepth }),
-                    })
-                    if (childSessionId !== undefined) {
-                      activities.scheduleActivity({
-                        activityId: `delegated-record:${delegation.vendorDelegationKey}`,
-                        kind: 'delegated',
-                        status: 'completed',
-                        presentation: delegation.label,
-                        rawDetail: activityRawDetail({
-                          projectedChildSessionId: childSessionId,
-                          resultCompleteness: delegation.result.completeness,
-                          ...(delegation.sourceToolCallId === undefined
-                            ? {}
-                            : { sourceToolCallId: delegation.sourceToolCallId }),
-                        }),
-                      })
-                    }
-                  } catch (error) {
-                    activities.scheduleActivity({
-                      activityId: `delegated-record:${delegation.vendorDelegationKey}`,
-                      kind: 'delegated',
-                      status: 'failed',
-                      presentation: delegation.label,
-                      rawDetail: activityRawDetail({
-                        projection: 'unavailable',
-                        reason: error instanceof Error ? error.message : String(error),
-                        ...(delegation.sourceToolCallId === undefined
-                          ? {}
-                          : { sourceToolCallId: delegation.sourceToolCallId }),
-                      }),
-                    })
-                  }
-                }
-                await activities.written()
-              }
-              try {
-                await self.projectExternalDelegation(projectBatch)
-              } catch (error) {
-                // An unavailable owner records the same per-child failure without using persistence.
-                await projectBatch(async () => {
-                  throw error
-                })
-              }
-            }
-            let committedActivitySeq = 0
-            if (typeof durableSidecar.activityHead === 'function') {
-              try {
-                committedActivitySeq = await durableSidecar.activityHead(sessionKey as never)
-              } catch {
-                // Activity is a presentation partition. A broken activity head
-                // must not turn a successfully settled ACP prompt into an
-                // outcome-unknown recovery gate.
-                try {
-                  await durableSidecar.append(sessionKey as never, {
-                    kind: 'degradation',
-                    data: {
-                      code: 'activity-head-unavailable',
-                      items: [{ type: 'activity-head', reason: 'activity cursor could not be read at turn finish' }],
-                      keptPreviewChars: 0,
-                      truncated: false,
-                    },
-                  })
-                } catch {
-                  /* best effort diagnostic */
-                }
-              }
-            }
+            const projectAfterFinish = externalProjection(
+              activities,
+              committedBinding,
+              self.projectExternalDelegation,
+              self.profileId,
+              sessionKey,
+              session,
+              () => self.canonicalCwd(session?.header?.cwd),
+            )
+            const committedActivitySeq = await delivery.activityHead(durableSidecar)
             await writeUnsupportedChunkAudit()
             const receiptAnchor = admissionProof?.anchorMessageId
-            const anchored = receiptAnchor !== undefined && receiptAnchor === currentAnchor
+            const anchored = receiptAnchor !== undefined && receiptAnchor === evidence.currentAnchor
             const imDelivery =
               anchored && originalImKey ? captureImDisconnect(self.hostRoot, sessionKey, originalImKey) : undefined
             const userDigest = anchored
@@ -3651,7 +3186,7 @@ export class AcpProfileAdapter extends LlmAdapter {
             if (
               response.stopReason === 'refusal' ||
               response.stopReason === 'max_turn_requests' ||
-              (response.stopReason === 'end_turn' && (!visibleContentEmitted || profileKind === 'devin'))
+              (response.stopReason === 'end_turn' && !delivery.visible)
             ) {
               try {
                 responseLocale = self.resolveQuestions?.(sessionKey)?.locale
@@ -3675,121 +3210,24 @@ export class AcpProfileAdapter extends LlmAdapter {
               !options.signal?.aborted &&
               !promptSignal.aborted
             ) {
-              reply.text((visibleContentEmitted ? '\n\n' : '') + delegationBlock)
-              if (teammateReportConfirmed) {
-                try {
-                  await blockedMember?.reportBlockedToLead?.(delegationBlock, promptSignal)
-                } catch {
-                  self.log?.('dsh-acp could not deliver the delegated approval notice to the Lead', {
-                    operation: 'permission',
-                  })
-                }
-              }
+              reply.text((delivery.visible ? '\n\n' : '') + delegationBlock)
             }
-            // ACP deliberately separates private reasoning from the visible
-            // assistant answer.  A successful turn that only emitted
-            // agent_thought_chunk is therefore not a usable DSH answer.  Do not
-            // promote reasoning to text (or guess a trailing sentence); surface
-            // a stable provider error so DSH does not present an apparently
-            // successful, answer-less turn.
-            const hasCompletedReport =
-              response.stopReason === 'end_turn' &&
-              teammateReportConfirmed &&
-              !promptSignal.aborted &&
-              options.signal?.aborted !== true
-            const hasConcludedTurnTool =
-              response.stopReason === 'end_turn' &&
-              turnConclusionConfirmed &&
-              !promptSignal.aborted &&
-              options.signal?.aborted !== true
-            const hasSuccessfulToolResult =
-              response.stopReason === 'end_turn' &&
-              successfulToolResultConfirmed &&
-              !promptSignal.aborted &&
-              options.signal?.aborted !== true
-            // A failed tool explains an empty reply, but cannot turn it into a
-            // successful answer or prove that a permission rule caused it.
-            // Use current typed activity state, never words in vendor output.
-            const failedTools = [...activities.current()].filter((activity) => {
-              if (activity.kind !== 'tool' || activity.status !== 'failed') return false
-              const anchor = activities.ownerOf(activity.activityId)
-              if (anchor === undefined || activity.rawDetail === undefined) return true
-              try {
-                // A Host-proven deferred wait is a control reply, not a tool
-                // failure. It still cannot satisfy the visible-answer guard.
-                return (
-                  activityHostToolControlOutcome(JSON.parse(activity.rawDetail), {
-                    ownerDshSessionId: sessionKey,
-                    promptAnchorMessageId: anchor,
-                    activityId: `${anchor}:${activity.activityId}`,
-                    status: activity.status,
-                  }) === undefined
-                )
-              } catch {
-                return true
-              }
+            const finalReason = profileTurnOutcome({
+              stopReason: response.stopReason,
+              signal: options.signal,
+              responseFinish,
+              responseLocale,
+              visibleContentEmitted: delivery.visible,
+              interruptedForInput,
+              turnConclusionConfirmed: evidence.turnConclusionConfirmed,
+              successfulToolResultConfirmed: evidence.successfulToolResultConfirmed,
+              hasIm,
+              session,
+              currentAnchor: evidence.currentAnchor,
+              activities,
+              delegationBlock,
+              promptSignal,
             })
-            const hasFailedTool = failedTools.length > 0
-            const hasDeliveredPlan =
-              response.stopReason === 'end_turn' &&
-              !hasIm &&
-              session?.publishPlan !== undefined &&
-              session.header?.origin !== 'subagent' &&
-              !hasFailedTool &&
-              !delegationBlock &&
-              !promptSignal.aborted &&
-              options.signal?.aborted !== true &&
-              activities.hasVisiblePlan(currentAnchor)
-            const hasMissingDevinFollowUp =
-              visibleContentEmitted &&
-              response.stopReason === 'end_turn' &&
-              profileKind === 'devin' &&
-              failedTools.some((activity) => {
-                const owner = activities.ownerOf(activity.activityId)
-                if (owner !== currentAnchor || !activity.activityId.startsWith('tool:')) return false
-                const start = activities.toolStart(activity.activityId.slice('tool:'.length))
-                if (start === undefined || start.anchor !== owner) return false
-                return (
-                  start.seq > (lastVisibleResponseByAnchor.get(owner) ?? 0) &&
-                  start.seq > (deliveredHostConclusionByAnchor.get(owner) ?? 0)
-                )
-              })
-            const isChinese = responseLocale !== undefined && /^zh(?:[-_]|$)/i.test(responseLocale)
-            // This records a delivered Host tool result, not completion of the user's broader task.
-            const finalReason =
-              responseFinish.kind === 'stop' &&
-              !visibleContentEmitted &&
-              !interruptedForInput &&
-              !hasCompletedReport &&
-              !hasConcludedTurnTool &&
-              !hasSuccessfulToolResult &&
-              !hasDeliveredPlan
-                ? {
-                    kind: 'error' as const,
-                    failure: {
-                      code: delegationBlock ? 'ACP_DELEGATED_INPUT_REQUIRED' : 'ACP_NO_VISIBLE_RESPONSE',
-                      message:
-                        delegationBlock ??
-                        (hasFailedTool
-                          ? isChinese
-                            ? '工具调用失败，ACP 智能体结束本轮时未返回可见回复。请查看失败步骤的详情。'
-                            : 'A tool call failed, and the ACP agent ended this turn without a visible response. See the failed step for details.'
-                          : isChinese
-                            ? 'ACP 智能体结束本轮时未返回可见回复。'
-                            : 'ACP agent completed without a visible response'),
-                    },
-                  }
-                : responseFinish.kind === 'stop' && !interruptedForInput && hasMissingDevinFollowUp
-                  ? {
-                      kind: 'error' as const,
-                      failure: {
-                        code: 'ACP_INCOMPLETE_TOOL_RESPONSE',
-                        message: isChinese
-                          ? '工具调用失败后，Devin 未返回后续回复。请查看失败步骤的详情。'
-                          : 'A tool call failed, and Devin ended this turn without a follow-up response. See the failed step for details.',
-                      },
-                    }
-                  : responseFinish
             // Start the projection transaction before publishing finish so its
             // canonical sidecar payload is already durable if the host exits.
             // The projector then waits at its parent barrier until DSH consumes
@@ -3807,17 +3245,18 @@ export class AcpProfileAdapter extends LlmAdapter {
                   !promptSignal.aborted &&
                   !interruptedForInput
                 )
-                  remoteCancellationHook?.()
-                await cancelledRuntimeRetirement
+                  evidence.cancel?.()
               })
             }
-            // ACP prompt usage has no confirmed cross-Agent accounting contract:
-            // counts may be cumulative and input may include cache traffic.
-            // DSH usage requires per-attempt, disjoint input/cache buckets. Keep
-            // native accounting absent until that translation is provable;
-            // Agent context occupancy remains available through usage_update.
-            const cancelledModel =
-              response.stopReason === 'cancelled' && runtime.cancelledSessionRefreshPending === true
+            // Emit native DSH per-attempt TokenUsage only for ACP backends whose
+            // PromptResponse.usage is empirically confirmed per-turn (non-cumulative)
+            // and validated into disjoint input/cache/output buckets. Unverified
+            // generic ACP peers keep native accounting absent so cumulative totals
+            // are never summed across turns; context occupancy remains via usage_update.
+            const verifiedTurnUsage = hasConfirmedPerTurnPromptUsage(profileKind)
+              ? translateAcpPromptUsage(response.usage)
+              : undefined
+            const cancelledModel = response.stopReason === 'cancelled'
             if (
               managedTurn &&
               committedBinding &&
@@ -3836,37 +3275,20 @@ export class AcpProfileAdapter extends LlmAdapter {
                 self.log?.('Failed to save the confirmed ACP model for this session')
               }
             }
+            if (verifiedTurnUsage !== undefined) {
+              pushChunk({ type: 'usage', usage: verifiedTurnUsage })
+            }
             pushChunk({
               type: 'finish',
               reason: finalReason,
               ...(replayPayload === undefined ? {} : { replayState: { response: replayPayload } }),
             })
-            if (response.stopReason === 'cancelled') {
-              // Retire the vendor process after response settlement. This also
-              // runs for native Stop, whose aborted consumer may never request
-              // another iterator item to acknowledge the finish callback.
-              cancelledRuntimeRetirement = (async () => {
-                try {
-                  await runtime.retireCancelledSession?.()
-                } catch {
-                  try {
-                    self.log?.('ACP cancelled runtime cleanup failed')
-                  } catch {
-                    /* cleanup diagnostics cannot change persisted output */
-                  }
-                }
-              })()
-            }
             // A raw end_turn can still fail projection or produce an error
             // finish. Reuse requires the complete successful response path as
             // well as an acknowledged instruction replacement.
-            if (hostInstructionOutcome !== 'failed')
-              hostInstructionOutcome =
-                response.stopReason === 'end_turn' && finalReason.kind === 'stop' ? 'succeeded' : 'failed'
-            updateDeliveredHostInstructions()
+            instructions.settle(response.stopReason === 'end_turn' && finalReason.kind === 'stop')
           } catch (error: unknown) {
-            hostInstructionOutcome = 'failed'
-            updateDeliveredHostInstructions()
+            instructions.settle(false)
             activities.settleRunningActivities()
             await activities.written()
             if (changedWorkingDirectory !== undefined && error instanceof LlmError) {
@@ -3926,8 +3348,7 @@ export class AcpProfileAdapter extends LlmAdapter {
         }
         const prompting = promptResult.then(handlePromptResponse, async (error: unknown) => {
           remoteSettled = true
-          hostInstructionOutcome = 'failed'
-          updateDeliveredHostInstructions()
+          instructions.settle(false)
           stopWatchingInput?.()
           stopWatchingDirectory?.()
           const settlementFailure = error instanceof AcpHostSettlementError ? error : undefined
@@ -3937,9 +3358,9 @@ export class AcpProfileAdapter extends LlmAdapter {
           ) {
             const response = settlementFailure.remoteResponse
             if (response !== undefined) {
-              if (response.stopReason === 'cancelled')
-                self.sessionControls.markConfirmedUserModeForRestore(sessionKey, runtime)
               try {
+                if (response.stopReason === 'cancelled')
+                  self.sessionControls.markCancelledMode(sessionKey, runtime, self.runtimeBindings.get(runtime))
                 await settleKnownRemoteTerminalAndWait()
                 await handlePromptResponse(response, true)
               } catch (settlementError) {
@@ -3951,9 +3372,8 @@ export class AcpProfileAdapter extends LlmAdapter {
                   wake = undefined
                   return
                 }
-                await contentDeliveryTail.catch(() => undefined)
+                await delivery.drain().catch(() => undefined)
                 await writeUnsupportedChunkAudit()
-                activities.finishExternalDelegations()
                 activities.settleRunningActivities()
                 await activities.written()
                 retainHealthyRuntimeAfterNotDispatched = true
@@ -4001,9 +3421,8 @@ export class AcpProfileAdapter extends LlmAdapter {
             wake = undefined
             return
           }
-          await contentDeliveryTail.catch(() => undefined)
+          await delivery.drain().catch(() => undefined)
           await writeUnsupportedChunkAudit()
-          activities.finishExternalDelegations()
           activities.settleRunningActivities()
           await activities.written()
           const authRejected = error instanceof AcpClientError && error.kind === 'auth_required'
@@ -4144,7 +3563,7 @@ export class AcpProfileAdapter extends LlmAdapter {
               ? originalBinding
               : undefined
           const imDisconnect =
-            disconnectedBinding && currentAnchor === admissionProof?.anchorMessageId
+            disconnectedBinding && evidence.currentAnchor === admissionProof?.anchorMessageId
               ? captureImDisconnect(self.hostRoot, sessionKey, originalImKey)
               : undefined
           const recoveryState: AcpRecoveryState = {
@@ -4223,15 +3642,13 @@ export class AcpProfileAdapter extends LlmAdapter {
           // otherwise an immediate next turn can see a false uncertain outcome.
           if (options.signal?.aborted === true) {
             await prompting
-            await cancelledRuntimeRetirement
           }
         }
       } catch (error: unknown) {
         terminalSettlementLifetime?.()
         // Setup/read/recovery gates can fail after initialize has spawned the
         // Agent. Existing classified failure paths may already have released it.
-        if (!retainHealthyRuntimeAfterNotDispatched && !retainCancelledRuntimeForRefreshRetry)
-          await self.releaseRuntime(runtimeKey, runtime)
+        if (!retainHealthyRuntimeAfterNotDispatched) await self.releaseRuntime(runtimeKey, runtime)
         // Setup may fail before the prompt's structured-error boundary. The
         // native UNKNOWN fallback flattens the entire diagnostic cause chain.
         if (error instanceof AcpClientError && error.kind === 'crash')
@@ -4293,6 +3710,18 @@ export class AcpProfileAdapter extends LlmAdapter {
 
   private matchesExecutionHost(binding: AcpBindingData): boolean {
     return binding.executionHost === undefined || binding.executionHost === this.executionHost()
+  }
+
+  private matchesGeneration(generation: { id: string; config: AcpStubAgentConfig } | undefined, saved: string) {
+    return (
+      !!generation &&
+      (generation.id === saved ||
+        matchesPreviousLaunchReceipt(saved, {
+          profileId: this.profileId,
+          config: generation.config,
+          localExecution: this.executionHost() === 'local',
+        }))
+    )
   }
 
   private launchIdentity(profile: AcpStubAgentConfig) {
@@ -4467,6 +3896,8 @@ export class AcpProfileAdapter extends LlmAdapter {
       binding.provider !== `acp-${this.profileId}` ||
       this.canonicalCwd(session.workingDirectory) !== binding.canonicalCwd ||
       (binding.workspaceId !== undefined && binding.workspaceId !== session.transferLocation?.workspaceId) ||
+      (!hasPeerIdentity(binding.agent.name) &&
+        !acpLaunchFingerprintsCompatible(binding.launchFingerprint, fingerprint)) ||
       !acpSessionLaunchCanContinue(binding.launchFingerprint, fingerprint)
     )
       return await this.recovery.block(
@@ -4646,7 +4077,7 @@ export class AcpProfileAdapter extends LlmAdapter {
         this.runtimeBindings.set(runtime, replacement)
         this.replacedBindingKeys.set(runtime, bindingKey)
         retained = true
-        if (method === 'loaded') await plans.commit(this.log)
+        if (method === 'loaded') await plans.commit(this.log, runtime)
         await this.persistRuntimeSnapshot(sessionId, runtime)
         return { kind: 'restored', binding: replacement }
       } finally {
@@ -4737,8 +4168,6 @@ export class AcpProfileAdapter extends LlmAdapter {
         code: 'ACP_RECONCILIATION_REQUIRED',
       })
     }
-    const retired = retiredAgentReason(this.profileId, profile)
-    if (retired !== undefined) throw LlmError.fromFailure({ message: retired, code: 'ACP_AGENT_RETIRED' })
     if (!this.subprocess.ok) throw LlmError.fromFailure({ message: this.subprocess.message, code: 'ACP_SPAWN_FAILURE' })
     // Retry only replaces runtimes owned by this DSH session. Other DSH
     // sessions must keep their live Agent processes untouched.
@@ -4768,7 +4197,7 @@ export class AcpProfileAdapter extends LlmAdapter {
       verifiedOriginal = true
       await this.sidecar.commitOriginalReconnect(sessionId as never, binding, priorRecovery, pendingKey, method)
       assertCurrent()
-      if (method === 'loaded') await plans.commit(this.log)
+      if (method === 'loaded') await plans.commit(this.log, runtime)
       assertCurrent()
       this.runtimeBindings.set(runtime, binding)
       await this.persistRuntimeSnapshot(sessionId, runtime)
@@ -4781,7 +4210,7 @@ export class AcpProfileAdapter extends LlmAdapter {
       // A retired recovery has no authority to overwrite its replacement's
       // durable state, even when the old restore finishes with an error.
       assertCurrent()
-      const detail = `ACP retry failed: ${error instanceof Error ? error.message : String(error)}`
+      const detail = `ACP retry failed: ${error instanceof Error ? error.message : String(error)}${restoreListingDetail(error)}`
       if (verifiedOriginal) throw LlmError.fromFailure({ message: detail, code: 'ACP_RECOVERY_REQUIRED' })
       const recovery = classifyRestoreFailure(error, binding.agentSessionId)
       const previous = retryableRestoreReason(error)
@@ -4841,34 +4270,6 @@ export class AcpProfileAdapter extends LlmAdapter {
     }
   }
 
-  configureApprovalReview(
-    enabled: boolean,
-    devinModel: string,
-    destination?: ReviewDestination,
-    highRiskAction: ReviewHighRiskAction = 'ask',
-  ): boolean {
-    const changed = this.reviewRequested !== enabled
-    this.reviewRequested = enabled
-    const profile = this.readConfig()
-    if (this.closing || !this.subprocess.ok) return changed
-    const source = enabled && profile && approvalReviewAgent(this.profileId, profile)
-    const model =
-      source && destination
-        ? destination.model
-        : source === 'devin'
-          ? devinModel
-          : source === 'opencode'
-            ? (profile?.openCodeReviewModel ?? '')
-            : undefined
-    if (model !== undefined)
-      this.approvalReview ??= ApprovalReviewScope.forProfile(this.profileId, this.subprocess.seam, (message) =>
-        this.log?.(message),
-      )
-    if (!this.approvalReview?.configure(profile, model, destination, highRiskAction) && !changed) return false
-    this.reviewActivity.reset()
-    return true
-  }
-
   close(): Promise<void> {
     if (this.closing !== undefined) return this.closing
     const completion = Promise.withResolvers<void>()
@@ -4881,7 +4282,6 @@ export class AcpProfileAdapter extends LlmAdapter {
     const failures: unknown[] = []
     this.projectionAdmissionClosed = true
     this.settlementCloseController.abort(new DOMException('Adapter closed', 'AbortError'))
-    const reviewsClosed = this.approvalReview?.close()
     this.sessionOperationControllers.clear()
     const retireSettlement = this.settlementOwnerDisposer
     this.settlementOwnerDisposer = undefined
@@ -4899,6 +4299,7 @@ export class AcpProfileAdapter extends LlmAdapter {
     await this.sessionControls.close()
     this.admittedToolSchemas.clear()
     this.admittedToolSchemaOwners.clear()
+    this.sessionSkillsCache.clear()
     const keys = [...this.runtimes.keys()]
     const runtimes = [...this.runtimes.entries()]
     this.runtimes.clear()
@@ -4949,7 +4350,6 @@ export class AcpProfileAdapter extends LlmAdapter {
       if (retireSettlement !== undefined) recordFailures(await Promise.allSettled([retireSettlement()]))
     }
     if (this.ownsContinuity) recordFailures(await Promise.allSettled([this.continuity.close()]))
-    if (reviewsClosed) recordFailures(await Promise.allSettled([reviewsClosed]))
     if (failures.length > 0) throw new AggregateError(failures, 'ACP profile cleanup failed')
   }
 
@@ -4959,9 +4359,83 @@ export class AcpProfileAdapter extends LlmAdapter {
     this.continuity.executionOwners.retain(key.slice(0, key.lastIndexOf(':')), runtime)
     this.runtimes.delete(key)
     const sessionId = key.slice(0, key.lastIndexOf(':'))
-    if (!this.runtimeForSession(sessionId)) this.reviewActivity.forget(sessionId)
     this.controlsChanged?.(sessionId)
     await runtime.close().catch(() => undefined)
+  }
+
+  /** A busy, changed or unverified owner never authorizes a second, cold deletion. */
+  private archiveRoute(
+    session: { readonly id: string; readonly identity?: object },
+    binding: AcpBindingData,
+    signal: AbortSignal,
+  ): AcpProfileRuntime | 'unavailable' | 'blocked' {
+    const id = session.id
+    const profile = this.readConfig()
+    const view = this.sessionOf(id)
+    if (
+      !profile ||
+      this.closing ||
+      signal.aborted ||
+      view?.facts.turnOpen ||
+      this.handoffs.has(id) ||
+      this.continuity.settlements.status(id) ||
+      this.recoveryStateFallback(id) ||
+      binding.profileId !== this.profileId ||
+      !acpLaunchFingerprintsCompatible(binding.launchFingerprint, this.launchFingerprint(profile))
+    )
+      return 'blocked'
+    const owner = session.identity
+    if (
+      (view?.identity ?? view) !== owner ||
+      (owner && this.retiringRecoveryOwners.has(owner)) ||
+      (view && this.canonicalCwd(view.workingDirectory) !== binding.canonicalCwd)
+    )
+      return 'blocked'
+    const matches = [...this.runtimes.keys()].filter((k) => k.startsWith(id + ':'))
+    if (!matches.length) return 'unavailable'
+    const runtime = this.runtimes.get(id + ':' + this.launchIdentity(profile))
+    if (
+      !runtime ||
+      matches.length !== 1 ||
+      !owner ||
+      this.runtimeOwners.get(runtime) !== owner ||
+      runtime.isBusy ||
+      runtime.hostSettlementPending ||
+      runtime.acpSessionId !== binding.agentSessionId ||
+      runtime.protocolVersion !== binding.protocolVersion ||
+      runtime.agentInfo?.name !== binding.agent.name ||
+      !runtime.deleteBoundSessionIfAdvertised
+    )
+      return 'blocked'
+    const live = this.runtimeBindings.get(runtime)
+    if (!live || modeIntentBindingKey(live) !== modeIntentBindingKey(binding)) return 'blocked'
+    return runtime
+  }
+
+  allowsColdArchive(
+    session: { readonly id: string; readonly identity?: object },
+    binding: AcpBindingData,
+    signal: AbortSignal,
+  ): boolean {
+    return this.archiveRoute(session, binding, signal) === 'unavailable'
+  }
+
+  async archiveAndDeleteSession(
+    session: { readonly id: string; readonly identity?: object },
+    binding: AcpBindingData,
+    signal: AbortSignal,
+    claim: () => boolean,
+  ): Promise<'deleted' | 'not-advertised' | 'unavailable' | 'blocked'> {
+    const runtime = this.archiveRoute(session, binding, signal)
+    if (typeof runtime === 'string') return runtime
+    if (!runtime.deleteBoundSessionIfAdvertised) return 'blocked'
+    const result = await runtime.deleteBoundSessionIfAdvertised(
+      binding.agentSessionId,
+      signal,
+      () => this.archiveRoute(session, binding, signal) === runtime && claim(),
+    )
+    if (result === 'deleted' || result === 'not-advertised') await this.disposeSession(session)
+    return result
   }
 
   /** Release only the disposed host session's runtimes; keep its durable history. */
@@ -5004,6 +4478,7 @@ export class AcpProfileAdapter extends LlmAdapter {
       if (this.admittedToolSchemaOwners.get(session.id) === owner) {
         this.admittedToolSchemaOwners.delete(session.id)
         this.admittedToolSchemas.delete(session.id)
+        this.sessionSkillsCache.delete(session.id)
       }
     } finally {
       releaseControls()
@@ -5039,195 +4514,86 @@ export class AcpProfileAdapter extends LlmAdapter {
     if (owner === undefined || this.admittedToolSchemaOwners.get(sessionId) === owner) {
       this.admittedToolSchemaOwners.delete(sessionId)
       this.admittedToolSchemas.delete(sessionId)
+      this.sessionSkillsCache.delete(sessionId)
     }
   }
 
   /** Build one immutable native launch/capability surface for every lifecycle path. */
   private createRuntime(sessionId: string, profile: AcpStubAgentConfig, cwd: string): AcpProfileRuntime {
     const outcomes = new HostTerminalOutcomes(sessionId, this.profileId)
-    const sidecar = this.sidecar
-    const recordCodeBuddyReview =
-      sidecar &&
-      createCodeBuddyReviewRecorder(
-        profile,
-        (data) => sidecar.append(sessionId as never, { kind: 'permission', data }),
-        this.log,
-      )
     let runtime: AcpProfileRuntime | undefined
-    runtime = this.runtimeFactory({
-      ...this.runtimeOptionsFor(sessionId, profile, cwd, outcomes),
-      onNativeCommandsChanged: () => {
-        if (runtime && this.runtimeForSession(sessionId) === runtime) this.controlsChanged?.(sessionId)
-      },
-      onSessionUpdate: (notification): void => {
-        if (
-          !runtime ||
-          this.runtimeForSession(sessionId) !== runtime ||
-          runtime.acpSessionId !== notification.sessionId
-        )
-          return
-        const kind = notification.update.sessionUpdate
-        if (kind === 'config_option_update' || kind === 'current_mode_update' || kind === 'usage_update')
-          void this.persistRuntimeSnapshot(sessionId, runtime)
-        recordCodeBuddyReview?.(runtime.agentInfo?.name, notification)
-      },
-    })
+    runtime = this.runtimeFactory(
+      buildProfileRuntimeOptions(
+        { sessionId, profile, cwd, terminalOutcomes: outcomes, getRuntime: () => runtime },
+        {
+          profileId: this.profileId,
+          subprocess: this.subprocess,
+          sidecar: this.sidecar,
+          hostRoot: this.hostRoot,
+          settlementCloseSignal: this.settlementCloseController.signal,
+          log: this.log,
+          controlsChanged: this.controlsChanged,
+          accountChanged: () => {
+            this.accountEpoch++
+          },
+          terminalJobs: this.terminalJobs,
+          resolveQuestions: this.resolveQuestions,
+          createMcpLease: this.createMcpLease,
+          mcpKey: this.mcpKey,
+          sessionOf: (id) => this.sessionOf(id),
+          probeSnapshot: (routeId) => this.probeSnapshot(routeId),
+          admittedToolSchemas: (id) => this.admittedToolSchemas.get(id),
+          runtimeForSession: (id) => this.runtimeForSession(id),
+          ownsEvents: (id, live) => this.boundRuntime(id) === live,
+          sessionModeId: (id, live) =>
+            live && this.boundRuntime(id) === live ? effectiveAcpPermissionModeId(live) : undefined,
+          persistRuntimeSnapshot: (id, live) => this.persistRuntimeSnapshot(id, live),
+        },
+      ),
+    )
     this.terminalOutcomes.set(runtime, outcomes)
     return runtime
   }
 
-  private runtimeOptionsFor(
+  private async probeSessionSkills(
     sessionId: string,
     profile: AcpStubAgentConfig,
-    cwd: string,
-    terminalOutcomes: HostTerminalOutcomes,
-  ): ConstructorParameters<typeof AcpSessionRuntime>[0] {
-    const retired = retiredAgentReason(this.profileId, profile)
-    if (retired !== undefined) throw LlmError.fromFailure({ message: retired, code: 'ACP_AGENT_RETIRED' })
-    if (!this.subprocess.ok) throw LlmError.fromFailure({ message: this.subprocess.message, code: 'ACP_SPAWN_FAILURE' })
-    const processSeam = this.subprocess.seam
-    const runtime = effectiveRuntimeOf(this.profileId, profile)
-    const provider = `acp-${this.profileId}`
-    const session = this.sessionOf(sessionId)
-    // Discovery identifies the configured peer before a conversation advertises plan-only delivery.
-    const probe = runtime === 'codex' ? this.probeSnapshot(provider) : undefined
-    const enablePlanUpdates =
-      probe?.result.kind === 'ok' &&
-      probe.result.agentInfo?.name === '@agentclientprotocol/codex-acp' &&
-      probe.key === acpProbeConfigKey(profile) &&
-      this.sidecar?.applyPlanActivity !== undefined &&
-      session?.publishPlan !== undefined &&
-      session.firstTurnAcpRoute?.(provider) === true &&
-      !this.hostRoot?.get('im', false)?.sessions.get(sessionId)
-    // ACP client-capability operations are external side effects too.  Keep
-    // their bounded, secret-free summaries in the existing sidecar so the
-    // audit view can distinguish "handler was never entered" from a handler
-    // that entered and then failed I/O.  The callbacks intentionally swallow
-    // sidecar outages: a completed file/terminal operation is still a fact,
-    // and an audit partition outage must not turn it into a false ACP failure.
-    const appendFileAudit =
-      this.sidecar === undefined
-        ? undefined
-        : async (event: AcpFileSystemAuditData): Promise<void> => {
-            try {
-              await this.sidecar!.append(sessionId as never, { kind: 'filesystem', data: event })
-            } catch {
-              /* best effort after external I/O */
-            }
-          }
-    const appendTerminalAudit = async (event: AcpTerminalAuditData): Promise<void> => {
-      try {
-        await this.sidecar?.append(sessionId as never, { kind: 'terminal', data: event })
-      } catch {
-        /* best effort after external process */
-      }
-    }
-    const diagnosticTrace = this.hostRoot?.get('acpLiveDiagnostics', false)
-    return {
+    cwd: string | undefined,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const probed = await probeAcpSessionSkills({
+      hostRoot: this.hostRoot,
       profileId: this.profileId,
-      diagnosticDshSessionId: sessionId,
-      ...(enablePlanUpdates && { enablePlanUpdates: true }),
-      ...(diagnosticTrace === undefined ? {} : { diagnosticTrace }),
-      onHostSettlementChanged: () => this.controlsChanged?.(sessionId),
-      onPeerDisconnected: () => {
-        if (!this.runtimeForSession(sessionId)?.approvalReviewConnection) this.reviewActivity.forget(sessionId)
-        this.controlsChanged?.(sessionId)
-      },
-      ...sessionCompatibilityOptions(runtime, profile),
-      ...(this.mcpKey === undefined
-        ? {}
-        : { mcpKey: () => this.mcpKey!(sessionId, this.admittedToolSchemas.get(sessionId)) }),
-      ...(this.createMcpLease === undefined
-        ? {}
-        : {
-            createMcpLease: (capabilities: acp.AgentCapabilities | undefined) =>
-              this.createMcpLease!(sessionId, capabilities, runtime, this.admittedToolSchemas.get(sessionId)),
-          }),
-      ...(this.log === undefined
-        ? {}
-        : {
-            onProcessWarn: (message: string): void => {
-              this.log?.(message, {
-                dshSessionId: sessionId,
-                acpProvider: `acp-${this.profileId}`,
-                operation: 'session-process',
-                result: 'warning',
-              })
-            },
-            onCapabilityDegraded: (message: string): void => {
-              if (this.claudeDraftDegradationReported) return
-              this.claudeDraftDegradationReported = true
-              this.log?.(message)
-            },
-          }),
-      config: profile,
-      subprocess: processSeam,
-      ...(this.hostRoot !== undefined &&
-      this.sidecar !== undefined &&
-      isAgyPreToolUseCandidate([profile.command, ...profile.args])
-        ? agyPreToolPolicy(this.hostRoot, sessionId as never, (data) =>
-            this.sidecar!.append(sessionId as never, { kind: 'permission', data }),
-          )
-        : {}),
+      profile,
+      sessionId,
       cwd,
-      ...(approvalReviewAgent(this.profileId, profile) === 'opencode' && processSeam?.localExecution === true
-        ? {
-            verifyReviewOrigin: async () => {
-              if (!this.approvalReview?.enabled) return false
-              await verifyOpenCodeActorOrigin(profile, cwd)
-              return true
-            },
-          }
-        : {}),
-      prepareLaunch: (config, cwd, preToolUse) => {
-        const current = this.readConfig()
-        const selected =
-          openCodeProjectToolSelection(this.profileId, current, this.subprocess, cwd).length > 0 &&
-          (!this.hostRoot || hasLocalToolHost(this.hostRoot, sessionId)) &&
-          current !== undefined &&
-          this.launchIdentity(current) === this.launchIdentity(profile)
-        return prepareAgentLaunch(
-          runtime,
-          config as AcpStubAgentConfig,
-          preToolUse === undefined
-            ? undefined
-            : {
-                cwd,
-                onPreToolUse: preToolUse,
-                resolveExecutable: (command, env) => processSeam.resolveExecutable(command, env),
-              },
-          {
-            ...(selected && { projectDirectory: cwd }),
-            subprocess: processSeam,
-            signal: this.settlementCloseController.signal,
-          },
-        )
-      },
-      createFileSystemHandlers: () =>
-        createAcpFileSystemHandlers({
-          profileId: this.profileId,
-          ...(appendFileAudit === undefined ? {} : { audit: appendFileAudit }),
-        }),
-      createTerminalHandlers: ({ cwd: launchCwd, env }) =>
-        createAcpTerminalHandlers({
-          subprocess: processSeam,
-          profileId: this.profileId,
-          dshSessionId: sessionId,
-          cwd: launchCwd,
-          env,
-          ...(this.terminalJobs === undefined ? {} : { startJob: this.terminalJobs(sessionId) }),
-          audit: appendTerminalAudit,
-          onExit: (event) => terminalOutcomes.observe(event),
-        }),
-      ...profilePermissionHandlers(sessionId, profile, runtime, {
-        ...(diagnosticTrace && { diagnosticTrace }),
-        questions: () => this.resolveQuestions?.(sessionId),
-        reviewScope: () => this.approvalReview,
-        reviewModels: () => checkedReviewModels('devin', profile, this.probeSnapshot(`acp-${this.profileId}`)),
-        reviewActivity: this.reviewActivity,
-        sidecar: this.sidecar,
-        log: this.log,
-      }),
-    }
+      signal,
+    })
+    if (probed) {
+      const names = await this.nativeSkillNames(sessionId)
+      this.sessionSkillsCache.set(
+        sessionId,
+        names.size ? { ...probed, nativeAgentsSkills: new Set([...probed.nativeAgentsSkills, ...names]) } : probed,
+      )
+    } else this.sessionSkillsCache.delete(sessionId)
+  }
+
+  private resolveHostPromptFilters(
+    sessionId: string,
+    profile: AcpStubAgentConfig,
+    tools: readonly ToolSchema[] | undefined,
+    capabilities: acp.AgentCapabilities | undefined,
+    messages: readonly UserMessage[],
+    modelContextSnapshots: readonly { readonly source: string; readonly text: string }[] | undefined,
+  ): AcpHostPromptFilterResolution {
+    return resolveAcpHostPromptFilters({
+      profileId: this.profileId,
+      profile,
+      policy: this.readSupplementPolicy?.(capabilities, sessionId, tools),
+      cachedSkills: this.sessionSkillsCache.get(sessionId),
+      tools,
+      messages,
+      modelContextSnapshots,
+    })
   }
 }

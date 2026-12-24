@@ -12,7 +12,6 @@
 // contract src/contract/** —— dshAcp Remote 的收窄 wire 类型（
 //                                             host/client 两半共享的类型真源，零 import 叶子）
 //   remote           src/remote/**             —— dshAcp additive health/audit/activity/recovery service
-//   hostApprovalReview src/host/approval-review/** —— isolated review backends and their profile lifetime
 //   hostComposition  src/host/composition/**   —— 注册表组合、llm-stub、入口壳
 //   hostEntry        src/index.ts              —— 包入口（只允许 re-export hostComposition）
 //   clientData       src/client/data/**        —— 面板/选择器逻辑（仅可下行 import contract；
@@ -48,10 +47,11 @@
 //   - clientData 只许同层 + contract 和清单中的 DSH 公共数据依赖
 //     仅 Remote 解码入口使用 dsh-util-values 校验隔离窗口的普通对象
 //
-// 实现：fs 直读 src/**/*.ts，正则抽静态 import/export-from 与动态 import 的
+// 实现：fs 直读 src/**/*.ts，通过 TypeScript 语法树提取静态、动态及类型引用的
 // specifier，相对 specifier 解析回 src 相对路径定层后对照白名单。先例：
 // test/host-scope.spec.ts 的守卫风格（fs 读 + vitest expect）。
 
+import ts from 'typescript'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -73,7 +73,6 @@ type Layer =
   | 'contract'
   | 'remote'
   | 'hostComposition'
-  | 'hostApprovalReview'
   | 'hostEntry'
   | 'clientData'
   | 'clientUi'
@@ -92,11 +91,9 @@ function layerOf(srcRel: string): Layer | undefined {
   if (srcRel.startsWith('persistence/')) return 'persistence'
   if (srcRel.startsWith('contract/')) return 'contract'
   if (srcRel.startsWith('remote/')) return 'remote'
-  if (srcRel.startsWith('host/approval-review/')) return 'hostApprovalReview'
   if (srcRel.startsWith('host/composition/')) return 'hostComposition'
   if (srcRel.startsWith('host/handoff/')) return 'hostComposition'
   if (srcRel.startsWith('host/subagent/')) return 'hostComposition'
-  if (srcRel.startsWith('host/teams/')) return 'hostComposition'
   if (srcRel.startsWith('host/tools/')) return 'hostComposition'
   if (srcRel === 'client/index.ts' || srcRel.startsWith('client/react.')) return 'clientEntry'
   if (srcRel.startsWith('client/coordinator/')) return 'clientEntry'
@@ -115,7 +112,6 @@ const HOST_LAYERS: readonly Layer[] = [
   'persistence',
   'remote',
   'hostComposition',
-  'hostApprovalReview',
   'hostEntry',
 ]
 
@@ -144,9 +140,7 @@ const ALLOWED_CROSS_LAYER: Readonly<Record<Layer, readonly Layer[]>> = {
     'contract',
   ],
   remote: ['contract', 'protocol', 'runtime', 'domainSession', 'domainPolicy', 'domainObservability'],
-  hostApprovalReview: ['contract', 'protocol', 'runtime', 'domainSession', 'domainPolicy'],
   hostComposition: [
-    'hostApprovalReview',
     'agentCompatibility',
     'domainSession',
     'domainPolicy',
@@ -177,12 +171,9 @@ const ALLOWED_SRC_ESCAPES: Readonly<Record<string, readonly string[]>> = {
   'client/index.ts': ['../../lib/typert.remote-client.js'],
   // Only the client-side identity component embeds fixed, offline Agent artwork.
   'client/ui/AgentIcon.ts': ['../../../assets/agent-icons/icons.json'],
-  // catalog 数据内嵌边：纯数据 JSON（CI 快照，无 host 代码依赖），只许 client
-  // 数据模块引用——见 src/client/data/catalog.ts 头注释。
-  'client/data/catalog.ts': ['../../../assets/registry/registry.json', '../../../assets/registry/executables.json'],
-  // host 半的版本参考边：同一份快照 sidecar（纯数据），domain 零依赖叶子内嵌
-  // ——见 src/domain/session/registry-versions.ts 头注释。
-  'domain/session/registry-versions.ts': ['../../../assets/registry/executables.json'],
+  // Only generated preset defaults and version strings cross the source boundary.
+  'client/data/catalog.ts': ['../../../lib/codex-preset.json'],
+  'domain/session/registry-versions.ts': ['../../../lib/registry-versions.json'],
 }
 
 /** Exact shared pure-leaf edges; do not widen layer-level import permissions. */
@@ -195,14 +186,9 @@ const ALLOWED_CROSS_FILE_EDGES = new Set([
   // Replay proofs and persisted identities use the same canonical JSON encoding.
   'runtime/session/codex-fork-replay.ts->contract/json-values.ts',
   'persistence/sidecar-values.ts->contract/json-values.ts',
-  // Only protocol facts cross these boundaries; approval ownership stays with the common runtime.
-  'runtime/session/session-runtime.ts->agents/opencode.ts',
-  'runtime/session/prompt-permission.ts->agents/opencode.ts',
   // Decode the peer’s own correlated MCP request or elicitation; the runtime still owns the prompt and lease.
   'runtime/session/session-runtime.ts->agents/codex.ts',
-  'runtime/session/prompt-permission.ts->agents/devin.ts',
   // Type-only evidence passed to the Host’s tool directory for initial inspection and revalidation.
-  'runtime/session/mcp-lease.ts->agents/mcp-tool.ts',
   'domain/policy/permissions.ts->agents/antigravity.ts',
   'protocol/v1/errors.ts->contract/redaction.ts',
   // The ledger and its durable decoder share the recorded shape; projected row identities
@@ -213,11 +199,6 @@ const ALLOWED_CROSS_FILE_EDGES = new Set([
   'persistence/storage-preference.ts->contract/storage.ts',
   'persistence/sidecar-schema.ts->contract/external-subagent.ts',
   'persistence/activity-journal.ts->contract/external-subagent.ts',
-  // Both the legacy SQLite decoder and live chat receipts apply the same display-evidence redaction.
-  'persistence/review-history-reader.ts->contract/review-operation-detail.ts',
-  'runtime/session/review-reply-activity.ts->contract/review-operation-detail.ts',
-  // The SQLite reader requests one extra row beyond the shared review page size to determine the next cursor.
-  'persistence/review-history-reader.ts->contract/review-history.ts',
   'domain/observability/redaction.ts->contract/redaction.ts',
   'runtime/session/session-runtime.ts->contract/live-diagnostic-trace.ts',
   'runtime/session/prompt-lifecycle.ts->contract/live-diagnostic-trace.ts',
@@ -230,21 +211,30 @@ const ALLOWED_CROSS_FILE_EDGES = new Set([
   'persistence/sidecar.ts->contract/config-options.ts',
   'protocol/v1/config-options.ts->contract/config-options.ts',
   'runtime/session/session-runtime.ts->contract/config-options.ts',
+  'runtime/session/session-creation.ts->contract/config-options.ts',
   // Model route framing shared with the client; the same dependency-free leaf
   // keeps the protocol's model classification and the persisted route bound consistent.
-  'persistence/sidecar.ts->contract/model-selection.ts',
   'protocol/v1/config-options.ts->contract/model-selection.ts',
 ])
 
-const IMPORT_FROM_RE = /(?:import|export)\s[^'"]*?from\s+['"]([^'"]+)['"]/g
-const DYNAMIC_IMPORT_RE = /import\s*\(\s*['"]([^'"]+)['"]\s*\)/g
-const SIDE_EFFECT_IMPORT_RE = /^\s*import\s+['"]([^'"]+)['"]/gm
-
 function specifiersOf(fileText: string): string[] {
   const out: string[] = []
-  for (const m of fileText.matchAll(IMPORT_FROM_RE)) out.push(m[1]!)
-  for (const m of fileText.matchAll(DYNAMIC_IMPORT_RE)) out.push(m[1]!)
-  for (const m of fileText.matchAll(SIDE_EFFECT_IMPORT_RE)) out.push(m[1]!)
+  const source = ts.createSourceFile('module.ts', fileText, ts.ScriptTarget.Latest)
+  function visit(node: ts.Node): void {
+    const specifier =
+      ts.isImportDeclaration(node) || ts.isExportDeclaration(node)
+        ? node.moduleSpecifier
+        : ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword
+          ? node.arguments[0]
+          : ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)
+            ? node.argument.literal
+            : ts.isExternalModuleReference(node)
+              ? node.expression
+              : undefined
+    if (specifier && ts.isStringLiteralLike(specifier)) out.push(specifier.text)
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
   return out
 }
 
@@ -309,10 +299,57 @@ const { edges, nonRelative } = buildGraph()
 // ---------- 断言 ----------
 
 describe(' 分层架构守卫', () => {
+  it('keeps the source graph acyclic including type-only imports and re-exports', () => {
+    const imports = new Map<string, Set<string>>()
+    for (const { fromFile, toFile } of edges) {
+      const targets = imports.get(fromFile) ?? new Set<string>()
+      targets.add(toFile.replace(/\.js$/, '.ts'))
+      imports.set(fromFile, targets)
+    }
+    const visited = new Set<string>()
+    const path: string[] = []
+    const cycles: string[] = []
+    function visit(file: string) {
+      const index = path.indexOf(file)
+      if (index >= 0) {
+        cycles.push([...path.slice(index), file].join(' -> '))
+        return
+      }
+      if (visited.has(file)) return
+      visited.add(file)
+      path.push(file)
+      for (const next of imports.get(file) ?? []) visit(next)
+      path.pop()
+    }
+    for (const file of imports.keys()) visit(file)
+    expect(cycles).toEqual([])
+  })
   it('入口文件存在且各归其位', () => {
     for (const entry of ['index.ts', 'host/composition/index.ts', 'client/index.ts']) {
       expect(fs.existsSync(path.join(SRC_DIR, entry)), `缺失入口：src/${entry}`).toBe(true)
     }
+  })
+
+  it('keeps session control above the ACP protocol and platform process implementation', () => {
+    expect(
+      edges.filter(
+        ({ fromFile, toFile }) =>
+          (fromFile.startsWith('protocol/') &&
+            toFile.startsWith('runtime/') &&
+            !toFile.startsWith('runtime/process/')) ||
+          (fromFile.startsWith('runtime/process/') &&
+            (toFile.startsWith('protocol/') || toFile.startsWith('runtime/session/'))),
+      ),
+    ).toEqual([])
+  })
+  it('keeps profile runtime consumers independent of provider construction', () => {
+    expect(
+      edges.filter(
+        ({ fromFile, toFile }) =>
+          toFile === 'host/composition/profile-adapter.ts' &&
+          fromFile !== 'host/composition/installed-profile-registry.ts',
+      ),
+    ).toEqual([])
   })
 
   it('所有跨层 import 都在白名单内', () => {

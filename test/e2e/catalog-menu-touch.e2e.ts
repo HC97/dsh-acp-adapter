@@ -63,8 +63,7 @@ it.skipIf(Boolean(process.env.DSH_E2E_ELECTRON)).each(['default', 'scriptandstyl
         if (isolated) {
           const owner = '@zaimokuza/dsh-acp-adapter'
           expect(await add.evaluate((el) => el.closest('[data-plugin]')?.getAttribute('data-plugin'))).toBe(owner)
-          const popup = await menu.evaluate((el) => {
-            const card = el.closest('[data-menu-popup]')!
+          const popup = await menu.evaluate((card) => {
             return {
               owner: card.closest('[data-plugin]')?.getAttribute('data-plugin'),
               widthRule: getComputedStyle(card).getPropertyValue('--catalog-width'),
@@ -73,26 +72,34 @@ it.skipIf(Boolean(process.env.DSH_E2E_ELECTRON)).each(['default', 'scriptandstyl
           expect(popup).toMatchObject({ owner, widthRule: expect.stringContaining('anchor-size') })
         }
         await expectCatalogMenuFits(menu)
-        const search = page.getByRole('searchbox', { name: 'Search names or commands' })
-        expect(await search.evaluate((el) => el === document.activeElement)).toBe(false)
+        const codex = menu.locator('[data-acp-catalog-name]').filter({ hasText: /^Codex$/ })
+        await expect
+          .poll(() =>
+            codex.evaluate((name) => {
+              const version = name.nextElementSibling
+              if (!version?.textContent) throw new Error('Missing catalog version')
+              return version.getBoundingClientRect().left - name.getBoundingClientRect().right
+            }),
+          )
+          .toBeGreaterThan(0)
         await page.touchscreen.tap(2, 420)
         await menu.waitFor({ state: 'hidden' })
         await add.tap()
         await menu.waitFor({ state: 'visible' })
         await page.screenshot({ path: join(evidence, `catalog-390-${theme}.png`), animations: 'disabled' })
 
-        // Exercise both a scrolling catalog row and the pinned manual entry.
+        // Exercise both a preset and the pinned manual entry.
         // Selection opens an unsaved editor; no Agent or model is launched.
         stage = `${theme}: select entry`
         await menu
-          .getByRole('menuitem', { name: theme === 'light' ? /^Codex\s+\S/ : 'Add manually', exact: theme === 'dark' })
+          .getByRole('menuitem', { name: theme === 'light' ? /^Codex/ : 'Add manually', exact: theme === 'dark' })
           .tap()
         const name = detail.getByLabel('Display name', { exact: true })
         await name.waitFor({ state: 'visible' })
         const draft = `Unsent catalog draft ${theme}`
         await name.fill(draft)
         expect(await add.count()).toBe(0)
-        await detail.getByText('Sessions and collaboration', { exact: true }).tap()
+        await detail.getByText('ACP host supplements', { exact: true }).tap()
         expect(await name.inputValue()).toBe(draft)
         await page.screenshot({ path: join(evidence, `draft-390-${theme}.png`), animations: 'disabled' })
         await detail.getByRole('button', { name: 'Cancel', exact: true }).tap()

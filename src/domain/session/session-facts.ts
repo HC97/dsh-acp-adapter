@@ -7,7 +7,6 @@ import type { ModelContextSnapshot } from './model-context-snapshots.ts'
 import { isAutoResumeMessage } from '../../contract/message-source.ts'
 import { EXTERNAL_SUBAGENT_DESCRIPTOR_PROVIDER } from '../../contract/external-subagent.ts'
 import { firstTurnOptionsForModel, firstTurnOptionsRecord, firstTurnOptionsSchema } from './first-turn-options.ts'
-import { delegationInteractionRecord, delegationInteractions } from '../../contract/delegation.ts'
 import { unsentModelSwitchRecord, unsentModelSwitchSchema } from './unsent-model-switch.ts'
 
 export interface SessionEventLike {
@@ -50,7 +49,6 @@ export const sessionFactsSchema = z.object({
   /** Sequence of the latest choice made by this session, excluding fork-inherited choices. */
   lastModelSelectionSeq: z.number().int().nonnegative().optional(),
   firstTurnOptions: firstTurnOptionsSchema.optional(),
-  delegationInteraction: z.enum(delegationInteractions).nullable().optional(),
   legacyToolEnvironment: z.literal(true).optional(),
   preselectionRevision: z.number().int().positive().optional(),
   unsentModelSwitch: unsentModelSwitchSchema.extend({ failureSeq: z.number().int().nonnegative() }).optional(),
@@ -94,12 +92,6 @@ export function applySessionFact(previous: SessionFacts, event: SessionEventLike
     const inputs = (event.data as { inserted?: { id?: unknown }[] } | null)?.inserted
     const latest = Array.isArray(inputs) ? inputs.findLast(isAutoResumeMessage) : undefined
     if (typeof latest?.id === 'string') state = { ...state, latestOwnResumeId: latest.id }
-  }
-  if (event.type === delegationInteractionRecord && event.ignorable === true && state.inheritedRemaining === 0) {
-    const result = sessionFactsSchema.shape.delegationInteraction.safeParse(
-      (event.data as { interaction?: unknown } | null)?.interaction,
-    )
-    if (result.success && result.data !== undefined) return { ...state, delegationInteraction: result.data }
   }
   if (event.type === firstTurnOptionsRecord && event.ignorable === true && !state.inheritedRemaining) {
     const parsed = firstTurnOptionsSchema.safeParse(event.data)

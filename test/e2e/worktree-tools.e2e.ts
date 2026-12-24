@@ -191,43 +191,22 @@ it('rejects unsupported worktrees before approval and still guards direct MCP an
     const alternate = join(originalCwd, 'existing-directory')
     mkdirSync(alternate)
     browser = await launchBrowser({ headless: true })
-    const { page, owner } = await seedConversation(world, browser, { label: 'unsupported-worktree-seed', calls: [] })
+    const { owner } = await seedConversation(world, browser, { label: 'unsupported-worktree-seed', calls: [] })
     const calls = [
       { name: 'enter_worktree', arguments: { name: 'must-not-create', from: 'HEAD' } },
       { name: 'exit_worktree', arguments: {} },
     ]
-    const result = await world.run(owner, { label: 'unsupported-worktree-guard', calls, scopeOptions: true })
-    expect(required(result.find((record) => record.kind === 'directory')).names).toEqual(
-      expect.arrayContaining(['enter_worktree', 'exit_worktree']),
-    )
-    expect(result.filter((record) => record.kind === 'permission')).toMatchObject(
-      calls.map(({ name }) => ({ name, result: { outcome: { outcome: 'selected', optionId: 'deny' } } })),
-    )
-    expect(result.filter((record) => record.kind === 'call')).toEqual([])
+    const result = await world.run(owner, { label: 'unsupported-worktree-guard', calls: [] })
+    const names = required(result.find((record) => record.kind === 'directory')).names
+    expect(names).toContain('present')
+    for (const { name } of calls) expect(names).not.toContain(name)
     expect(acpPermissionAudit(world, 'asked')).toEqual([])
-    expect(acpPermissionAudit(world, 'bridge')).toMatchObject(
-      calls.map(({ name }) => ({ sessionId: owner.id, data: { toolName: name, reason: 'worktree-unsupported' } })),
-    )
-    const notice = page.getByRole('alert').filter({ hasText: 'Start a new chat in the target checkout.' })
-    await notice.waitFor({ state: 'visible' })
-    const label = process.env.DSH_E2E_EVIDENCE_LABEL
-    if (label) {
-      await expect.poll(() => notice.evaluate((element) => getComputedStyle(element).opacity)).toBe('1')
-      const folder = join(root, '.local/worktree-tools', label)
-      mkdirSync(folder, { recursive: true })
-      await page.screenshot({ path: join(folder, 'worktree-unsupported.png'), fullPage: true })
-    }
     const direct = await world.run(owner, {
       label: 'direct-worktree-guard',
       calls: calls.map((call) => ({ ...call, directMcp: true })),
     })
-    const nextPrompt = required(lifecycle(originalCwd).findLast((event) => event.kind === 'prompt')).text
-    for (const name of ['enter_worktree', 'exit_worktree']) {
-      expect(nextPrompt).toContain(`DSH blocked ${name} before approval`)
-      expect(callResult(direct, name).isError).toBe(true)
-      expect(callResult(direct, name).text).toContain('ACP_WORKING_DIRECTORY_UNSUPPORTED')
-      expect(callResult(direct, name).text).toContain('session/fork')
-    }
+    for (const { name } of calls) expect(callResult(direct, name).isError).toBe(true)
+    expect(world.nativeCalls.filter((call) => calls.some((step) => step.name === call.name))).toEqual([])
     expect(await world.ctx.workingDirectory.ensure(owner)).toBe(originalCwd)
     expect(git(originalCwd, 'branch', '--list', 'must-not-create')).toBe('')
     expect(existsSync(join(originalCwd, '.agents/worktrees'))).toBe(false)

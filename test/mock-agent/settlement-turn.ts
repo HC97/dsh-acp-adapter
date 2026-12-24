@@ -47,11 +47,10 @@ export async function settlementTurn(
     .join('\n')
   const scenario = scenarios.find((candidate) => prompt.includes(candidate))
   if (scenario === undefined) return false
-  if (process.env.MOCK_PROFILE !== 'devin') throw new Error('Settlement fixture requires the Devin protocol profile')
   log('settlement scenario started')
   const server = session.mcpServers?.[0]
   if (!server) throw new Error('No DSH tools bridge')
-  const toolName = 'e2e_settlement_fixture'
+  const toolName = 'mcp__isolated__settlement_fixture'
   const startedFileName = '.e2e-settlement-host-tool-started'
   const cancelledFileName = '.e2e-settlement-host-tool-cancelled'
   const cleanupFileName = '.e2e-settlement-host-tool-cleaned'

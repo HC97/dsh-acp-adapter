@@ -23,7 +23,7 @@ it('replaces the DSH badge catalog on enable and disable independently of a same
         nativeCommand: name,
         calls: [{ name: 'skill', arguments: { name }, directMcp: true }],
       })
-      expect(directory(records).catalogIncludesCommand).toBe(enabled)
+      expect(directory(records).catalogIncludesCommand ?? false).toBe(enabled)
       expect((await service.agentSessionSnapshot(owner.id)).nativeCommands?.commands).toContainEqual(
         expect.objectContaining({ name, description: 'Agent command' }),
       )
@@ -33,7 +33,7 @@ it('replaces the DSH badge catalog on enable and disable independently of a same
         expect(result.text).toContain('<skill_content name="dsh-badge">')
         expect(result.text).toContain('dsh-badge.png')
       } else {
-        expect(result.text).toContain('unknown or no longer available')
+        expect(directory(records).names).not.toContain('skill')
         expect(result.text).not.toContain('dsh-badge.png')
       }
     }
@@ -48,7 +48,7 @@ it('replaces the DSH badge catalog on enable and disable independently of a same
   }
 })
 
-it('keeps custom plugin indexes read-only and Creator-scoped across source and bundle changes', async () => {
+it('keeps custom plugin indexes outside ACP across Creator and bundle changes', async () => {
   const world = await launchOptionalToolWorld(['plugin-market-bundle'])
   // No package operations. DSH reads only this disposable loopback index.
   const hits: string[] = []
@@ -84,30 +84,18 @@ it('keeps custom plugin indexes read-only and Creator-scoped across source and b
     const resolved = await world.ctx.sessionController.resolveAgent(sessionId)
     if ('error' in resolved) throw new Error(resolved.error.message)
     const creator = resolved.agent
-    const query = async (label: string, args: Record<string, string>) =>
-      callResult(await world.run(creator, { label, calls: [{ name, arguments: args, directMcp: true }] }), name)
-    const indexes = await query('active-index', { action: 'list_indexes' })
-    expect(JSON.parse(indexes.text).indexes).toEqual([expect.objectContaining({ url: target })])
+    const active = await world.run(creator, { label: 'active-index', calls: [] })
+    expect(directory(active).names).not.toContain(name)
     expect(hits).toEqual([])
-    const browse = { action: 'list_plugins', target }
-    expect((await query('unlisted-index', { ...browse, target: target + '.other' })).isError).toBe(true)
-    expect((await query('attempt-change', { action: 'set_indexes', target })).isError).toBe(true)
-    expect(hits).toEqual([])
-    const listing = await query('browse-index', browse)
-    expect(JSON.parse(listing.text)).toMatchObject({
-      index: 'Local index',
-      entries: [{ name: 'catalog-fixture', defaultVersion: { version: '1.0.0' } }],
-    })
     await market.setIndexes([])
-    expect((await query('revoked-index', browse)).isError).toBe(true)
-    expect(hits).toEqual(['/index.json'])
     const bundle = optionalBundleName('plugin-market-bundle')
     expect((await world.ctx.pluginManager.setBundleEnabled(bundle, false)).application).toBe('applied')
     const disabled = await world.run(creator, { label: 'disabled-index', calls: [] })
     expect(directory(disabled).names).not.toContain(name)
     expect((await world.ctx.pluginManager.setBundleEnabled(bundle, true)).application).toBe('applied')
-    const restored = await query('restored-index', { action: 'list_indexes' })
-    expect(JSON.parse(restored.text)).toEqual({ indexes: [] })
+    const restored = await world.run(creator, { label: 'restored-index', calls: [] })
+    expect(directory(restored).names).not.toContain(name)
+    expect(hits).toEqual([])
     expect(world.nativeCalls.some((call) => call.name === 'plugin_manager')).toBe(false)
   } finally {
     server.close()

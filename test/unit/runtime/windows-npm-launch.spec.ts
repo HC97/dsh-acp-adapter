@@ -51,21 +51,17 @@ async function install(
   return { shim, manifest, template, script: await realpath(script), node, seam }
 }
 
-it.each([
-  ['codex-acp', '@agentclientprotocol/codex-acp', 'dist/index.js'],
-  ['codebuddy', '@tencent-ai/codebuddy-code', 'bin/codebuddy'],
-  ['cbc', '@tencent-ai/codebuddy-code', 'bin/codebuddy'],
-  ['codebuddy-code', '@tencent-ai/codebuddy-code', 'bin/codebuddy'],
-  ['copilot', '@github/copilot', 'npm-loader.js'],
-  ['claude-agent-acp', '@agentclientprotocol/claude-agent-acp', 'dist/index.js'],
-])('resolves the global npm %s launcher with the configured PATH', async (name, pkg, bin) => {
-  const f = await install(name, pkg, bin)
-  const env = { PATH: 'selected-path' }
-  for (const command of [name, name + '.cmd', f.shim])
-    expect(await windowsAgentCommand(command, env, f.seam, undefined, 'win32')).toEqual([f.node, f.script])
-  expect(f.seam.resolveExecutable).toHaveBeenCalledWith('node', env, undefined)
-  expect(f.seam.spawn).not.toHaveBeenCalled()
-})
+it.each([['codex-acp', '@agentclientprotocol/codex-acp', 'dist/index.js']])(
+  'resolves the global npm %s launcher with the configured PATH',
+  async (name, pkg, bin) => {
+    const f = await install(name, pkg, bin)
+    const env = { PATH: 'selected-path' }
+    for (const command of [name, name + '.cmd', f.shim])
+      expect(await windowsAgentCommand(command, env, f.seam, undefined, 'win32')).toEqual([f.node, f.script])
+    expect(f.seam.resolveExecutable).toHaveBeenCalledWith('node', env, undefined)
+    expect(f.seam.spawn).not.toHaveBeenCalled()
+  },
+)
 
 it('supports local npm installs and follows the shim’s adjacent Node preference', async () => {
   const f = await install(undefined, undefined, undefined, false)
@@ -112,4 +108,9 @@ it('checks the package, bin and shebang before translating a Node launcher', asy
   )
   await writeFile(f.script, '#!/usr/bin/env -S node --some-option\n')
   expect(await get()).toEqual([f.shim])
+})
+
+it('leaves non-preset npm launchers to the configured command', async () => {
+  const f = await install('other-agent', '@other/agent', 'bin/main.js')
+  expect(await windowsAgentCommand('other-agent', {}, f.seam, undefined, 'win32')).toEqual(['other-agent'])
 })

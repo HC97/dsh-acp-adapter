@@ -39,7 +39,7 @@ it.each(['en', 'zh'] as const)(
             name: 'Menu fixture',
             command: process.execPath,
             args: [join(root, 'test/mock-agent/model-switch-agent.ts')],
-            env: { HOME: host.workspaceCwd, MOCK_SWITCH_DIRECTORY: directory, MOCK_SWITCH_AGENT_NAME: 'OpenCode' },
+            env: { HOME: host.workspaceCwd, MOCK_SWITCH_DIRECTORY: directory, MOCK_SWITCH_AGENT_NAME: 'example-acp' },
           },
         },
       })

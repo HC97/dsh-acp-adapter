@@ -20,7 +20,7 @@ import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { AcpProfileAdapter } from '../../../src/host/composition/profile-adapter.ts'
 import { ACP_CURRENT_CONFIG_MODEL_ID } from '../../../src/contract/model-selection.ts'
-import { createDshToolBridge } from '../../../src/host/tools/bridge.ts'
+import { createFixtureToolBridge } from '../../support/fixture-tool-lease.ts'
 import type { AcpSidecar } from '../../../src/persistence/sidecar.ts'
 import type { DispatchLedgerStore, DispatchRecord } from '../../../src/runtime/session/dispatch-ledger.ts'
 import { withSessionFacts } from '../../support/session-facts.ts'
@@ -101,18 +101,18 @@ async function harness(settings: { routeModel?: string; exposeModelConfig?: bool
     writeRecoveryState: async () => undefined,
     writeOptionSnapshot: async () => undefined,
   } as unknown as AcpSidecar
-  const adapter = new AcpProfileAdapter(
-    'images',
-    () => ({ name: 'Image fixture', command, args: [], env: {} }),
-    { ok: true, seam: undefined as never },
-    (id) => views.get(id),
-    new Ledger(),
-    () => ({
+  const adapter = new AcpProfileAdapter({
+    profileId: 'images',
+    readConfig: () => ({ name: 'Image fixture', command, args: [], env: {} }),
+    subprocess: { ok: true, seam: undefined as never },
+    sessionOf: (id) => views.get(id),
+    ledgerStore: new Ledger(),
+    probeFactory: () => ({
       // A standalone discovery process is deliberately not sufficient proof.
       listModels: async () =>
         ['model-a', 'model-b'].map((id) => ({ provider, id, name: id, inputModalities: ['text', 'image'] as const })),
     }),
-    (options) => {
+    runtimeFactory: (options) => {
       const state = states.get(options.diagnosticDshSessionId!)!
       const configOptions = () => [
         {
@@ -157,15 +157,8 @@ async function harness(settings: { routeModel?: string; exposeModelConfig?: bool
     },
     sidecar,
     attachments,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    ctx,
-  )
+    hostRoot: ctx,
+  })
   ctx.llm.registerAdapter([provider], adapter)
   cleanup.push(() => adapter.close())
 
@@ -342,7 +335,7 @@ describe('session-scoped ACP image capability', () => {
     )
     const connect = async (agent: Agent, imageSupported = true) => {
       const assembly = await h.ctx.systemPrompt.assemble({ scope: agent })
-      const lease = (await createDshToolBridge(
+      const lease = (await createFixtureToolBridge(
         h.ctx as never,
         agent.id,
         { mcpCapabilities: { http: true }, promptCapabilities: { image: imageSupported } },

@@ -1,12 +1,11 @@
 import type { AccountRead } from './login.ts'
-import { readDevinQuota } from './devin.ts'
 import { tmpdir } from 'node:os'
 import type { Readable, Writable } from 'node:stream'
 import type { AcpAgentConfig } from '../../contract/agent-config.ts'
 import type { SubprocessSeam } from '../../runtime/process/subprocess.ts'
 import { windowsAgentCommand } from '../../runtime/process/windows-npm-launch.ts'
 import { stopSubprocess } from '../../runtime/process/cleanup.ts'
-import { agyUsageFields, agyUsageFailure, codexFields, devinPlan, record, type AccountFields } from './fields.ts'
+import { agyUsageFields, agyUsageFailure, codexFields, record, type AccountFields } from './fields.ts'
 
 const MAX_OUTPUT_BYTES = 512 * 1024
 
@@ -84,13 +83,12 @@ async function codexAccount(stdin: Writable, stdout: Readable, request?: Account
 export async function readAccountCli(
   seam: SubprocessSeam,
   profile: AcpAgentConfig,
-  provider: 'codex' | 'devin' | 'antigravity',
+  provider: 'codex' | 'antigravity',
   signal: AbortSignal,
   request?: AccountRead,
 ): Promise<AccountFields> {
   const args = {
     codex: ['cli', 'app-server'],
-    devin: ['auth', 'status', '--process-model', 'in-process'],
     antigravity: ['usage', '--json'],
   }[provider]
   const prefix = await windowsAgentCommand(profile.command, profile.env, seam, signal)
@@ -122,13 +120,7 @@ export async function readAccountCli(
       return agyUsageFields(JSON.parse(output))
     }
     stderr?.on('error', () => {}).resume()
-    if (provider === 'codex') return await codexAccount(stdin, stdout, request)
-    stdin.end()
-    const output = await collect(stdout)
-    if ((await Promise.race([done, stopped.promise]))?.exitCode !== 0) throw new Error('Devin account unavailable')
-    if (request?.explicit || request?.automatic) return readDevinQuota(seam, profile, output, signal, request)
-    if (request) request.passive = true
-    return devinPlan(output)
+    return await codexAccount(stdin, stdout, request)
   } finally {
     signal.removeEventListener('abort', interrupt)
     await stopSubprocess(handle, { eofGraceMs: 100, exitWaitMs: 1200 })

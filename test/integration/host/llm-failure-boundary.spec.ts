@@ -51,10 +51,10 @@ describe('ACP failures through the published LLM and AgentLoop boundary', () => 
       const prompt = vi.fn(async () => {
         throw failure
       })
-      const adapter = new AcpProfileAdapter(
-        'test',
-        () => ({ name: 'Boundary fixture', command: 'unused-test-agent', args: [], env: {} }),
-        {
+      const adapter = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: () => ({ name: 'Boundary fixture', command: 'unused-test-agent', args: [], env: {} }),
+        subprocess: {
           ok: true,
           seam: {
             resolveExecutable: async (command) => command,
@@ -63,14 +63,16 @@ describe('ACP failures through the published LLM and AgentLoop boundary', () => 
             },
           },
         },
-        (id) => acpSessionView(ctx, ctx.sessions.get(SessionId(id))),
-        {
+        sessionOf: (id) => acpSessionView(ctx, ctx.sessions.get(SessionId(id))),
+        ledgerStore: {
           begin: (record) => sidecar.beginDispatch(record),
           read: (id, key) => sidecar.readDispatch(SessionId(id), key),
           settle: (id, key) => sidecar.settleDispatch(SessionId(id), key),
         },
-        () => ({ listModels: async () => [{ provider: 'acp-test', id: 'fixture-model', name: 'Fixture' }] }),
-        () => ({
+        probeFactory: () => ({
+          listModels: async () => [{ provider: 'acp-test', id: 'fixture-model', name: 'Fixture' }],
+        }),
+        runtimeFactory: () => ({
           acpSessionId: 'remote-fixture-session',
           initialize: async () => undefined,
           start: async () => {
@@ -80,7 +82,7 @@ describe('ACP failures through the published LLM and AgentLoop boundary', () => 
           close: async () => undefined,
         }),
         sidecar,
-      )
+      })
       cleanup.push(() => adapter.close())
       const unregister = ctx.llm.registerAdapter(['acp-test'], adapter)
       cleanup.push(unregister)

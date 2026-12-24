@@ -70,23 +70,12 @@ describe('CI coverage and isolation', () => {
     expect(loadWorkflow('publish').concurrency['cancel-in-progress']).toBe(false)
   })
 
-  it('isolates the account comparison and requires explicit authorization for live Devin usage', () => {
-    expect(Object.keys(manual.on)).toEqual(['workflow_dispatch'])
-    expect(manual.on.workflow_dispatch.inputs.devin_account).toMatchObject({ type: 'boolean', default: false })
-    const live = loadWorkflow('devin-e2e')
-    expect(Object.keys(live.on)).toEqual(['workflow_dispatch'])
-    expect(live.on.workflow_dispatch.inputs.allow_model_usage).toMatchObject({ type: 'boolean', default: false })
-    for (const [job, flag] of [
-      [manual.jobs['windows-devin-account'], 'inputs.devin_account'],
-      [live.jobs['real-devin'], 'inputs.allow_model_usage == true'],
-    ]) {
-      expect(job.environment).toBe('devin-e2e')
-      expect(job.if).toBe(
-        `github.event_name == 'workflow_dispatch' && ${flag} && github.repository == 'zaimokuza-yoshiteru/dsh-acp-adapter'`,
-      )
-    }
+  it('limits manual checks to the offline Registry checkpoint', () => {
+    const manual = loadWorkflow('manual-checks')
+    expect(Object.keys(manual.on.workflow_dispatch.inputs)).toEqual(['registry_checkpoint'])
+    expect(Object.keys(manual.jobs)).toEqual(['registry-checkpoint'])
+    expect(JSON.stringify(loadWorkflow('ci'))).not.toMatch(/devin|WINDSURF_API_KEY/i)
   })
-
   it('selects only the catalog for verified guidance edits and defaults to every shard', () => {
     const base = 'a'.repeat(40)
     const all = Array.from({ length: E2E_SHARD_COUNT }, (_, i) => i + 1)
@@ -158,6 +147,15 @@ describe('CI coverage and isolation', () => {
     const config = readFileSync(new URL('../../test/e2e/vitest.config.mjs', import.meta.url), 'utf8')
     expect(config).toContain('fileParallelism: false')
     expect(config).toContain('retry: 0')
+  })
+
+  it('runs the non-optional published Host matrix against one CI artifact', () => {
+    const steps = workflow.jobs['published-compatibility'].steps
+    const row = steps.find((s: { run?: string }) => s.run?.includes('node scripts/test-dsh-matrix.mjs'))
+    expect(row.if).toBe("runner.os == 'macOS'")
+    expect(row.run).toContain('pnpm exec playwright-core install --only-shell chromium')
+    expect(row.run).toContain('node scripts/test-dsh-matrix.mjs "${{ steps.artifact.outputs.tarball }}"')
+    expect(row).not.toHaveProperty('continue-on-error')
   })
 
   it('caches only dependency content and browser binaries, keyed by lock and toolchain', () => {
@@ -291,8 +289,8 @@ describe('CI coverage and isolation', () => {
       expect(() => selectE2eShard(value, files)).toThrow('E2E shard')
     expect(selectE2eShard('4/4', files)).toEqual(createE2eShards(files)[3])
     expect(nativeParityProfiles(undefined)).toEqual([...NATIVE_PARITY_PROFILES])
-    expect(nativeParityProfiles('devin,codex')).toEqual(['devin', 'codex'])
-    for (const value of ['', 'devin,devin', 'unknown', 'devin,'])
+    expect(nativeParityProfiles('generic,codex')).toEqual(['generic', 'codex'])
+    for (const value of ['', 'generic,generic', 'unknown', 'generic,'])
       expect(() => nativeParityProfiles(value)).toThrow('nonempty, unique subset')
   })
 })

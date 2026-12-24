@@ -32,6 +32,18 @@ pnpm test:e2e test/e2e/acp-elicitation-detail.e2e.ts
 - 只改测试且插件产物仍有效时，直接运行最后一条。`pnpm test:e2e` 已包含 E2E 类型检查、[宿主校验](../../scripts/verify-dsh-reference.ts)和[依赖校验](../../scripts/verify-dev-dependencies.ts)。宿主测试进程可用 `DSH_E2E_NODE` 指定另一份兼容原生模块 ABI 的 Node。
 - 比较两个候选包时，每次将 `DSH_E2E_ADAPTER_DIRECTORY` 指向解包后含 `package.json` 和 `lib/` 的目录，保持测试与宿主相同。[测试宿主](scaffold.ts)默认加载当前工作树。共享产物的使用顺序见 [AGENTS.md](../../AGENTS.md)。
 
+## 已发布宿主兼容性矩阵
+
+在上一级目录生成一次候选包后，在插件仓库中执行下列命令。请将 `candidate.tgz` 换成实际文件名。
+
+```sh
+export PLAYWRIGHT_BROWSERS_PATH="$PWD/.local/adapter-chromium"
+pnpm exec playwright-core install --only-shell chromium
+pnpm test:hosts ../candidate.tgz
+```
+
+矩阵按 `engines.dsh` 中列出的每个版本分别安装 npm CLI，核对 app-boot 和包摘要，不使用兼容性豁免。每行使用独立的临时配置，经真实插件管理器安装，检查 Web 和网关，用模拟 ACP 进程检查工具、浏览器显示、冷恢复与重放，再卸载并核对原始配置。任一行失败都会阻止发布。源码 E2E 仍使用开发依赖指定的精确标签。
+
 ## 选择场景
 
 按功能或测试标题查找文件。直接传文件路径可以限定范围，`-t` 可进一步筛选标题。新增用例放在本目录下，命名为 `*.e2e.ts`，由[分片脚本](../../scripts/e2e-shards.ts)自动发现。
@@ -48,15 +60,15 @@ node scripts/e2e-shards.ts
 
 不带过滤条件的 `pnpm test:e2e` 会运行全部已启用的场景。先检查终端里有没有遗留的真实测试开关。复现 CI 分片时使用该任务的参数，例如 `pnpm test:e2e --ci-shard 1/4`，不要附加文件或标题过滤。完整检查按耗时分为四片，每片串行执行且不重试。[原生一致性测试](native-parity.e2e.ts)的三个 Agent 各运行一次，第四片只分配其他场景。
 
-- **实验性功能**　[终端、搜索与 Forge](optional-host-tools.e2e.ts)和[用户终端](browser-terminal-access.e2e.ts)验证真实宿主权限。[自动继续](session-auto-resume.e2e.ts)和 [Ralph](ralph.e2e.ts)核对回执与取消。[辅助模型](experimental-auxiliary.e2e.ts)与[插件索引和徽章技能](experimental-catalogs.e2e.ts)使用本地提供方和回环索引。[语音、翻译与 Office](optional-input-ui.e2e.ts)和[统计](optional-statistics.e2e.ts)核对原生控件与缺失值。Web 只验 Office 不可用的情况。
-- **连接和输入框**　从[设置与添加](plugin-panel.e2e.ts)、[认证变化后重检](probe-refresh-health.e2e.ts)、[模型切换](acp-model-switch.e2e.ts)、[选项回显](composer-options.e2e.ts)或[模拟账号额度](account-plan.e2e.ts)进入。缓存时钟与刷新时机见[查询单测](../unit/client/account-query.spec.ts)。
+- **实验性功能**　[终端、搜索与 Forge](optional-host-tools.e2e.ts)和[用户终端](browser-terminal-access.e2e.ts)验证宿主工具隔离、分支刷新和原生终端生命周期。[自动继续](session-auto-resume.e2e.ts)核对回执与取消，[Ralph](ralph.e2e.ts)验证原生工作流不进入 ACP 工具目录。[辅助模型](experimental-auxiliary.e2e.ts)与[插件索引和徽章技能](experimental-catalogs.e2e.ts)使用本地提供方和回环索引。[语音、翻译与 Office](optional-input-ui.e2e.ts)和[统计](optional-statistics.e2e.ts)核对原生控件与缺失值。Web 只验 Office 不可用的情况。
+- **连接和输入框**　从[设置与添加](plugin-panel.e2e.ts)、[认证变化后重检](probe-refresh-health.e2e.ts)、[模型切换](acp-model-switch.e2e.ts)或[选项回显](composer-options.e2e.ts)进入。缓存时钟与刷新时机见[查询单测](../unit/client/account-query.spec.ts)。
 - **会话连续性**　用[待发输入与恢复](recovery-queue.e2e.ts)核对草稿、原会话与重发，用[宿主指令交付](host-instruction-delivery.e2e.ts)区分插话和普通消息。[长会话](long-conversation.e2e.ts)可加 `DSH_E2E_LONG_FLOW=1` 扩大脚本化负载，无需模型登录。
 - **界面与生命周期**　查看[触屏和悬停](hover-responsive.e2e.ts)、[键盘与导航](native-navigation.e2e.ts)、[插件停启](plugin-lifecycle.e2e.ts)。[活动节点](live-activity-definition.e2e.ts)直接用宿主 assembler，[插槽](native-slot-anchors.e2e.ts)用 jsdom，视觉问题需另跑浏览器。
 - **桌面**　对使用 [launchBrowser](browser.ts) 的场景，设置 `DSH_E2E_ELECTRON=/绝对路径/Electron` 可用临时用户目录验证 Electron 渲染。安装包、preload、专有协议与更新需要在目标客户端验证。见 [Windows 桌面验收](windows-desktop.md)。
 
-### Fork 与通用子会话审批专项
+### 通用子会话审批专项
 
-[分叉与审批](fork-approval-contracts.e2e.ts)验证分叉失败后没有新开会话，并检查在父页面作出的审批决定是否记入正确的子会话。分支菜单是否可见、宿主是否已建记录需分别检查。[并发审批](parent-permission-options.e2e.ts)覆盖嵌套、刷新与取消后迟到的答复。[审批成本](approval-cost.e2e.ts)按请求比对卡片、决定、执行次数和重连，统计默认写入 `.local/approval-cost/`。`catalogBytes` 是工具列表的 JSON 字节数，不能用于计算模型费用。
+[无人值守成员](parent-permission-options.e2e.ts)覆盖原生和 ACP 父会话、多种选项、语言及嵌套成员。核对单次拒绝、审批归属、无执行记录，以及刷新后不重发。[外部策略](external-permission-policy.e2e.ts)覆盖允许、拒绝、异常、撤回和迟到答复。
 
 ### 如何判断结果
 
@@ -74,7 +86,7 @@ git grep -n 'DSH_E2E_LIVE' -- 'test/e2e/live-*.e2e.ts'
 
 ### 会话与 Teams
 
-[两轮对话](live-agents.e2e.ts)检查更新后的宿主指令、回复和刷新恢复。未限定 `DSH_E2E_LIVE_PROFILES` 会包含 Claude、Codex 和 Devin。下例只发给指定的 Codex 模型。
+[两轮对话](live-agents.e2e.ts)检查 Codex 的宿主指令、回复和刷新恢复。
 
 ```sh
 DSH_E2E_LIVE=1 DSH_E2E_LIVE_PROFILES=codex \
@@ -82,45 +94,22 @@ DSH_E2E_LIVE_CODEX_MODEL="${CODEX_TEST_MODEL:?请选择获授权的模型}" \
 pnpm test:e2e test/e2e/live-agents.e2e.ts
 ```
 
-- 选 `claude` 时使用 `DSH_E2E_LIVE_CLAUDE_MODEL`。省略模型时，Claude 会匹配 Haiku，Codex 会匹配 Mini 或 Spark。用 `DSH_E2E_LIVE_<PROFILE>_ENV_KEYS` 列出需要转发的环境变量名。第三方 Claude 还要核对实际服务地址、鉴权和模型映射。
-- 选 `devin` 时指定 `DEVIN_TEST_MODEL`。使用 `DEVIN_LIVE_AUTH=existing` 时，[临时环境](live-devin-environment.ts)仅复制现有凭据，也可改用 `DSH_E2E_LIVE_DEVIN_ENV_KEYS=WINDSURF_API_KEY`。[价格检查](../../scripts/devin-test-model.ts)核对同账号的 ACP 目录与 CLI 当前报价，默认只接受 Free。已获授权的付费模型需将完整 `cost_summary` 设为 `DEVIN_TEST_COST`。
-- 在 `live-agents.e2e.ts` 中启用 `DSH_E2E_LIVE_STEERING=1` 测插话，或添加 `DSH_E2E_LIVE_TEAMS=1` 测成员任务与消息。两项互斥。Devin Teams 可用 `DSH_E2E_LIVE_DEVIN_PERMISSIONS=inspect` 观察并取消首张权限卡，设为 `1` 测完整生命周期。原生沙箱升权 `DSH_E2E_LIVE_TEAMS_APPROVAL` 不适用于 Devin。Devin Teams 的双模型场景与权限专项分开运行。启用 `DSH_E2E_LIVE_TEAMS_MULTIMODEL=1`，核对 `DSH_E2E_LIVE_TEAMS_SECOND_MODEL` 和 `DSH_E2E_LIVE_TEAMS_SECOND_COST`。
-- `DSH_E2E_RETAIN=1` 仅用于单个明确指定的 profile 与 Chromium。按控制台提示创建 `stopFile` 才会退出。勿分享 `review-instance.json` 或其中的登录链接。
-
-[Real Devin integration](../../.github/workflows/devin-e2e.yml) 单独手动触发，需勾选 `allow_model_usage`。在本机复现该工作流的[工具与成员测试](../../scripts/check-devin-live.ts)时，先构建插件，明确选择模型和登录方式。
-
-```sh
-DEVIN_LIVE_ALLOW_USAGE=1 DEVIN_LIVE_AUTH=existing \
-DEVIN_TEST_MODEL="${DEVIN_TEST_MODEL:?请选择获授权的模型}" \
-node scripts/check-devin-live.ts "$(command -v devin)"
-```
-
-核对进程成功退出和 `LIVE_TEST_PASS`。[诊断记录](../../scripts/devin-live-trace.ts)中的场景结果、历史采集状态和工具回执分别判断。历史已存储不证明实时送达，日志相邻也不证明请求相同。
+可用 DSH_E2E_LIVE_STEERING=1 测试插话。仅在获准使用对应模型和工具的范围内运行。
 
 ### 登录和额度
 
-[从目录添加到首次回复](live-catalog-onboarding.e2e.ts)用 `DSH_E2E_LIVE_CATALOG` 每次选择 `antigravity`、`codebuddy` 或 `devin`。先检查 PATH 和登录。Antigravity 用 `DSH_E2E_LIVE_ANTIGRAVITY_MODEL`，Devin 用 `DEVIN_TEST_MODEL`，CodeBuddy 使用用例内指定的模型。该检查会发送真实请求。
-
-[账号详情](live-account-details.e2e.ts)用 `DSH_E2E_LIVE_ACCOUNT_DETAILS=1` 读取 Codex、Devin 和 Antigravity 的现有账号，另查 CodeBuddy 套餐入口。先确认这些账号都在授权范围内。预览、仅套餐、无额度和地区限制等条件按文件中的开关选择，负例不能替代有额度的正例。不要保存真实账户页面或原始返回值。企业共享与席位测试需注明对应的账号类型或受控样本。
-
-在 GitHub Actions 的 [Manual checks](../../.github/workflows/manual-checks.yml) 中选择 `devin_account`，可用 Windows 临时普通账号核对 Devin 套餐，不发送模型请求。Antigravity 的独立对照见 [Windows 指南](windows-desktop.md)。
+[添加预设](live-catalog-onboarding.e2e.ts)需要选择 antigravity 和明确的测试模型。[账户详情](live-account-details.e2e.ts)只检查 Codex 和 Antigravity。通用 ACP 的会话额度使用模拟连接测试。
 
 ## 其他真实 Agent 专项
 
 先确认各文件的启用条件、命令和实际认证方式。以下专项都有独立开关。
 
-- [Codex 输出](live-main-stream.e2e.ts)和[等待回执](live-codex-wait.e2e.ts)要求明确的 Codex 模型。等待回执使用脚本化子会话，每次需新的证据目录。
-- [Devin 根与子会话审批](live-managed-approval.e2e.ts)及[父级并发审批](live-parent-permission.e2e.ts)会在临时工作区尝试写入。核对实际原始选项、审批归属及文件结果。项目 Deny 不能证明企业策略已生效。
-- 真实审批类用例按要求设置 `DSH_E2E_ADAPTER_DIRECTORY` 和对应 CLI 路径。[OpenCode](live-opencode-ai-approval.e2e.ts)用本机固定应答，[Devin](live-devin-ai-review.e2e.ts)和 [CodeBuddy](live-codebuddy-ai-approval.e2e.ts)涉及真实推理。[跨 Agent 审批](live-global-approval.e2e.ts)用 `DSH_E2E_REVIEW_PAIR` 限定业务方与审查方，核对两边模型及本机推理服务。
+- [Codex 输出](live-main-stream.e2e.ts)要求明确的 Codex 模型。
 
 ## 真实 Agent 续聊测试（按需开启）
 
 - [独立 Antigravity ACP Server](live-antigravity.e2e.ts)与目录里的 `agy acp` 可使用不同登录。设置 `DSH_E2E_LIVE_ANTIGRAVITY=1`、指向独立 Server 绝对路径的 `DSH_E2E_LIVE_ANTIGRAVITY_COMMAND` 和已授权的 `DSH_E2E_LIVE_ANTIGRAVITY_MODEL`。按需用 `DSH_E2E_LIVE_ANTIGRAVITY_HARNESS` 指定外部 harness。
-- [MCP 续聊](live-mcp-continuation.e2e.ts)设置 `DSH_E2E_LIVE_MCP_CONTINUATION=1`。`DSH_E2E_LIVE_MCP_PROFILE` 可选 `devin`、`codebuddy` 或 `antigravity`。同一前缀下用 `MODEL` 指定精确模型，`COMMAND` 指定绝对路径，`ARGS` 为 JSON 字符串数组。该入口独立配置模型，运行前另行确认登录和价格。核对标记文件的读取、待办写入及同会话续聊。
-
-## 重大版本的真实长任务回归
-
-[长任务](live-long-task.e2e.ts)用 `DSH_E2E_LIVE_LONG_TASK=1` 和 `DSH_E2E_LIVE_LONG_TASK_PROFILE` 选择 `devin` 或 `codebuddy`。运行前核对 `agentProfiles` 的实际模型和环境。默认包含源码追问、团队任务、审批与中断恢复。仅测团队可设置 `DSH_E2E_LIVE_LONG_TASK_SCENARIOS=teams-only`。其余组合见 `selectedScenarios`，部分验证、未运行与成功分开记录。用 DSH 会话事实核对成员和任务，区分宿主工具与 CLI 自有工具。
+- [MCP 续聊](live-mcp-continuation.e2e.ts)使用 DSH_E2E_LIVE_MCP_CONTINUATION=1，显式选择 codex 或 antigravity，并提供获准使用的配置。
 
 ## 版本迁移的补充验证
 

@@ -5,30 +5,24 @@ import { fileURLToPath } from 'node:url'
 
 export const E2E_SHARD_COUNT = 4
 export const NATIVE_PARITY_FILE = 'test/e2e/native-parity.e2e.ts'
-export const NATIVE_PARITY_PROFILES = ['claude', 'codex', 'devin'] as const
+export const NATIVE_PARITY_PROFILES = ['antigravity', 'codex', 'generic'] as const
 
 // Approximate median runtime of the slowest fixtures, rounded to 5s. Weights
 // only affect placement. Live suites still enter the inventory but are opt-in.
-const parityWeights = { devin: 200, codex: 180, claude: 190 }
+const parityWeights = { generic: 200, codex: 180, antigravity: 190 }
 const fileWeights: Record<string, number> = {
   'agent-controls': 135,
   'parent-permission-options': 110,
   'session-handoff': 105,
-  'agent-teams': 95,
   'acp-model-switch': 80,
   'stream-segments': 70,
   'native-work-details': 65,
   'terminal-jobs': 65,
   'creator-flow': 55,
   settlement: 55,
-  'team-approvals': 55,
   'optional-host-tools': 50,
-  'team-management': 50,
   'acp-preset': 45,
-  'product-controls': 45,
   'schedule-tools': 45,
-  'teams-boundaries': 45,
-  'fork-approval-contracts': 40,
   'optional-input-ui': 40,
   'plugin-panel': 40,
   'permission-isolation': 35,
@@ -54,7 +48,7 @@ export function nativeParityProfiles(value: string | undefined): string[] {
     new Set(selected).size !== selected.length ||
     selected.some((profile) => !NATIVE_PARITY_PROFILES.some((known) => known === profile))
   ) {
-    throw new Error('Native parity profiles must be a nonempty, unique subset of claude,codex,devin')
+    throw new Error('Native parity profiles must be a nonempty, unique subset of antigravity,codex,generic')
   }
   return selected
 }

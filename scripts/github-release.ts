@@ -165,8 +165,11 @@ export function renderNotes(input: {
       commits || '此标签没有新增非合并提交。 / No new non-merge commits for this tag.',
     ].join('\n\n')
   // Never suggest an unpinned host (or a development file/link dependency) for historical installs.
-  const install =
-    host && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(host)
+  const listed = compatibility?.split('||').map((item) => item.trim()) ?? []
+  const explicitHosts = listed.length > 1 && listed.every((item) => versionPattern.test('v' + item))
+  const install = explicitHosts
+    ? `\`\`\`sh\ndsh plugin --profile web add ${packageName}@${source.version}\n\`\`\``
+    : host && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(host)
       ? `\`\`\`sh\nnpx @deepseek-ai/dsh@${host} plugin --profile web add ${packageName}@${source.version}\n\`\`\``
       : `在该版本的 [安装说明](${base}/blob/${tag}/README.md) 中选择匹配的宿主，并使用精确插件版本 \`${packageName}@${source.version}\`。\n\nChoose the matching host from this version's [installation guide](${base}/blob/${tag}/README.en.md) and install the exact plugin version above.`
   return (
@@ -175,9 +178,9 @@ export function renderNotes(input: {
       '### 兼容与安装 / Compatibility and installation',
       `- DSH 声明兼容范围 / Declared DSH compatibility: ${compatibility ? `\`${compatibility}\`` : '该版本未声明 / Not declared in this version'}。`,
       `- Node.js: \`${published.engines?.node ?? '未声明 / Not declared'}\`。`,
-      '- 请在升级前匹配宿主版本；声明范围不代表每个版本均已测试。 / Match the host before upgrading; a declared range does not imply every version was tested.',
+      '- 升级前请确认当前 DSH 版本在上述兼容范围内。 / Check your installed DSH version against the declared range before upgrading.',
       install,
-      '更新后重启 DSH 并刷新页面。此发行是插件包；桌面安装包需另行更新。\n\nRestart DSH and refresh the page after updating. This is a plugin release; desktop installers are updated separately.',
+      '更新后重启 DSH 并刷新页面。桌面安装包需另行更新。\n\nRestart DSH and refresh the page after updating. This is a plugin release; desktop installers are updated separately.',
       '### 发布记录 / Publication',
       `- npm 发布时间 / npm published at: ${publishedAt}（UTC）`,
       `- [npm ${source.version}](https://www.npmjs.com/package/${packageName}/v/${source.version}) · [源码 / Source](${base}/tree/${sha})`,

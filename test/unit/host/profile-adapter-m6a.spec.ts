@@ -1,11 +1,8 @@
-import { liveProjectionSnapshot } from '../../support/projections.ts'
 import { drain, seam } from '../../support/profile-adapter.ts'
 import { firstTurnOptionsRecord, type FirstTurnOptions } from '../../../src/domain/session/first-turn-options.ts'
 import type { SessionEventLike, SessionLike } from '../../../src/domain/session/session-facts.ts'
 import { withSessionFacts } from '../../support/session-facts.ts'
 import { describe, expect, it } from 'vitest'
-import type { Context } from '@deepseek-ai/cordis'
-import { AcpHostContinuity } from '../../../src/host/composition/host-continuity.ts'
 import {
   HarnessError,
   LlmError,
@@ -21,7 +18,6 @@ import type { AcpProfileRuntime } from '../../../src/host/composition/profile-ad
 import { unsentModelSwitchRecord } from '../../../src/domain/session/unsent-model-switch.ts'
 import { managedModelRetryNotice } from '../../../src/host/composition/managed-model-resend.ts'
 import type { AcpBindingRecord, AcpSidecar } from '../../../src/persistence/sidecar.ts'
-import { modeIntentBindingKey } from '../../../src/persistence/sidecar.ts'
 import type { DispatchLedgerStore, DispatchRecord } from '../../../src/runtime/session/dispatch-ledger.ts'
 import { ACP_CURRENT_CONFIG_MODEL_ID, acpDeclaredModelRoute } from '../../../src/contract/model-selection.ts'
 
@@ -143,215 +139,6 @@ function options(): NonNullable<AcpProfileRuntime['configOptions']> {
 }
 
 describe('ACP M6a session configuration convergence', () => {
-  it.each([
-    'profile',
-    'inherit',
-    'cross-provider',
-    'different-agent',
-    'parent-unselected',
-    'child-override',
-    'missing',
-    'wrong-ack',
-    'owner-change',
-    'repeat',
-    'off',
-  ] as const)('checks a delegated permission mode before the member session/prompt (%s)', async (scenario) => {
-    const childHeader = { cwd: '/workspace', origin: 'subagent', parentSession: 'parent' }
-    let parentProvider = 'acp-test'
-    const agent = (id: string, header: typeof childHeader | { cwd: string }) => ({
-      id,
-      session: { header, requestHeader: () => ({ config: { provider: 'acp-test' } }), isOwnSeq: () => true },
-      model: { current: () => ({ provider: id === 'parent' ? parentProvider : 'acp-test' }) },
-    })
-    const parent = agent('parent', { cwd: '/workspace' })
-    const child = agent('child', childHeader)
-    let liveChild = child
-    const history: SessionEventLike[] = [
-      { type: 'step/start', seq: 1, data: { turn: 1, step: 0 } },
-      { type: 'user/message', seq: 2, data: message },
-    ]
-    const hostSession = (owner: typeof parent) =>
-      withSessionFacts({
-        identity: owner.session,
-        header: owner.session.header,
-        inheritedEventCount: 0,
-        snapshotEvents: () => history,
-      })
-    const host = { child: hostSession(child), parent: hostSession(parent) }
-    let configuredMode = scenario === 'missing' ? 'undocumented' : 'plan'
-    const services = {
-      agents: { get: (id: string) => (id === 'child' ? liveChild : parent) },
-      subagents: { rootOf: () => parent },
-      sessionProjections: {
-        getProjections: () =>
-          liveProjectionSnapshot({ acpExecution: { externalSubagent: false }, subagent: { seq: 0 } }),
-      },
-      acpDelegationPolicy: {
-        modeFor: () => ({
-          followParent: [
-            'inherit',
-            'cross-provider',
-            'different-agent',
-            'parent-unselected',
-            'child-override',
-          ].includes(scenario),
-          ...(scenario !== 'off' && { modeId: configuredMode }),
-        }),
-      },
-    }
-    const ctx = { get: (key: keyof typeof services) => services[key] } as unknown as Context
-    const continuity = new AcpHostContinuity()
-    const ledger = new Ledger()
-    const bindings = new Map<string, AcpBindingRecord>()
-    const store = {
-      ...sidecar,
-      append: async (...[id, entry]: Parameters<AcpSidecar['append']>) => {
-        if (entry.kind === 'binding') bindings.set(id, { ...entry.data, time: 1 })
-      },
-      readLatestBinding: async (id: string) => {
-        const binding = bindings.get(id)
-        return binding && { status: 'ok' as const, binding }
-      },
-      readModeIntent: async (id: string) => {
-        const binding = bindings.get(id)
-        return scenario === 'child-override' && id === 'child' && binding
-          ? { modeId: 'ask', bindingKey: modeIntentBindingKey(binding) }
-          : undefined
-      },
-      clearModeIntent: async () => {},
-      readDispatch: async (id: string, key: string) => ledger.read(id, key),
-      clearDispatch: async (_id: string, key?: string) => {
-        ledger.records = ledger.records.filter((record) => record.key !== key)
-      },
-    }
-    const mode = {
-      type: 'select' as const,
-      category: 'mode',
-      id: 'work-style',
-      name: 'Workflow',
-      currentValue: 'ask',
-      options: ['ask', 'plan', 'review'].map((value) => ({ value, name: value })),
-    }
-    const childWrites: Array<[string, string | boolean]> = []
-    const sent = { value: 0 }
-    const parentRuntime = runtimeFor([], [mode], { value: 0 })
-    const childRuntime = runtimeFor(childWrites, [...options(), mode], sent, { confirm: scenario !== 'wrong-ack' })
-    for (const [id, runtime] of [
-      ['parent', parentRuntime],
-      ['child', childRuntime],
-    ] as const) {
-      Object.assign(runtime, {
-        acpSessionId: id + '-acp',
-        agentInfo: { name: id === 'child' && scenario === 'different-agent' ? 'Other' : 'Demo', version: '1' },
-        liveAgentCapabilities: {},
-      })
-    }
-    const prompt = childRuntime.prompt.bind(childRuntime)
-    childRuntime.prompt = async (...args) => {
-      if (scenario === 'owner-change') liveChild = { ...child }
-      args[6]?.beforeDispatch?.()
-      return prompt(...args)
-    }
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => profile,
-      seam(),
-      (id) => host[id as keyof typeof host],
-      ledger,
-      undefined,
-      (opts) => (opts.diagnosticDshSessionId === 'parent' ? parentRuntime : childRuntime),
-      store,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      ctx,
-      continuity,
-    )
-    try {
-      if (services.acpDelegationPolicy.modeFor().followParent) {
-        await drain(adapter.stream(request('parent', { model: ACP_CURRENT_CONFIG_MODEL_ID })))
-        if (scenario === 'parent-unselected') await parentRuntime.setConfigOption!(mode.id, 'review')
-        else await adapter.setAgentSessionOption('parent', { kind: 'config', id: mode.id, value: 'review' })
-        if (scenario === 'cross-provider') parentProvider = 'acp-other'
-      }
-      const running = drain(adapter.stream(request('child', { model: ACP_CURRENT_CONFIG_MODEL_ID })))
-      if (['missing', 'wrong-ack', 'owner-change'].includes(scenario)) {
-        await expect(running).rejects.toMatchObject({
-          code:
-            scenario === 'missing'
-              ? 'ACP_CONFIG_UNSUPPORTED'
-              : scenario === 'wrong-ack'
-                ? 'ACP_CONFIG_SYNC_FAILED'
-                : 'ACP_PROMPT_NOT_DISPATCHED',
-        })
-        expect(sent.value).toBe(0)
-      } else {
-        await running
-        expect(sent.value).toBe(1)
-        expect(childWrites).toEqual(
-          ['off', 'child-override'].includes(scenario) ? [] : [[mode.id, scenario === 'inherit' ? 'review' : 'plan']],
-        )
-        expect(childRuntime.configOptions?.find((o) => o.id === 'model')?.currentValue).toBe('old-model')
-        if (scenario === 'repeat') {
-          expect(bindings.get('child')?.committedPromptOrdinal).toBe(1)
-          configuredMode = 'removed-mode'
-          childRuntime.restore = async () => 'reused'
-          const next = createUserMessage({
-            source: { kind: 'user' },
-            content: [{ type: 'text', text: 'another task' }],
-          })
-          history.push(
-            { type: 'turn/end', seq: 3, data: { reason: { kind: 'completed' } } },
-            { type: 'turn/start', seq: 4, data: { turn: 2 } },
-            { type: 'step/start', seq: 5, data: { turn: 2, step: 0 } },
-            { type: 'user/message', seq: 6, data: next },
-          )
-          await drain(adapter.stream(request('child', { model: ACP_CURRENT_CONFIG_MODEL_ID, messages: [next] })))
-          expect(sent.value).toBe(2)
-          expect(childWrites).toEqual([[mode.id, 'plan']])
-        }
-      }
-    } finally {
-      await adapter.close()
-      await continuity.close()
-    }
-  })
-  it.each([
-    { id: 'kimi', config: profile },
-    { id: 'saved-agent', config: { ...profile, runtime: 'kimi' as const } },
-  ])('keeps a retired configuration unavailable before creating a runtime ($id)', async ({ id, config }) => {
-    let created = false
-    const ledger = new Ledger()
-    const live = session()
-    const adapter = new AcpProfileAdapter(
-      id,
-      () => config,
-      seam(),
-      () => live,
-      ledger,
-      undefined,
-      () => {
-        created = true
-        throw new Error('retired runtime must never be created')
-      },
-      sidecar,
-    )
-    try {
-      await expect(drain(adapter.stream(request('retired-session', { provider: `acp-${id}` })))).rejects.toMatchObject({
-        code: 'ACP_AGENT_RETIRED',
-      })
-      expect(created).toBe(false)
-      expect(ledger.records).toEqual([])
-    } finally {
-      await adapter.close()
-    }
-  })
-
   it.each([undefined, []].map((initial) => ({ initial })))(
     'starts an Agent without model options using its current configuration ($initial)',
     async ({ initial }) => {
@@ -359,16 +146,15 @@ describe('ACP M6a session configuration convergence', () => {
       const promptCount = { value: 0 }
       const ledger = new Ledger()
       const live = session()
-      const adapter = new AcpProfileAdapter(
-        'test',
-        () => profile,
-        seam(),
-        () => live,
-        ledger,
-        undefined,
-        () => runtimeFor(calls, initial, promptCount),
+      const adapter = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: () => profile,
+        subprocess: seam(),
+        sessionOf: () => live,
+        ledgerStore: ledger,
+        runtimeFactory: () => runtimeFor(calls, initial, promptCount),
         sidecar,
-      )
+      })
       await drain(adapter.stream(request('session-default', { model: ACP_CURRENT_CONFIG_MODEL_ID })))
       expect(promptCount.value).toBe(1)
       expect(calls).toEqual([])
@@ -395,16 +181,15 @@ describe('ACP M6a session configuration convergence', () => {
         },
       ]
       const live = session()
-      const adapter = new AcpProfileAdapter(
-        'test',
-        () => profile,
-        seam(),
-        () => live,
-        new Ledger(),
-        undefined,
-        () => runtimeFor(calls, initial, promptCount),
+      const adapter = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: () => profile,
+        subprocess: seam(),
+        sessionOf: () => live,
+        ledgerStore: new Ledger(),
+        runtimeFactory: () => runtimeFor(calls, initial, promptCount),
         sidecar,
-      )
+      })
       await drain(adapter.stream(request('session-generic-option', { model: ACP_CURRENT_CONFIG_MODEL_ID })))
       expect(calls).toEqual([])
       await adapter.setAgentSessionOption('session-generic-option', { kind: 'config', id: 'model', value: 'two' })
@@ -428,16 +213,15 @@ describe('ACP M6a session configuration convergence', () => {
           },
     )
     const live = session()
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => profile,
-      seam(),
-      () => live,
-      new Ledger(),
-      undefined,
-      () => runtimeFor(calls, initial, promptCount),
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => profile,
+      subprocess: seam(),
+      sessionOf: () => live,
+      ledgerStore: new Ledger(),
+      runtimeFactory: () => runtimeFor(calls, initial, promptCount),
       sidecar,
-    )
+    })
     await drain(
       adapter.stream(request('session-reserved-model', { model: acpDeclaredModelRoute(ACP_CURRENT_CONFIG_MODEL_ID) })),
     )
@@ -450,16 +234,15 @@ describe('ACP M6a session configuration convergence', () => {
     const promptCount = { value: 0 }
     const ledger = new Ledger()
     const live = session()
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => profile,
-      seam(),
-      () => live,
-      ledger,
-      undefined,
-      () => runtimeFor(calls, undefined, promptCount),
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => profile,
+      subprocess: seam(),
+      sessionOf: () => live,
+      ledgerStore: ledger,
+      runtimeFactory: () => runtimeFor(calls, undefined, promptCount),
       sidecar,
-    )
+    })
     await expect(drain(adapter.stream(request('session-missing-explicit-model')))).rejects.toMatchObject({
       code: 'ACP_CONFIG_UNSUPPORTED',
     })
@@ -476,14 +259,13 @@ describe('ACP M6a session configuration convergence', () => {
       { id: 'auto_compact', name: 'Auto compact', type: 'boolean' as const, category: 'behavior', currentValue: true },
     ]
     const live = session()
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => profile,
-      seam(),
-      () => live,
-      new Ledger(),
-      undefined,
-      () => {
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => profile,
+      subprocess: seam(),
+      sessionOf: () => live,
+      ledgerStore: new Ledger(),
+      runtimeFactory: () => {
         const runtime = runtimeFor(calls, initial, promptCount)
         Object.assign(runtime, {
           modes: {
@@ -499,7 +281,7 @@ describe('ACP M6a session configuration convergence', () => {
         return runtime
       },
       sidecar,
-    )
+    })
     await drain(adapter.stream(request('session-controls')))
     const snapshot = await adapter.agentSessionSnapshot('session-controls')
     expect(snapshot.freshness).toBe('live')
@@ -579,7 +361,7 @@ describe('ACP M6a session configuration convergence', () => {
       if (outcome === 'drift') await runtime.setConfigOption!('workflow', 'ask')
       if (outcome === 'lost-peer' || outcome === 'replaced-peer')
         Object.assign(runtime, { acpSessionId: outcome === 'lost-peer' ? undefined : 'another-session' })
-      args[6]?.beforeDispatch?.()
+      args[5]?.beforeDispatch?.()
       const reply = await original(...args)
       return outcome === 'peer-cancelled' ? { stopReason: 'cancelled' } : reply
     }
@@ -599,13 +381,13 @@ describe('ACP M6a session configuration convergence', () => {
         ledger.records = ledger.records.filter((record) => record.key !== key)
       },
     }
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => profile,
-      seam(),
-      () => input,
-      ledger,
-      () => ({
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => profile,
+      subprocess: seam(),
+      sessionOf: () => input,
+      ledgerStore: ledger,
+      probeFactory: () => ({
         listModels: async () => [],
         probeSnapshot: () => ({
           key: 'test',
@@ -623,9 +405,9 @@ describe('ACP M6a session configuration convergence', () => {
           },
         }),
       }),
-      () => runtime,
-      outcome === 'no-sidecar' ? undefined : store,
-    )
+      runtimeFactory: () => runtime,
+      sidecar: outcome === 'no-sidecar' ? undefined : store,
+    })
     const choice = { kind: 'config' as const, id: 'workflow', value: 'plan' }
     expect(adapter.firstTurnControls('first')).toBeUndefined()
     expect(() => adapter.setFirstTurnOption('first', choice, () => true, 0)).toThrow()
@@ -751,16 +533,15 @@ describe('ACP M6a session configuration convergence', () => {
     const calls: Array<[string, string | boolean]> = []
     const promptCount = { value: 0 }
     const live = session()
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => profile,
-      seam(),
-      () => live,
-      new Ledger(),
-      undefined,
-      () => runtimeFor(calls, options(), promptCount),
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => profile,
+      subprocess: seam(),
+      sessionOf: () => live,
+      ledgerStore: new Ledger(),
+      runtimeFactory: () => runtimeFor(calls, options(), promptCount),
       sidecar,
-    )
+    })
     await drain(adapter.stream(request('session-a', { reasoningEffort: ReasoningEffortId('high') })))
     expect(calls).toEqual([
       ['model', 'target-model'],
@@ -776,16 +557,15 @@ describe('ACP M6a session configuration convergence', () => {
       option.type !== 'select' ? option : { ...option, currentValue: option.id === 'model' ? 'target-model' : 'high' },
     )
     const live = session()
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => profile,
-      seam(),
-      () => live,
-      new Ledger(),
-      undefined,
-      () => runtimeFor(calls, initial, promptCount),
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => profile,
+      subprocess: seam(),
+      sessionOf: () => live,
+      ledgerStore: new Ledger(),
+      runtimeFactory: () => runtimeFor(calls, initial, promptCount),
       sidecar,
-    )
+    })
     await drain(adapter.stream(request('session-b', { reasoningEffort: ReasoningEffortId('high') })))
     expect(calls).toEqual([])
     expect(promptCount.value).toBe(1)
@@ -797,7 +577,7 @@ describe('ACP M6a session configuration convergence', () => {
     let sent = false
     runtime.prompt = async (...args) => {
       await runtime.setConfigOption!('model', 'old-model')
-      args[6]?.beforeDispatch?.()
+      args[5]?.beforeDispatch?.()
       sent = true
       return send(...args)
     }
@@ -809,16 +589,15 @@ describe('ACP M6a session configuration convergence', () => {
         ledger.records = ledger.records.filter((record) => record.key !== key)
       },
     }
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => profile,
-      seam(),
-      () => live,
-      ledger,
-      undefined,
-      () => runtime,
-      store,
-    )
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => profile,
+      subprocess: seam(),
+      sessionOf: () => live,
+      ledgerStore: ledger,
+      runtimeFactory: () => runtime,
+      sidecar: store,
+    })
     await expect(drain(adapter.stream(request('named-drift')))).rejects.toMatchObject({
       code: 'ACP_PROMPT_NOT_DISPATCHED',
     })
@@ -838,16 +617,15 @@ describe('ACP M6a session configuration convergence', () => {
           : { ...option, currentValue: 'high', options: [{ value: 'low', name: 'Low' }] },
     )
     const live = session()
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => profile,
-      seam(),
-      () => live,
-      new Ledger(),
-      undefined,
-      () => runtimeFor(calls, initial, promptCount),
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => profile,
+      subprocess: seam(),
+      sessionOf: () => live,
+      ledgerStore: new Ledger(),
+      runtimeFactory: () => runtimeFor(calls, initial, promptCount),
       sidecar,
-    )
+    })
     await drain(adapter.stream(request('session-legacy-current', { reasoningEffort: ReasoningEffortId('high') })))
     expect(calls).toEqual([])
     expect(promptCount.value).toBe(1)
@@ -864,16 +642,15 @@ describe('ACP M6a session configuration convergence', () => {
           : { ...option, currentValue: 'on', options: [{ value: 'on', name: 'Thinking On' }] },
     )
     const live = session()
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => profile,
-      seam(),
-      () => live,
-      new Ledger(),
-      undefined,
-      () => runtimeFor(calls, resumed, promptCount),
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => profile,
+      subprocess: seam(),
+      sessionOf: () => live,
+      ledgerStore: new Ledger(),
+      runtimeFactory: () => runtimeFor(calls, resumed, promptCount),
       sidecar,
-    )
+    })
     await expect(
       drain(adapter.stream(request('session-generic-resume', { reasoningEffort: ReasoningEffortId('high') }))),
     ).rejects.toMatchObject({ code: 'ACP_CONFIG_UNSUPPORTED' })
@@ -889,16 +666,15 @@ describe('ACP M6a session configuration convergence', () => {
       option.id === 'model' && option.type === 'select' ? { ...option, currentValue: 'target-model' } : option,
     )
     const live = session()
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => profile,
-      seam(),
-      () => live,
-      ledger,
-      undefined,
-      () => runtimeFor(calls, initial, promptCount),
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => profile,
+      subprocess: seam(),
+      sessionOf: () => live,
+      ledgerStore: ledger,
+      runtimeFactory: () => runtimeFor(calls, initial, promptCount),
       sidecar,
-    )
+    })
     await expect(
       drain(adapter.stream(request('session-c', { reasoningEffort: ReasoningEffortId('xhigh') }))),
     ).rejects.toMatchObject({ code: 'ACP_CONFIG_UNSUPPORTED' })
@@ -915,16 +691,15 @@ describe('ACP M6a session configuration convergence', () => {
     const promptCount = { value: 0 }
     const ledger = new Ledger()
     const live = session()
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => profile,
-      seam(),
-      () => live,
-      ledger,
-      undefined,
-      () => runtimeFor(calls, options(), promptCount, behavior),
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => profile,
+      subprocess: seam(),
+      sessionOf: () => live,
+      ledgerStore: ledger,
+      runtimeFactory: () => runtimeFor(calls, options(), promptCount, behavior),
       sidecar,
-    )
+    })
     await expect(
       drain(adapter.stream(request(`session-${_label}`, { reasoningEffort: ReasoningEffortId('high') }))),
     ).rejects.toMatchObject({ code: 'ACP_CONFIG_SYNC_FAILED' })
@@ -939,16 +714,15 @@ describe('ACP M6a session configuration convergence', () => {
     const controller = new AbortController()
     controller.abort()
     const live = session()
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => profile,
-      seam(),
-      () => live,
-      ledger,
-      undefined,
-      () => runtimeFor(calls, options(), promptCount),
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => profile,
+      subprocess: seam(),
+      sessionOf: () => live,
+      ledgerStore: ledger,
+      runtimeFactory: () => runtimeFor(calls, options(), promptCount),
       sidecar,
-    )
+    })
     await expect(
       drain(
         adapter.stream(
@@ -964,16 +738,15 @@ describe('ACP M6a session configuration convergence', () => {
     const calls: Array<[string, string | boolean]> = []
     const promptCount = { value: 0 }
     const live = session()
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => profile,
-      seam(),
-      () => live,
-      new Ledger(),
-      undefined,
-      () => runtimeFor(calls, options(), promptCount, { reasoningAfterModel: ['low', 'ultra'] }),
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => profile,
+      subprocess: seam(),
+      sessionOf: () => live,
+      ledgerStore: new Ledger(),
+      runtimeFactory: () => runtimeFor(calls, options(), promptCount, { reasoningAfterModel: ['low', 'ultra'] }),
       sidecar,
-    )
+    })
     await drain(adapter.stream(request('session-model-dependent', { reasoningEffort: ReasoningEffortId('ultra') })))
     expect(calls).toEqual([
       ['model', 'target-model'],
@@ -987,16 +760,15 @@ describe('ACP M6a session configuration convergence', () => {
     const promptCount = { value: 0 }
     const ledger = new Ledger()
     const live = session()
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => profile,
-      seam(),
-      () => live,
-      ledger,
-      undefined,
-      () => runtimeFor(calls, options(), promptCount, { reasoningAfterModel: ['low', 'ultra'] }),
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => profile,
+      subprocess: seam(),
+      sessionOf: () => live,
+      ledgerStore: ledger,
+      runtimeFactory: () => runtimeFor(calls, options(), promptCount, { reasoningAfterModel: ['low', 'ultra'] }),
       sidecar,
-    )
+    })
     await expect(
       drain(adapter.stream(request('session-rollback', { reasoningEffort: ReasoningEffortId('xhigh') }))),
     ).rejects.toMatchObject({ code: 'ACP_CONFIG_UNSUPPORTED' })
@@ -1013,16 +785,16 @@ describe('ACP M6a session configuration convergence', () => {
     const promptCount = { value: 0 }
     const ledger = new Ledger()
     const live = session()
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => profile,
-      seam(),
-      () => live,
-      ledger,
-      undefined,
-      () => runtimeFor(calls, options(), promptCount, { reasoningAfterModel: ['low', 'ultra'], failRollback: true }),
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => profile,
+      subprocess: seam(),
+      sessionOf: () => live,
+      ledgerStore: ledger,
+      runtimeFactory: () =>
+        runtimeFor(calls, options(), promptCount, { reasoningAfterModel: ['low', 'ultra'], failRollback: true }),
       sidecar,
-    )
+    })
     await expect(
       drain(adapter.stream(request('session-rollback-failed', { reasoningEffort: ReasoningEffortId('xhigh') }))),
     ).rejects.toThrow('previous model could not be restored')
@@ -1053,16 +825,15 @@ describe('ACP M6a session configuration convergence', () => {
       await setConfigOption(id, value, signal)
     }
     const live = session()
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => profile,
-      seam(),
-      () => live,
-      ledger,
-      undefined,
-      () => runtime,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => profile,
+      subprocess: seam(),
+      sessionOf: () => live,
+      ledgerStore: ledger,
+      runtimeFactory: () => runtime,
       sidecar,
-    )
+    })
     try {
       const error = await drain(
         adapter.stream(

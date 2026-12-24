@@ -9,55 +9,6 @@ import {
 } from '../../../src/client/data/logic.ts'
 import type { AcpHealthRequest, AcpHealthView } from '../../../src/contract/remote.ts'
 
-it('pins the verified reviewer and opts in atomically, refusing stale catalogs and identities', async () => {
-  const selection = { profileId: 'generic', model: 'work/fast', identity: '0123456789abcdef' }
-  const health = vi.fn().mockResolvedValue({
-    ok: true,
-    value: view([
-      {
-        ...row('generic', '2.3.2'),
-        reviewIdentity: selection.identity,
-        openCodeReviewModels: [{ id: selection.model, name: 'Fast' }],
-      },
-    ]),
-  })
-  const { controller, mutate } = panel(health)
-  expect(await controller.selectReviewModel(selection, true)).toBe('refused')
-  await controller.refreshHealth()
-  expect(await controller.selectReviewModel({ ...selection, model: 'work/missing' }, true)).toBe('refused')
-  expect(await controller.selectReviewModel({ ...selection, identity: '1111111111111111' }, true)).toBe('refused')
-  await controller.selectReviewModel(selection, true)
-  await controller.setAiApproval(false)
-  expect(mutate.mock.calls).toEqual([
-    [
-      [
-        { op: 'set', path: ['reviewSelection'], value: selection },
-        { op: 'set', path: ['aiApproval'], value: true },
-        { op: 'set', path: ['highRiskAction'], value: 'deny' },
-      ],
-      1,
-    ],
-    [[{ op: 'set', path: ['aiApproval'], value: false }], 1],
-  ])
-  expect(health).toHaveBeenCalledTimes(1)
-  controller.dispose()
-})
-
-it('retains manual high-risk decisions when upgrading a previously enabled account', async () => {
-  const { controller, mutate } = panel(vi.fn(), { aiApproval: true })
-  await controller.setAiApproval(false)
-  expect(mutate).toHaveBeenCalledWith(
-    [
-      { op: 'set', path: ['aiApproval'], value: false },
-      { op: 'set', path: ['highRiskAction'], value: 'ask' },
-    ],
-    1,
-  )
-  await controller.setHighRiskAction('deny')
-  expect(mutate).toHaveBeenLastCalledWith([{ op: 'set', path: ['highRiskAction'], value: 'deny' }], 1)
-  controller.dispose()
-})
-
 function deferred<T>() {
   let resolve!: (value: T) => void
   const promise = new Promise<T>((done) => {
@@ -69,7 +20,7 @@ function deferred<T>() {
 it.each([
   ['LANG', 'zh_CN.UTF-8'],
   ['API_KEY', 'rotated'],
-])('retains the pinned OpenCode reviewer while rechecking an edited %s', async (key, value) => {
+])('rechecks the connection after changing %s and preserves the remaining fields', async (key, value) => {
   const health = vi.fn().mockResolvedValue({ ok: true, value: view([row('work', 'new')]) })
   const { controller, publishAgent, mutate } = panel(health)
   const profile = {
@@ -77,8 +28,6 @@ it.each([
     command: 'opencode',
     args: ['acp'],
     env: { LANG: 'en_US.UTF-8', API_KEY: 'previous' },
-    openCodeReviewModel: 'local/private-review',
-    openCodeProjectTools: [{ directory: '/projects/demo', tool: 'todo_write' }],
   }
   publishAgent('work', profile)
   const edited = { ...profile, env: { ...profile.env, [key]: value } }
@@ -217,16 +166,14 @@ describe('AcpPanelController targeted health checks', () => {
 
   it('carries a Host version mismatch into the panel and clears it when the Host no longer reports one', async () => {
     const responses = [
-      { ...view([]), localReviewUnavailable: true, hostVersion: { required: '0.2.2-rc.1', running: '0.2.2-rc.2' } },
+      { ...view([]), hostVersion: { required: '0.2.2-rc.1', running: '0.2.2-rc.2' } },
       { ...view([]), hostVersion: { required: 1 } },
     ]
     const { controller, store } = panel(async () => ({ ok: true, value: responses.shift() }))
     await controller.refreshHealth()
     expect(store.getSnapshot().health.hostVersion).toEqual({ required: '0.2.2-rc.1', running: '0.2.2-rc.2' })
-    expect(store.getSnapshot().health.localReviewUnavailable).toBe(true)
     await controller.refreshHealth()
     expect(store.getSnapshot().health.hostVersion).toBeUndefined()
-    expect(store.getSnapshot().health.localReviewUnavailable).toBeUndefined()
     controller.dispose()
   })
 

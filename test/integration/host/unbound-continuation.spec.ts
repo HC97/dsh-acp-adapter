@@ -33,12 +33,17 @@ const user = (text: string) => createUserMessage({ content: [{ type: 'text', tex
 // The published AgentLoop, session log, projections, guard, adapter and Sidecar are real; only the ACP wire is scripted.
 async function harness(
   options: {
+    profileId?: string
+    runtime?: 'antigravity' | 'codex'
+    agentName?: string
     onFirstPrompt?: () => void
     failFirstStart?: boolean
     failFirstPrompt?: () => Error
     usageByTurn?: readonly unknown[]
   } = {},
 ) {
+  const profileId = options.profileId ?? 'unbound'
+  const routeId = `acp-${profileId}`
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-unbound-'))
   cleanup.push(() => fs.rmSync(root, { recursive: true, force: true }))
   const sidecar = createAcpSidecar({ root })
@@ -57,23 +62,30 @@ async function harness(
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(AgentLoop)
   await ctx.plugin(AcpSessionFacts)
-  installAcpBackendGuard(ctx, { sidecar, ownsProvider: (provider) => provider === 'acp-unbound' })
+  installAcpBackendGuard(ctx, { sidecar, ownsProvider: (provider) => provider === routeId })
   const sessionId = SessionId('unbound-continuation')
   const prompts: string[] = []
   let starts = 0
-  const adapter = new AcpProfileAdapter(
-    'unbound',
-    () => ({ name: 'Unbound', command: 'scripted-acp', args: [], env: {} }),
-    { ok: true, seam: undefined as never },
-    (id) => acpSessionView(ctx, ctx.sessions.get(id as never)),
-    {
+  const adapter = new AcpProfileAdapter({
+    profileId,
+    readConfig: () => ({
+      name: 'Unbound',
+      command: 'scripted-acp',
+      args: [],
+      env: {},
+      ...(options.runtime === undefined ? {} : { runtime: options.runtime }),
+    }),
+    subprocess: { ok: true, seam: undefined as never },
+    sessionOf: (id) => acpSessionView(ctx, ctx.sessions.get(id as never)),
+    ledgerStore: {
       begin: (record) => sidecar.beginDispatch(record),
       settle: (id, key) => sidecar.settleDispatch(id as never, key),
       read: (id, key) => sidecar.readDispatch(id as never, key),
     },
-    () => ({ listModels: async () => [{ id: 'scripted', name: 'Scripted', provider: 'acp-unbound' }] }),
-    () => ({
+    probeFactory: () => ({ listModels: async () => [{ id: 'scripted', name: 'Scripted', provider: routeId }] }),
+    runtimeFactory: () => ({
       acpSessionId: 'remote-session',
+      ...(options.agentName === undefined ? {} : { agentInfo: { name: options.agentName, version: '1.0.0' } }),
       start: async () => {
         starts += 1
         if (options.failFirstStart === true && starts === 1) throw new Error('agent could not start')
@@ -96,9 +108,9 @@ async function harness(
       },
     }),
     sidecar,
-  )
-  ctx.llm.registerAdapter(['acp-unbound'], adapter)
-  const agent = await ctx.agentLoop.create(sessionId, { provider: 'acp-unbound', model: 'scripted' }, { cwd: root })
+  })
+  ctx.llm.registerAdapter([routeId], adapter)
+  const agent = await ctx.agentLoop.create(sessionId, { provider: routeId, model: 'scripted' }, { cwd: root })
   cleanup.push(() => adapter.disposeSession({ id: agent.session.id, identity: agent.session }))
   const lastTurnEnd = () => agent.session.snapshotEvents().findLast((event) => event.type === 'turn/end')
   return { ctx, agent, sidecar, prompts, lastTurnEnd }
@@ -410,4 +422,109 @@ describe('Agent usage without a confirmed native accounting contract', () => {
     expect(h.prompts).toHaveLength(2)
     expect(await h.sidecar.readLatestBinding(h.agent.session.id)).toMatchObject({ status: 'ok' })
   })
+})
+
+describe('Agent usage with a confirmed per-turn accounting contract', () => {
+  it.each([
+    [
+      'codex',
+      '@agentclientprotocol/codex-acp',
+      [
+        {
+          totalTokens: 19520,
+          inputTokens: 8251,
+          cachedReadTokens: 11264,
+          cachedWriteTokens: 0,
+          outputTokens: 5,
+          thoughtTokens: 0,
+        },
+        {
+          totalTokens: 19544,
+          inputTokens: 27,
+          cachedReadTokens: 19512,
+          cachedWriteTokens: 0,
+          outputTokens: 5,
+          thoughtTokens: 0,
+        },
+      ],
+      [
+        {
+          inputTokens: 8251,
+          outputTokens: 5,
+          totalTokens: 19520,
+          cacheReadTokens: 11264,
+          cacheWriteTokens: 0,
+          reasoningTokens: 0,
+        },
+        {
+          inputTokens: 27,
+          outputTokens: 5,
+          totalTokens: 19544,
+          cacheReadTokens: 19512,
+          cacheWriteTokens: 0,
+          reasoningTokens: 0,
+        },
+      ],
+    ],
+    [
+      'antigravity',
+      'Antigravity ACP Server',
+      [
+        {
+          inputTokens: 11576,
+          outputTokens: 19,
+          cachedReadTokens: 0,
+          cachedWriteTokens: 0,
+          thoughtTokens: 17,
+          totalTokens: 11595,
+        },
+        {
+          inputTokens: 2293,
+          outputTokens: 19,
+          cachedReadTokens: 9380,
+          cachedWriteTokens: 0,
+          thoughtTokens: 17,
+          totalTokens: 11692,
+        },
+      ],
+      [
+        {
+          inputTokens: 11576,
+          outputTokens: 19,
+          totalTokens: 11595,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          reasoningTokens: 17,
+        },
+        {
+          inputTokens: 2293,
+          outputTokens: 19,
+          totalTokens: 11692,
+          cacheReadTokens: 9380,
+          cacheWriteTokens: 0,
+          reasoningTokens: 17,
+        },
+      ],
+    ],
+  ] as const)(
+    'emits disjoint per-turn TokenUsage chunks before finish for verified %s routes',
+    async (runtime, agentName, usageByTurn, expectedByTurn) => {
+      const h = await harness({ profileId: runtime, runtime, agentName, usageByTurn })
+      h.agent.followup(user('turn 1'))
+      await h.agent.whenIdle()
+      h.agent.followup(user('turn 2'))
+      await h.agent.whenIdle()
+
+      const messages = h.agent.session.snapshotEvents().filter((event) => event.type === 'assistant/message')
+      expect(messages).toHaveLength(2)
+      expect(messages[0]?.data.usage).toEqual(expectedByTurn[0])
+      expect(messages[1]?.data.usage).toEqual(expectedByTurn[1])
+      for (const message of messages) {
+        const chunkTypes = message.data.stream
+          .filter((entry) => entry.type === 'chunk')
+          .map((entry) => entry.chunk.type)
+        expect(chunkTypes.slice(-2)).toEqual(['usage', 'finish'])
+      }
+    },
+  )
 })

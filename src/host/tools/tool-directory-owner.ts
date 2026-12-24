@@ -12,8 +12,7 @@ interface ToolDirectoryOptions {
   readonly definitions: ReadonlyMap<string, ToolDefinition>
   readonly lifetime: AbortSignal
   readonly isConnectionAvailable: () => boolean
-  readonly isRoutedToAgent?: (definition: ToolDefinition) => boolean
-  readonly isProjectGrantWithdrawn?: (name: string) => boolean
+  readonly readRules?: () => { allows(name: string): boolean }
   readonly readAdmission?: ReadStepToolAdmission
 }
 
@@ -53,7 +52,7 @@ export class ToolDirectoryOwner {
 
   beginPrompt(signal: AbortSignal): void {
     const admission = this.options.readAdmission?.(this.options.agent)
-    if (this.options.readAdmission !== undefined && (admission === undefined || !admission.isActive()))
+    if (this.options.readAdmission !== undefined && (admission?.agent !== this.options.agent || !admission.isActive()))
       throw new AcpHostSettlementError('ACP_HOST_TOOL_NOT_DISPATCHED')
     this.promptSignal = signal
     this.permissionGeneration.abort(new Error('ACP permission generation ended'))
@@ -92,35 +91,35 @@ export class ToolDirectoryOwner {
     if (this.options.lifetime.aborted || !this.options.isConnectionAvailable()) return false
     if (this.options.readAdmission === undefined) return true
     const admission = this.options.readAdmission(this.options.agent)
-    return admission !== undefined && (!requireActive || admission.isActive())
+    return admission?.agent === this.options.agent && (!requireActive || admission.isActive())
   }
 
-  isDefinitionLive(definition: ToolDefinition, requireActive = true): boolean {
+  isDefinitionLive(definition: ToolDefinition, requireActive = true, rules = this.options.readRules?.()): boolean {
     const { name } = definition
     if (this.toolLifetimes.get(name)?.signal.aborted === true) return false
     const { agent, tools, readAdmission, definitions } = this.options
     const admission = readAdmission?.(agent)
-    if (readAdmission !== undefined && (admission === undefined || (requireActive && !admission.isActive())))
+    if (readAdmission !== undefined && (admission?.agent !== agent || (requireActive && !admission.isActive())))
       return false
     const registered = definitions.get(name)
     return (
       registered === definition &&
-      !this.options.isProjectGrantWithdrawn?.(name) &&
-      !this.options.isRoutedToAgent?.(registered) &&
+      (rules === undefined || rules.allows(name)) &&
       currentTool(tools, name, agent) === registered &&
       (admission === undefined || admission.toolStep.declares(registered))
     )
   }
 
-  needsRefresh(): boolean {
+  needsRefresh(rules = this.options.readRules?.()): boolean {
     for (const definition of this.options.definitions.values())
-      if (!this.isDefinitionLive(definition, false)) return true
+      if (!this.isDefinitionLive(definition, false, rules)) return true
     return false
   }
 
   revokeStaleTools(): void {
+    const rules = this.options.readRules?.()
     for (const [name, definition] of this.options.definitions)
-      if (!this.isDefinitionLive(definition, false))
+      if (!this.isDefinitionLive(definition, false, rules))
         this.toolLifetimes.get(name)!.abort(new Error('DSH tool withdrawn'))
   }
 

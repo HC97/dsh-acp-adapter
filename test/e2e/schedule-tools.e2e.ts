@@ -1,4 +1,4 @@
-import { projectToolSchema } from '@deepseek-ai/dsh-tools'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import type {} from '@deepseek-ai/dsh-schedule'
 import type {} from '@deepseek-ai/dsh-agent-team'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
@@ -27,23 +27,26 @@ async function setup() {
     const fixtureLog = join(ownedHost.workspaceCwd, 'schedule-agent.jsonl')
     const activeDueFile = join(ownedHost.workspaceCwd, 'schedule-active-due')
     await ownedHost.ctx.settings.replace('dsh-acp-adapter', {
+      acpSupplements: { schedule: true },
       agents: {
-        devin: {
+        generic: {
           name: 'ACP Schedule fixture',
           command: process.execPath,
           args: [join(root, 'test/mock-agent/mock-agent.ts')],
           env: {
             HOME: ownedHost.workspaceCwd,
             MOCK_SCENARIO: 'regression',
-            MOCK_PROFILE: 'devin',
+            MOCK_PROFILE: 'generic',
             MOCK_SCHEDULE_RESULTS: fixtureLog,
             MOCK_SCHEDULE_ACTIVE_DUE_FILE: activeDueFile,
           },
         },
       },
     })
-    await vi.waitFor(() => expect(ownedHost.ctx.llm.listProviders().some((item) => item.id === 'acp-devin')).toBe(true))
-    await ownedHost.ctx.agentDefaultModel.saveSelection({ provider: 'acp-devin', model: 'mock-model-a' })
+    await vi.waitFor(() =>
+      expect(ownedHost.ctx.llm.listProviders().some((item) => item.id === 'acp-generic')).toBe(true),
+    )
+    await ownedHost.ctx.agentDefaultModel.saveSelection({ provider: 'acp-generic', model: 'mock-model-a' })
     const ownedBrowser = await launchBrowser({
       headless: true,
       ...(process.env.DSH_E2E_BROWSER_CHANNEL ? { channel: process.env.DSH_E2E_BROWSER_CHANNEL } : {}),
@@ -209,7 +212,7 @@ it('delivers reminders into the owning ACP Session while idle and while a turn i
     const activeSessionId = await vi.waitFor(() => {
       const agent = host.ctx.agents
         .list()
-        .find((item) => item.status === 'running' && item.options.provider === 'acp-devin')
+        .find((item) => item.status === 'running' && item.options.provider === 'acp-generic')
       expect(agent).toBeDefined()
       return required(agent).id
     })
@@ -292,13 +295,29 @@ it('preserves a pending Schedule task when the native plugin is disabled and rem
     const { createDshToolBridge } = (await host.ctx.loader.import(
       pathToFileURL(join(installedAdapterDirectory, 'lib/host/tools/bridge.js')).href,
     )) as typeof import('../../src/host/tools/bridge.ts')
+    const toolStep = ToolStep.capture(host.ctx.tools, lead)
+    const admission = {
+      agent: lead,
+      toolStep,
+      turn: 0,
+      step: 0,
+      signal: new AbortController().signal,
+      isActive: () => true,
+    }
     const lease = required(
       await createDshToolBridge(
         host.ctx,
         recoverySessionId,
         { mcpCapabilities: { http: true } },
-        'devin',
-        host.ctx.tools.getAll(lead).map((tool) => projectToolSchema(tool, false)),
+        'generic',
+        toolStep.declarations,
+        () => admission,
+        () => ({
+          runtime: undefined,
+          supportsSessionFork: false,
+          supplements: { schedule: true, cordisInspect: false },
+          createAgentSessionEnabled: false,
+        }),
       ),
     )
     const client = new Client({ name: 'schedule-remount-e2e', version: '1' })

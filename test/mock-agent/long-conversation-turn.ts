@@ -1,5 +1,6 @@
 import type { MockPeer, MockSession, PromptMessage } from './types.ts'
-import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { Client } from '@modelcontextprotocol/client'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
@@ -16,7 +17,7 @@ async function waitForRelease(path: string): Promise<void> {
   }
 }
 
-/** Deterministic Devin-wire turn used by the long native-renderer comparison. */
+/** Deterministic ACP turn used by the long native-renderer comparison. */
 export async function longConversationTurn(
   session: MockSession,
   msg: PromptMessage,
@@ -34,11 +35,11 @@ export async function longConversationTurn(
   const spec = longTurnSpec(index, turnCount)
   const releaseDir = process.env.MOCK_LONG_FLOW_GATE_DIR
   const releaseFile =
-    releaseDir === undefined ? undefined : `${releaseDir}/acp-devin-release-${historyResume ? 'history' : 'last'}`
+    releaseDir === undefined ? undefined : `${releaseDir}/acp-generic-release-${historyResume ? 'history' : 'last'}`
   const finishReleaseFile =
     releaseDir === undefined || index !== turnCount || historyResume
       ? undefined
-      : `${releaseDir}/acp-devin-release-finish`
+      : `${releaseDir}/acp-generic-release-finish`
   const say = (text: string, messageId = `long-flow-${index}`) =>
     sendUpdate(session.id, {
       sessionUpdate: 'agent_message_chunk',
@@ -46,10 +47,10 @@ export async function longConversationTurn(
       messageId,
     })
   const toolNames: Partial<Record<typeof spec.kind, string>> = {
-    'fixture-tool': 'long_fixture',
+    'fixture-tool': 'mcp__isolated__long_fixture',
     read: 'read',
     edit: 'edit',
-    'run-code': 'run_code',
+    'run-code': 'edit',
     present: 'present',
     'failed-read': 'read',
   }
@@ -77,16 +78,13 @@ export async function longConversationTurn(
           : spec.kind === 'present'
             ? { files: [{ path: file, description: 'Long conversation artifact' }] }
             : spec.kind === 'run-code'
-              ? {
-                  code: `await tools.read({"file_path": "${file}"})\ninspect(await tools.edit({"file_path": "${file}", "old_string": "LONG_FLOW_007_EDITED", "new_string": "${spec.marker}_PTC_EDITED"}))`,
-                  description: 'Read the fixture and make the requested single edit',
-                }
+              ? { file_path: file, old_string: 'LONG_FLOW_007_EDITED', new_string: spec.marker + '_EDITED' }
               : { marker: spec.marker }
     sendUpdate(session.id, {
       sessionUpdate: 'tool_call',
       toolCallId,
       title: `${toolName} ${JSON.stringify(rawInput)}`,
-      kind: spec.kind === 'read' || spec.kind === 'failed-read' ? 'read' : spec.kind === 'edit' ? 'edit' : 'other',
+      kind: spec.kind === 'read' || spec.kind === 'failed-read' ? 'read' : toolName === 'edit' ? 'edit' : 'other',
       status: 'in_progress',
       rawInput,
     })
@@ -107,19 +105,38 @@ export async function longConversationTurn(
       const tools = (await client.listTools()).tools
       const names = tools.map((tool) => tool.name)
       log(`long-flow catalog turn=${index} tools=${JSON.stringify(names)}`)
-      if (spec.kind === 'run-code' && (names.length !== 1 || names[0] !== 'run_code'))
-        throw new Error(`PTC turn must expose only run_code: ${JSON.stringify(names)}`)
-      if (spec.kind !== 'run-code' && names.includes('run_code'))
-        throw new Error(`Native turn must not expose run_code: ${JSON.stringify(names)}`)
-      const tool = tools.find((item) => item.name === toolName)
-      if (!tool) throw new Error(`Native DSH tool ${toolName} is not available in this session`)
-      const result = CallToolResultSchema.parse(await client.callTool({ name: tool.name, arguments: rawInput }))
+      if (['run_code', 'read', 'edit'].some((name) => names.includes(name)))
+        throw new Error('Agent-owned file tools leaked into MCP')
+      // The peer performs its own file operations. Only allowed tools use the Host bridge.
+      const local = toolName === 'read' || toolName === 'edit'
+      const runLocal = () => {
+        const path = join(session.cwd, spec.kind === 'failed-read' ? 'long-flow-missing.txt' : LONG_FLOW_FILE)
+        if (!existsSync(path)) return { isError: true, content: [{ type: 'text' as const, text: 'File not found' }] }
+        const oldText = readFileSync(path, 'utf8')
+        const newText = toolName === 'edit' ? oldText.replace(rawInput.old_string!, rawInput.new_string!) : oldText
+        if (toolName === 'edit') writeFileSync(path, newText)
+        return { isError: false, content: [{ type: 'text' as const, text: newText }] }
+      }
+      if (!local && !names.includes(toolName)) throw new Error('Missing MCP tool ' + toolName)
+      const result = local
+        ? runLocal()
+        : CallToolResultSchema.parse(await client.callTool({ name: toolName, arguments: rawInput }))
       sendUpdate(session.id, {
         sessionUpdate: 'tool_call_update',
         toolCallId,
         status: result.isError ? 'failed' : 'completed',
         rawOutput: result,
-        content: result.content.map((content) => ({ type: 'content', content })),
+        content:
+          toolName === 'edit'
+            ? [
+                {
+                  type: 'diff',
+                  path: LONG_FLOW_FILE,
+                  oldText: rawInput.old_string + '\n',
+                  newText: rawInput.new_string + '\n',
+                },
+              ]
+            : result.content.map((content) => ({ type: 'content', content })),
       })
       log(
         `long-flow tool=${toolName} turn=${index} error=${String(result.isError)} output=${JSON.stringify(result.content)}`,

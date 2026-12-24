@@ -26,7 +26,10 @@ const consume = async (stream: AsyncIterable<StreamChunk>) => {
   }
 }
 
-async function fixture(activeText = 'B active', localCwd?: string) {
+async function fixture(activeText = 'B active', localCwd?: string, retired?: 'owner' | 'initial' | 'next') {
+  const initial = new AbortController()
+  const next = new AbortController()
+  let owner = {}
   const first = user('completed A turn')
   const second = user('ongoing B turn')
   const history = [first]
@@ -38,6 +41,7 @@ async function fixture(activeText = 'B active', localCwd?: string) {
   let step = 0
   const request = (instructions: string): GenerateOptions =>
     markAgentLoopRequest({
+      ...(retired && { signal: history.length === 3 ? next.signal : initial.signal }),
       provider: 'acp-test',
       model: 'model-a',
       sessionId: 'host-instructions' as never,
@@ -79,6 +83,17 @@ async function fixture(activeText = 'B active', localCwd?: string) {
   const view = Object.assign(
     withSessionFacts({ header: { cwd: localCwd ?? '/workspace' }, snapshotEvents: () => events }),
     {
+      ...(retired && {
+        currentModelContextSnapshots: () => {
+          if (history.length === 3)
+            queueMicrotask(() => {
+              if (retired === 'owner') owner = {}
+              else if (retired === 'initial') initial.abort()
+              else next.abort()
+            })
+          return []
+        },
+      }),
       watchSteering: (listener: () => void) => {
         steerInput = listener
         return () => {}
@@ -124,16 +139,15 @@ async function fixture(activeText = 'B active', localCwd?: string) {
     },
     writeOptionSnapshot: async () => undefined,
   } as unknown as AcpSidecar
-  const adapter = new AcpProfileAdapter(
-    'test',
-    () => ({ name: 'Test', command: 'agent', args: ['acp'], env: {} }),
-    { ok: true, seam: { localExecution: localCwd !== undefined } as never },
-    () => view,
-    ledger,
-    undefined,
-    () => runtime,
+  const adapter = new AcpProfileAdapter({
+    profileId: 'test',
+    readConfig: () => ({ name: 'Test', command: 'agent', args: ['acp'], env: {} }),
+    subprocess: { ok: true, seam: { localExecution: localCwd !== undefined } as never },
+    sessionOf: () => (retired ? Object.assign(view, { identity: owner }) : view),
+    ledgerStore: ledger,
+    runtimeFactory: () => runtime,
     sidecar,
-  )
+  })
   await consume(adapter.stream(request('HOST_A')))
   admit(second, true)
   let stream = adapter.stream(request('HOST_B'))[Symbol.asyncIterator]()
@@ -162,6 +176,9 @@ async function fixture(activeText = 'B active', localCwd?: string) {
       admit(user('followup'), true)
       return adapter.stream(request(instructions))
     },
+    replaceOwner: () => {
+      owner = {}
+    },
     say,
     async close() {
       finish.resolve({ stopReason: 'end_turn' })
@@ -169,6 +186,39 @@ async function fixture(activeText = 'B active', localCwd?: string) {
     },
   }
 }
+
+it('discards a retired stream remainder without replaying or sending a replacement under the same id', async () => {
+  const f = await fixture(undefined, undefined, 'owner')
+  try {
+    const continuation = await f.steer('HOST_C')
+    f.replaceOwner()
+    f.say('old owner only')
+    f.finish.resolve({ stopReason: 'end_turn' })
+    await expect(continuation.next()).rejects.toMatchObject({ code: 'ACP_SESSION_UNAVAILABLE' })
+    expect(f.sent).toHaveLength(2)
+    expect(f.injected).toHaveLength(0)
+  } finally {
+    await f.close()
+  }
+})
+
+it.each(['owner', 'initial', 'next'] as const)(
+  'never injects a replacement after revocation of %s',
+  async (retired) => {
+    const f = await fixture(undefined, undefined, retired)
+    try {
+      f.onInject(async () => {
+        f.finish.resolve({ stopReason: 'end_turn' })
+        return 'injected'
+      })
+      const continuation = await f.steer('HOST_C')
+      await expect(consume(continuation)).rejects.toMatchObject({ code: 'ACP_STEERING_FAILED' })
+      expect(f.injected).toHaveLength(0)
+    } finally {
+      await f.close()
+    }
+  },
+)
 
 it('retains admitted input on the Host when the local directory moves before steering dispatch', async () => {
   const root = mkdtempSync(join(tmpdir(), 'acp-active-steering-'))
@@ -204,6 +254,8 @@ it('compares steering with the current prompt and later confirmed injections', a
     const first = await f.steer('HOST_A')
     expect((await first.next()).value).toMatchObject({ type: 'text-delta', text: 'injected A' })
     expect(textOf(f.injected[0]!)).toContain('HOST_A')
+    expect(textOf(f.injected[0]!)).toContain('steering 2')
+    expect(textOf(f.injected[0]!)).not.toMatch(/completed A turn|ongoing B turn/)
     f.onInject(async () => {
       f.say('same A')
       f.finish.resolve({ stopReason: 'end_turn' })
@@ -211,6 +263,8 @@ it('compares steering with the current prompt and later confirmed injections', a
     })
     await consume(await f.steer('HOST_A'))
     expect(textOf(f.injected[1]!)).not.toContain('Current host instructions')
+    expect(textOf(f.injected[1]!)).toContain('steering 3')
+    expect(textOf(f.injected[1]!)).not.toMatch(/completed A turn|ongoing B turn|steering 2/)
     await consume(f.followup('HOST_A'))
     expect(textOf(f.sent.at(-1)!)).not.toContain('Current host instructions')
   } finally {

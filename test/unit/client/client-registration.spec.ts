@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { independentSessionNavigation } from '../../../src/client/coordinator/native-session-navigation.ts'
+import { ACP_BINARY_APPROVAL_CARD_KEY } from '../../../src/contract/binary-approval.ts'
 import { apply, inject } from '../../../src/client/index.ts'
 
 describe('client contribution', () => {
@@ -134,14 +135,9 @@ describe('client contribution', () => {
     const dispose = await apply(ctx as never)
     expect(lifecycle).toEqual(['mount'])
     expect(uiInjects).toEqual(
-      expect.arrayContaining([
-        [...inject, 'remote.dshAcp'],
-        ['modelDirectories'],
-        ['remote.subagents', 'uiSession', 'uiSession.sessionStatus'],
-        ['uiSession', 'uiSession.sessionStatus'],
-      ]),
+      expect.arrayContaining([[...inject, 'remote.dshAcp'], ['inputTriggers'], ['modelDirectories']]),
     )
-    expect(uiInjects).toHaveLength(4)
+    expect(uiInjects).toHaveLength(3)
     expect(registerMenu).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ id: 'dsh-acp.troubleshooting', target: 'sessionHeader' }),
     )
@@ -165,13 +161,27 @@ describe('client contribution', () => {
         expect.objectContaining({ key: 'acp-inline-activity' }),
         expect.objectContaining({ name: 'conversation.chat.turnTail', id: 'dsh-acp-tool-files' }),
         expect.objectContaining({ id: 'dsh-acp-agent-control' }),
+        expect.objectContaining({ name: 'conversation.input.model.options', id: 'acp-model-speed' }),
+        expect.objectContaining({ name: 'conversation.input.model.pane', key: 'acp-model-speed' }),
+        expect.objectContaining({ name: 'conversation.composer.dock', id: 'acp-context-usage' }),
         expect.objectContaining({ name: 'conversation.input.dock', id: 'dsh-acp-unrouted-history' }),
+        expect.objectContaining({
+          name: 'settings.section',
+          id: 'acp-accounts',
+          order: -9,
+          registrant: 'acp-account-settings',
+        }),
+        expect.objectContaining({
+          name: 'settings.section.icon',
+          id: 'acp-accounts',
+          registrant: 'acp-account-settings',
+        }),
       ]),
     )
-    expect(injections).not.toContainEqual(expect.objectContaining({ name: 'settings.section' }))
-    // No native Team contribution is mounted in this fixture. Child approvals
-    // still register once; only Team management follows that optional surface.
-    expect(injections.filter((entry) => (entry as { id?: string }).id === 'acp-team-approvals')).toHaveLength(1)
+    expect(injections).not.toContainEqual(expect.objectContaining({ name: 'settings.section', id: 'account' }))
+    expect(injections).not.toContainEqual(expect.objectContaining({ name: 'settings.section', id: 'acp' }))
+    expect(injections).not.toContainEqual(expect.objectContaining({ id: 'dsh-acp-account-plan' }))
+    expect(injections).not.toContainEqual(expect.objectContaining({ id: 'acp-team-approvals' }))
     expect(injections).not.toContainEqual(expect.objectContaining({ id: 'acp-team-management' }))
     expect(slotEntries.get('shell.overlay')).toEqual([
       { name: 'shell.overlay', id: 'third-party-overlay' },
@@ -182,6 +192,41 @@ describe('client contribution', () => {
     expect(slotEntries.get('conversation.input.model')).toEqual([
       { name: 'conversation.input.model', priority: 0, id: 'native-model-selector' },
     ])
+    const composerEntries = (slotEntries.get('conversation.composer') ?? []) as Array<{
+      priority?: number
+      select?: (owner: { pendingInteraction?: unknown }) => unknown
+    }>
+    const binaryApprovalSlot = composerEntries.find(
+      (entry) =>
+        entry.priority === -1 &&
+        entry.select?.({
+          pendingInteraction: {
+            kind: 'approval',
+            key: 'approval:1',
+            answer: async () => {},
+            displayReason: {
+              en: 'cua_run_code',
+              zh: 'cua_run_code',
+              [ACP_BINARY_APPROVAL_CARD_KEY]: JSON.stringify({
+                version: 1,
+                en: { headline: 'cua_run_code' },
+                zh: { headline: 'cua_run_code' },
+              }),
+            },
+          },
+        }) != null,
+    )
+    expect(binaryApprovalSlot).toBeDefined()
+    expect(
+      binaryApprovalSlot!.select?.({
+        pendingInteraction: {
+          kind: 'approval',
+          key: 'approval:native',
+          answer: async () => {},
+          displayReason: { en: 'Run bash', zh: '执行 bash' },
+        },
+      }),
+    ).toBeNull()
     const recovery = injections.find((entry) => (entry as { id?: string }).id === 'dsh-acp-recovery') as {
       inject(): { createNewSession: ReturnType<typeof independentSessionNavigation> }
     }

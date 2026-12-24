@@ -17,7 +17,7 @@ import { AccountUsageService } from '../lib/remote/account/service.js'
 assert.ok(process.platform === 'win32' && process.arch === 'x64', 'The catalog check needs Windows x64')
 assert.ok(process.argv[2], 'Pass the disposable ordinary-user CI directory')
 const root = await mkdtemp(join(resolve(process.argv[2]), 'Agent catalog '))
-const agents = ['codex-acp', 'claude-acp', 'codebuddy-code', 'github-copilot-cli']
+const agents = ['codex-acp']
 const npm = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js')
 const ctx = new Context()
 let failures = 0
@@ -80,9 +80,6 @@ async function check(id, host) {
     XDG_STATE_HOME: join(home, 'state'),
     XDG_CACHE_HOME: join(home, 'cache'),
     CODEX_HOME: join(home, '.codex'),
-    CLAUDE_CONFIG_DIR: join(home, '.claude'),
-    CODEBUDDY_CONFIG_DIR: join(home, '.codebuddy'),
-    WORKBUDDY_CONFIG_DIR: join(home, '.workbuddy'),
   }
   await Promise.all(Object.values(folders).map((folder) => mkdir(folder, { recursive: true })))
   const profile = {

@@ -9,8 +9,7 @@ import { waitForFileGate } from './file-gate.ts'
 const directory = process.env.MOCK_SWITCH_DIRECTORY!
 const statePath = (id: string) => join(directory, id + '.json')
 type State = { model: string; history: string[] }
-const splitImageSupport = process.env.OPENCODE_CONFIG_CONTENT !== undefined
-const modelIds = splitImageSupport ? ['fixture/text', 'fixture/vision'] : ['a', 'b']
+const modelIds = ['a', 'b']
 const send = (message: object) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
 const save = (id: string, state: State) => writeFileSync(statePath(id), JSON.stringify(state))
 const options = (model: string, id = 'model') => [
@@ -23,6 +22,34 @@ const options = (model: string, id = 'model') => [
     options: modelIds.map((value) => ({ name: value.toUpperCase(), value })),
   },
 ]
+// Exercise only the loopback bridge supplied by the isolated Host matrix.
+let bridge: string | undefined
+async function checkSupplements() {
+  if (!bridge) throw new Error('Missing matrix bridge')
+  const url = new URL(bridge)
+  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1') throw new Error('Expected a local MCP endpoint')
+  const { Client, StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client')
+  const client = new Client({ name: 'matrix-fixture', version: '1' })
+  try {
+    await client.connect(new StreamableHTTPClientTransport(url))
+    const names = (await client.listTools()).tools.map((t) => t.name)
+    if (names.includes('bash') || names.includes('pwsh') || !names.includes('skill') || !names.includes('todo_write'))
+      throw new Error('Unexpected external tool catalog')
+    const office = await client.callTool({ name: 'skill', arguments: { name: 'office' } })
+    if (
+      !office.isError ||
+      !JSON.stringify(office.content).includes('The DSH office skill is unavailable on ACP routes.')
+    )
+      throw new Error('Expected the explicit Office policy denial')
+    const todo = await client.callTool({
+      name: 'todo_write',
+      arguments: { todos: [{ content: 'Check adapter', status: 'pending' }] },
+    })
+    if (todo.isError) throw new Error('Host todo failed')
+  } finally {
+    await client.close()
+  }
+}
 const lifetime = new AbortController()
 const input = createInterface({ input: process.stdin })
 input.on('close', () => lifetime.abort())
@@ -43,8 +70,9 @@ input.on('line', async (line) => {
         version: '1',
       },
       agentCapabilities: {
-        loadSession: fault !== 'no-cold-restore',
-        ...(splitImageSupport ? { promptCapabilities: { image: true } } : {}),
+        loadSession: fault !== 'no-cold-restore' && process.env.MOCK_SWITCH_LOAD !== 'no',
+        ...(fault === 'host-matrix' ? { mcpCapabilities: { http: true } } : {}),
+        promptCapabilities: { image: process.env.MOCK_SWITCH_IMAGE === 'yes' },
       },
     })
   const session: string = method === 'session/new' ? randomUUID() : params?.sessionId
@@ -55,6 +83,8 @@ input.on('line', async (line) => {
     log({})
     return fail('No cold restore')
   }
+  if (fault === 'host-matrix' && (method === 'session/new' || method === 'session/load'))
+    bridge = params.mcpServers?.find((s: { name: string }) => s.name === 'dsh_host')?.url
   if (method === 'session/new') {
     const model = modelIds[0]!
     save(session, { model, history: [] })
@@ -87,6 +117,9 @@ input.on('line', async (line) => {
       if (fault === 'disconnect-before') process.exit(0)
       state.model = target
       save(session, state)
+      if (fault === 'ambiguous-receipt')
+        return result({ configOptions: [...options(target), ...options(target, 'alternative')] })
+      if (fault === 'renamed-receipt') return result({ configOptions: options(target, 'changed') })
       if (fault === 'disconnect-after') process.exit(0)
       if (fault === 'hold-ack') {
         log({ applied: target })
@@ -109,11 +142,19 @@ input.on('line', async (line) => {
     case 'session/prompt': {
       const text = (params.prompt as { text?: string }[]).map((block) => block.text ?? '').join('\n')
       const markers: string[] = text.match(/SWITCH_TEST_[A-Z]+/g) ?? []
+      if (fault === 'host-matrix') {
+        try {
+          await checkSupplements()
+        } catch (error) {
+          return fail(error instanceof Error ? error.message : 'Tool probe failed')
+        }
+      }
       const images = (params.prompt as { type: string; data?: string }[]).filter((block) => block.type === 'image')
       log({
         model: state.model,
         markers,
         history: state.history,
+        ...(fault === 'host-matrix' ? { supplementsChecked: true } : {}),
         ...(images.length ? { images: images.map((block) => block.data) } : {}),
       })
       state.history.push(...markers)

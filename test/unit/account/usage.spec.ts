@@ -4,7 +4,7 @@ import { request } from 'node:http'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { AcpAgentConfig } from '../../../src/contract/agent-config.ts'
 import { accountUsageProvider } from '../../../src/contract/account-usage.ts'
-import { agyUsageFields, codexFields, devinPlan } from '../../../src/remote/account/fields.ts'
+import { agyUsageFields, codexFields } from '../../../src/remote/account/fields.ts'
 import { MACOS_ACCOUNT_SANDBOX } from '../../../src/remote/account/antigravity.ts'
 import { AccountUsageService } from '../../../src/remote/account/service.ts'
 import type {
@@ -94,6 +94,7 @@ describe('Agent account reads', () => {
   it('accepts explicit local CLI launches and declines unsupported contexts', async () => {
     const codex = { ...devin, runtime: 'codex' as const, command: 'codex-acp', args: [] }
     expect(accountUsageProvider('custom', codex)).toBe('codex')
+    expect(accountUsageProvider('custom', { ...codex, runtime: 'opaque' })).toBe('codex')
     expect(
       accountUsageProvider('custom', { ...codex, env: { CODEX_HOME: '.project-login' } }, 'darwin'),
     ).toBeUndefined()
@@ -106,7 +107,7 @@ describe('Agent account reads', () => {
     ).toBe('codex')
     expect(accountUsageProvider('custom', { ...codex, env: { model_provider: 'enterprise' } }, 'win32')).toBeUndefined()
     const { runtime: _runtime, ...manual } = devin
-    expect(accountUsageProvider('manual', manual)).toBe('devin')
+    expect(accountUsageProvider('manual', manual)).toBeUndefined()
     expect(accountUsageProvider('manual', { ...manual, command: 'codex-acp', args: [] })).toBe('codex')
     expect(accountUsageProvider('kimi', manual)).toBeUndefined()
     expect(
@@ -119,7 +120,7 @@ describe('Agent account reads', () => {
     expect(accountUsageProvider('custom', { ...agy, args: ['acp', '--login'] }, 'darwin')).toBeUndefined()
     const remote = new AccountUsageService(
       { ok: true, seam: { spawn: vi.fn(), resolveExecutable: vi.fn() } },
-      () => new Map([['custom', devin]]),
+      () => new Map([['custom', codex]]),
     )
     expect(await remote.read('custom', true)).toMatchObject({
       status: 'unsupported',
@@ -464,59 +465,10 @@ describe('Agent account reads', () => {
     })
   })
 
-  it('restricts Devin to auth status and never infers a balance or quota from unstructured text', async () => {
-    const spawn = vi.fn((_spec: AcpSubprocessSpawnSpec) =>
-      cliOutput('Email: private@example.test\nPlan: Pro\nDaily: 10%\nWeekly: 25%\nBalance: 5'),
-    )
-    const reader = service(new Map([['devin', devin]]), { spawn })
-    expect(await reader.read('devin', true)).toEqual({
-      status: 'ready',
-      provider: 'devin',
-      plan: 'Pro',
-      checkedAt: expect.any(Number),
-      credits: null,
-      windows: [],
-    })
-    expect(spawn.mock.calls.map(([spec]) => spec.argv)).toEqual([
-      ['devin', 'auth', 'status', '--process-model', 'in-process'],
-    ])
-    await reader.close()
-  })
-
-  it('coalesces reads and drops previous evidence on refresh, profile replacement or removal', async () => {
-    const profiles = new Map([['id', devin]])
-    const first = pipes(),
-      next = pipes(),
-      changed = pipes()
-    const spawn = vi.fn().mockReturnValueOnce(first).mockReturnValueOnce(next).mockReturnValueOnce(changed)
-    const reader = service(profiles, { spawn })
-    const one = reader.read('id', false),
-      two = reader.read('id', true)
-    first.stdout.end('Email: hidden@example.test\nTier: 1\nPlan: Enterprise\n')
-    const initial = await one
-    expect(initial).toEqual(await two)
-    expect(initial.plan).toBe('Enterprise')
-    // A plan alone cannot establish which account or team supplied it.
-    expect((await reader.read('id', false, true)).status).toBe('available')
-    expect(spawn).toHaveBeenCalledTimes(1)
-    const refresh = reader.read('id', true)
-    next.stdout.end('Logged in (cached)')
-    expect(await refresh).toMatchObject({ status: 'unavailable', plan: null })
-    profiles.set('id', { ...devin, env: { XDG_DATA_HOME: '/another' } })
-    const again = reader.read('id', false)
-    await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(3))
-    profiles.delete('id')
-    changed.stdout.end('Plan: old')
-    expect((await again).status).toBe('unsupported')
-    expect(spawn).toHaveBeenCalledTimes(3)
-    expect(devinPlan('Email: hidden\nPlan: https://id/token\nTier: 3').plan).toBeNull()
-    expect(devinPlan('Plan:\r\nInternal Team\r\n').plan).toBeNull()
-  })
-
   it('stops a pending account pipe on unload and never serves a late result', async () => {
     const p = pipes()
     const started = Promise.withResolvers<void>()
-    const reader = service(new Map([['id', devin]]), {
+    const reader = service(new Map([['id', { ...devin, command: 'codex-acp', args: [], runtime: 'codex' }]]), {
       spawn: () => {
         started.resolve()
         return p
@@ -529,27 +481,106 @@ describe('Agent account reads', () => {
     expect(p.waitForExit).toHaveBeenCalled()
   })
 
-  it('allows unloading after Devin stdout ends but before its process reports an outcome', async () => {
-    const p = { ...pipes(), done: new Promise<never>(() => {}) }
-    const reader = service(new Map([['id', devin]]), { spawn: () => p })
-    const reading = reader.read('id', true)
-    const end = new Promise<void>((resolve) => p.stdout.once('end', resolve))
-    p.stdout.end('Plan: Enterprise')
-    await end
-    await reader.close()
-    expect((await reading).status).toBe('unsupported')
-    expect(p.waitForExit).toHaveBeenCalled()
-  })
+  it.skipIf(process.platform === 'win32')(
+    'returns headless Antigravity windows immediately without spawning a 5s statusLine terminal probe',
+    async () => {
+      const headless = [{ id: 'gemini-5h', window: '5h', remaining_fraction: 0.22 }]
+      const spawnTerminal = vi.fn()
+      const reader = service(new Map([['agy', agy]]), {
+        resolveExecutable: async (cmd) => cmd,
+        spawn: ({ argv }) =>
+          argv[1] === '--version'
+            ? cliOutput('1.5.25')
+            : cliOutput(
+                JSON.stringify({
+                  status: 'SUCCESS',
+                  command: { name: 'usage', data: { groups: [{ buckets: headless }] } },
+                }),
+              ),
+        spawnTerminal,
+      })
+      onTestFinished(() => reader.close())
+      const result = await reader.read('agy', true)
+      expect(result).toMatchObject({
+        status: 'ready',
+        provider: 'antigravity',
+        plan: null,
+        windows: [{ key: 'gemini-5h', minutes: 300, remainingPercent: 22 }],
+      })
+      expect(spawnTerminal).not.toHaveBeenCalled()
+    },
+  )
 
-  it.skipIf(process.platform === 'win32')('keeps a macOS tier and its quota from the same login snapshot', async () => {
-    const headless = [{ id: 'gemini-5h', remaining_fraction: 0.22 }]
-    const { open } = agyReader(headless)
-    const first = await open()
-    await first.report({ plan_tier: 'Pro', quota: { 'gemini-5h': { remaining_fraction: 0.33 } } })
-    expect(await first.reading).toMatchObject({ plan: 'Pro', windows: [{ remainingPercent: 33 }] })
-    const next = await open()
-    await next.report({ plan_tier: 'Business', quota: { '3p-weekly': { remaining_fraction: 0.7 } } })
-    expect(await next.reading).toMatchObject({ plan: null, windows: [{ key: 'gemini-5h', remainingPercent: 22 }] })
+  it('caches Antigravity memory snapshots for peek and non-refresh reads and forces live reads on refresh=true', async () => {
+    const now = 1_900_000_000_000
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    onTestFinished(() => clock.mockRestore())
+    let remaining = 0.8
+    const spawn = vi.fn(({ argv }: AcpSubprocessSpawnSpec) =>
+      argv[1] === '--version'
+        ? cliOutput('1.5.25')
+        : cliOutput(
+            JSON.stringify({
+              status: 'SUCCESS',
+              command: {
+                name: 'usage',
+                data: {
+                  groups: [
+                    {
+                      buckets: [
+                        {
+                          id: 'gemini-5h',
+                          window: '5h',
+                          remaining_fraction: remaining,
+                          reset_time: new Date(now + 3_600_000).toISOString(),
+                        },
+                      ],
+                    },
+                  ],
+                },
+              },
+            }),
+          ),
+    )
+    const profiles = new Map([['agy', agy]])
+    const reader = service(profiles, { resolveExecutable: async (cmd) => cmd, spawn })
+    onTestFinished(() => reader.close())
+
+    // Cold peek and cold non-refresh do not spawn CLI.
+    expect(await reader.read('agy', false, true)).toMatchObject({ status: 'available', checkedAt: null })
+    expect(await reader.read('agy', false)).toMatchObject({ status: 'available', checkedAt: null })
+    expect(spawn).not.toHaveBeenCalled()
+
+    // Explicit refresh populates the memory snapshot.
+    const first = await reader.read('agy', true)
+    expect(first).toMatchObject({
+      status: 'ready',
+      provider: 'antigravity',
+      checkedAt: now,
+      windows: [{ key: 'gemini-5h', remainingPercent: 80 }],
+    })
+    expect(spawn).toHaveBeenCalledTimes(2)
+
+    // Subsequent peek and non-refresh hit memory cache without spawning.
+    expect(await reader.read('agy', false, true)).toEqual(first)
+    expect(await reader.read('agy', false)).toEqual(first)
+    expect(spawn).toHaveBeenCalledTimes(2)
+
+    // Manual refresh=true forces a fresh CLI query and updates cache.
+    remaining = 0.45
+    clock.mockReturnValue(now + 5_000)
+    const refreshed = await reader.read('agy', true)
+    expect(refreshed).toMatchObject({
+      status: 'ready',
+      checkedAt: now + 5_000,
+      windows: [{ key: 'gemini-5h', remainingPercent: 45 }],
+    })
+    expect(spawn).toHaveBeenCalledTimes(4)
+    expect(await reader.read('agy', false, true)).toEqual(refreshed)
+
+    // TTL expiry invalidates the memory snapshot.
+    clock.mockReturnValue(now + 11 * 60_000)
+    expect(await reader.read('agy', false, true)).toMatchObject({ status: 'available', checkedAt: null })
   })
 
   it.skipIf(process.platform === 'win32')(
@@ -675,6 +706,7 @@ it('keeps automatic queries out of Claude, OpenCode, Antigravity and CodeBuddy, 
     resolveExecutable = vi.fn(),
     spawnTerminal = vi.fn()
   const profiles = new Map<string, AcpAgentConfig>([
+    ['devin', devin],
     ['claude', { name: 'Claude', command: 'claude-agent-acp', args: [], env: {} }],
     ['go', { name: 'OpenCode', command: 'opencode', args: ['acp'], env: {} }],
     ['agy', agy],
@@ -683,8 +715,9 @@ it('keeps automatic queries out of Claude, OpenCode, Antigravity and CodeBuddy, 
   const reader = service(profiles, { spawn, resolveExecutable, spawnTerminal })
   try {
     for (const id of profiles.keys()) {
+      if (id !== 'agy') expect((await reader.read(id, true)).status).toBe('unsupported')
       expect(await reader.read(id, false, false, true)).toMatchObject({
-        status: id === 'codebuddy' ? 'unsupported' : 'available',
+        status: id === 'agy' ? 'available' : 'unsupported',
         checkedAt: null,
         plan: null,
         windows: [],
@@ -696,4 +729,75 @@ it('keeps automatic queries out of Claude, OpenCode, Antigravity and CodeBuddy, 
   } finally {
     await reader.close()
   }
+})
+
+it('reads generic quota only from a current ACP peer on an explicit authorized request', async () => {
+  const spawn = vi.fn()
+  let current = true
+  const readPeerAccount = vi.fn(async () => ({
+    authentication: 'authenticated' as const,
+    windows: [{ minutes: 60, remainingPercent: 75, resetsAt: null }],
+    isCurrent: () => current,
+  }))
+  const reader = new AccountUsageService(
+    { ok: true, seam: { localExecution: true, spawn, resolveExecutable: vi.fn() } },
+    () => new Map([['custom', devin]]),
+    'darwin',
+    undefined,
+    () => ({ accountRevision: 0, readPeerAccount }),
+  )
+  onTestFinished(() => reader.close())
+  const query = () => reader.read('custom', true, false, false, () => {}, true)
+  await reader.read('custom', true)
+  await reader.read('custom', true, true, false, () => {}, true)
+  expect(readPeerAccount).not.toHaveBeenCalled()
+  expect(await query()).toMatchObject({ source: 'acp', provider: 'acp', windows: [{ remainingPercent: 75 }] })
+  current = false
+  expect((await query()).status).toBe('unsupported')
+  expect(spawn).not.toHaveBeenCalled()
+})
+it('uses only a manual, still-authorized connection for missing CLI data and discards a changed account', async () => {
+  let epoch = 0
+  let ownerActive = true
+  const waiting = Promise.withResolvers<void>()
+  const began = Promise.withResolvers<void>()
+  const readPeerAccount = vi.fn(async () => {
+    began.resolve()
+    await waiting.promise
+    return {
+      isCurrent: () => ownerActive,
+      authentication: 'authenticated' as const,
+      windows: [{ minutes: 300, remainingPercent: 83, resetsAt: null }],
+    }
+  })
+  const reader = new AccountUsageService(
+    {
+      ok: true,
+      seam: { localExecution: true, spawn: () => cliOutput('invalid'), resolveExecutable: async (cmd) => cmd },
+    },
+    () => new Map([['agy', agy]]),
+    'darwin',
+    undefined,
+    () => ({ accountRevision: epoch, readPeerAccount }),
+  )
+  onTestFinished(() => reader.close())
+  await reader.read('agy', false, true)
+  await reader.read('agy', false, false, true)
+  expect(readPeerAccount).not.toHaveBeenCalled()
+  await reader.read('agy', true)
+  expect(readPeerAccount).not.toHaveBeenCalled()
+  const first = reader.read('agy', true, false, false, () => {}, true)
+  await began.promise
+  expect((await reader.read('agy', true)).windows).toEqual([])
+  epoch++
+  waiting.resolve()
+  expect(await first).toMatchObject({ windows: [] })
+  expect(await reader.read('agy', true, false, false, () => {}, true)).toMatchObject({
+    status: 'partial',
+    source: 'acp',
+    windows: [{ remainingPercent: 83 }],
+  })
+  ownerActive = false
+  expect((await reader.read('agy', true, false, false, () => {}, true)).windows).toEqual([])
+  expect((await reader.read('agy', false, true)).windows).toEqual([])
 })

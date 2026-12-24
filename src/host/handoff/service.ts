@@ -1,4 +1,4 @@
-import { observedLength, readObservedEvents } from '../composition/observation-events.ts'
+import { observeSessionEvents, observedLength, readObservedEvents } from '../composition/observation-events.ts'
 import { randomUUID } from 'node:crypto'
 import { hasLocalToolHost, transferHostError } from './execution-host.ts'
 import { Service, type Context } from '@deepseek-ai/cordis'
@@ -69,8 +69,8 @@ export class AcpHandoffs extends Service {
   constructor(
     ctx: Context,
     private readonly store: Pick<AcpSidecar, 'readHandoff' | 'writeHandoff'>,
-    private readonly profileIdentity: (provider: string) => string | null,
-    private readonly historyEnabled: () => boolean = () => true,
+    private readonly profileIdentity: (provider: string, saved?: string | null) => string | null,
+    private readonly historyEnabled: () => boolean = () => false,
   ) {
     super(ctx, 'acpHandoffs')
     // A picker in another window can change the route after the user clicks Send.
@@ -115,8 +115,8 @@ export class AcpHandoffs extends Service {
 
   private sameProfiles(record: HandoffRecord) {
     return (
-      this.profileIdentity(record.sourceProvider) === record.sourceIdentity &&
-      this.profileIdentity(record.target.provider) === record.targetIdentity
+      this.profileIdentity(record.sourceProvider, record.sourceIdentity) === record.sourceIdentity &&
+      this.profileIdentity(record.target.provider, record.targetIdentity) === record.targetIdentity
     )
   }
 
@@ -350,7 +350,7 @@ export class AcpHandoffs extends Service {
     const part = source ? 'summary' : 'delivery'
     const query = this.ctx.get('sessionQuery', false)
     if (!query) throw changedSession()
-    using observed = await query.observeSession(SessionId(id), { projectionMode: 'none' })
+    using observed = await observeSessionEvents(query, id)
     const events = await readObservedEvents(observed)
     if (observed.header.id !== id) throw changedSession()
     const receipt = handoffReceipt(source ? events.slice(record.throughSeq + 1) : events, record.id, part)

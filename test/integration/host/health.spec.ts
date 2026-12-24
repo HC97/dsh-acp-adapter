@@ -1,4 +1,3 @@
-import { supportsLocalApprovalReview } from '../../../src/contract/approval-review.ts'
 // Host Remote integration coverage for the current additive API.
 // Legacy options, permission/elicitation brokers, and model-switch endpoints
 // are intentionally not part of the public Remote contract anymore.
@@ -16,7 +15,7 @@ import {
 import type { AcpAgentConfig } from '../../../src/domain/session/agent-config.ts'
 import { ACP_PROBE_CACHE_OK_TTL_MS, acpProbeConfigKey } from '../../../src/domain/session/agent-config.ts'
 import type { AcpRecoveryView } from '../../../src/contract/remote.ts'
-import { acpDeclaredModelRoute, ACP_CURRENT_CONFIG_MODEL_ID } from '../../../src/contract/model-selection.ts'
+import { ACP_CURRENT_CONFIG_MODEL_ID } from '../../../src/contract/model-selection.ts'
 import { TYPERT } from '../../../lib/typert.host.js'
 
 const DEVIN: AcpAgentConfig = {
@@ -70,75 +69,9 @@ function service(extra: Partial<AcpRemoteServiceDeps> = {}) {
 }
 
 describe('AcpRemoteService current public surface', () => {
-  it('offers only cached named models on a supported local Devin profile', async () => {
-    const source = { ...DEVIN, runtime: 'devin' as const }
-    const cloud = { ...source, args: ['acp', '--cloud'] }
-    const handshake = { name: 'affogato', title: 'Devin Agent', version: '3000.14.30821' }
-    const seam = { localExecution: true as const, resolveExecutable: vi.fn(), spawn: vi.fn() }
-    const snap = {
-      at: Date.now(),
-      key: acpProbeConfigKey(source),
-      result: {
-        kind: 'ok' as const,
-        agentInfo: handshake,
-        models: [
-          { id: ACP_CURRENT_CONFIG_MODEL_ID },
-          { id: acpDeclaredModelRoute('dsh-acp:custom'), name: 'Custom' },
-          { id: 'swe-2-high' },
-        ],
-      },
-    }
-    const check = (snapshot: AcpProbeSnapshotLike | undefined, local: boolean) =>
-      service({
-        registry: registry({ custom: source, remote: cloud }, { 'acp-custom': snapshot }),
-        subprocess: { ok: true, seam: local ? seam : { spawn: seam.spawn, resolveExecutable: seam.resolveExecutable } },
-      }).instance
-    const instance = check(snap, true)
-    const rows = (await instance.health()).providers
-    const local = rows.find((row) => row.id === 'custom')!
-    if (supportsLocalApprovalReview(process.platform)) {
-      expect(local.devinReviewModels).toEqual([
-        { id: 'dsh-acp:custom', name: 'Custom' },
-        { id: 'swe-2-high', name: 'swe-2-high' },
-      ])
-    } else {
-      expect(local.devinReviewModels).toBeUndefined()
-    }
-    expect(rows.find((row) => row.id === 'remote')!.devinReviewModels).toBeUndefined()
-    expect(local.reviewVersionUnsupported).toBeUndefined()
-    const unavailable: Array<AcpProbeSnapshotLike | undefined> = [
-      undefined,
-      { ...snap, key: 'another-profile' },
-      { ...snap, result: { kind: 'error', failureKind: 'auth-required', error: { message: 'Check login' } } },
-      { ...snap, result: { kind: 'ok', models: snap.result.models } },
-      { ...snap, result: { ...snap.result, agentInfo: { ...handshake, title: 'Other', version: '1.0.0' } } },
-      { ...snap, result: { ...snap.result, agentInfo: { ...handshake, name: 'unrecognized' } } },
-    ]
-    for (const snapshot of unavailable) {
-      const row = (await check(snapshot, true).health()).providers[0]
-      expect(row?.devinReviewModels).toBeUndefined()
-      expect(row?.reviewVersionUnsupported).toBeUndefined()
-    }
-    for (const version of ['3000.14.30820', '3000.16.16', 'unknown', '']) {
-      const samePeer = { ...snap, result: { ...snap.result, agentInfo: { ...handshake, version } } }
-      const row = (await check(samePeer, true).health()).providers[0]
-      expect(row?.probe.status).toBe('ok')
-      expect(row?.devinReviewModels).toEqual(local.devinReviewModels)
-      expect(row?.reviewIdentity).toEqual(local.reviewIdentity)
-      expect(row?.reviewVersionUnsupported).toBeUndefined()
-      expect((await check(samePeer, false).health()).providers[0]?.devinReviewModels).toBeUndefined()
-    }
-    const empty = { ...snap, result: { ...snap.result, models: [{ id: ACP_CURRENT_CONFIG_MODEL_ID }] } }
-    expect((await check(empty, true).health()).providers[0]?.devinReviewModels).toEqual(
-      supportsLocalApprovalReview(process.platform) ? [] : undefined,
-    )
-    const remoteHost = await check(snap, false).health()
-    expect(remoteHost.localReviewUnavailable).toBe(true)
-    expect(remoteHost.providers[0]?.devinReviewModels).toBeUndefined()
-  })
-  it('discovers the verified local OpenCode profile without rebinding generic profiles or exposing credentials', async () => {
+  it('uses the configured PATH and cached handshake version for a generic profile', async () => {
     const searchEnv = { PATH: '/tools/work', PATHEXT: '.EXE' }
-    const config = { name: 'Work', command: 'opencode', args: ['acp'], env: { ...searchEnv, TOKEN: 'test-secret' } }
+    const config = { name: 'Work', command: 'example-acp', args: ['acp'], env: { ...searchEnv, TOKEN: 'test-secret' } }
     const missing = { ...config, env: { PATH: '/tools/removed' } }
     const seam = {
       localExecution: true as const,
@@ -155,7 +88,7 @@ describe('AcpRemoteService current public surface', () => {
       key: acpProbeConfigKey(config),
       result: {
         kind: 'ok' as const,
-        agentInfo: { name: 'OpenCode', version: '2.3.2' },
+        agentInfo: { name: 'Example ACP', version: '2.3.2' },
         models: [{ id: 'work/fast' }, { id: 'implicit' }, { id: ACP_CURRENT_CONFIG_MODEL_ID }],
       },
     }
@@ -165,7 +98,7 @@ describe('AcpRemoteService current public surface', () => {
         { one: config, two: config, unavailable: missing, wrapper: config },
         {
           'acp-one': snap,
-          'acp-two': { ...snap, result: { ...snap.result, agentInfo: { name: 'OpenCode', version: '1.2.3' } } },
+          'acp-two': { ...snap, result: { ...snap.result, agentInfo: { name: 'Example ACP', version: '1.2.3' } } },
           'acp-unavailable': { ...snap, key: acpProbeConfigKey(missing) },
         },
       ),
@@ -173,21 +106,13 @@ describe('AcpRemoteService current public surface', () => {
     const [one, two, unavailable] = (await instance.health()).providers
     expect(one?.executable).toBe(true)
     expect(unavailable).toMatchObject({ executable: false, probe: { status: 'ok' } })
-    expect(unavailable?.openCodeReviewModels).toBeUndefined()
-    expect(one?.openCodeReviewModels).toEqual(
-      supportsLocalApprovalReview(process.platform) ? [{ id: 'work/fast', name: 'work/fast' }] : undefined,
-    )
-    expect(one?.reviewVersionUnsupported).toBeUndefined()
-    expect(two?.reviewVersionUnsupported).toBeUndefined()
-    expect(two?.openCodeReviewModels).toEqual(one?.openCodeReviewModels)
-    expect(one?.devinReviewModels).toBeUndefined()
     expect(JSON.stringify([one, two])).not.toContain('test-secret')
-    expect(seam.resolveExecutable).toHaveBeenCalledWith('opencode', searchEnv, expect.any(AbortSignal))
+    expect(seam.resolveExecutable).toHaveBeenCalledWith('example-acp', searchEnv, expect.any(AbortSignal))
     expect((await instance.health({ agentId: 'one', recheck: true })).providers[0]?.version).toBe('2.3.2')
     expect(seam.spawn).not.toHaveBeenCalled()
     await instance.health({ agentId: 'wrapper', recheck: true })
     expect(seam.spawn).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ argv: ['opencode', '--version'], env: searchEnv }),
+      expect.objectContaining({ argv: ['example-acp', '--version'], env: searchEnv }),
     )
   })
   it.each([
@@ -334,7 +259,7 @@ describe('AcpRemoteService current public surface', () => {
     })
   })
 
-  it('reports retained retired profiles without launching or probing them, including explicit rechecks', async () => {
+  it('checks all generic profiles independently of runtime or local name', async () => {
     const probe = vi.fn(async () => [])
     const checkExecutable = vi.fn(async () => true)
     const queryVersion = vi.fn(async () => '1.0.0')
@@ -351,19 +276,18 @@ describe('AcpRemoteService current public surface', () => {
       checkExecutable,
       queryVersion,
     })
-    for (const agentId of ['kimi', 'renamed']) {
-      const result = await instance.health({ recheck: true, agentId })
-      expect(result.providers).toMatchObject([
-        { id: agentId, state: 'unavailable', unavailableReason: 'agent-retired', probe: { status: 'never', at: null } },
-      ])
-    }
+    await instance.health()
     expect(probe).not.toHaveBeenCalled()
-    expect(checkExecutable).not.toHaveBeenCalled()
     expect(queryVersion).not.toHaveBeenCalled()
-    await instance.health({ recheck: true, agentId: 'generic' })
-    expect(probe).toHaveBeenCalledOnce()
-    expect(checkExecutable).toHaveBeenCalledOnce()
-    expect(queryVersion).toHaveBeenCalledOnce()
+    checkExecutable.mockClear()
+    for (const agentId of Object.keys(configurations)) {
+      const result = await instance.health({ recheck: true, agentId })
+      expect(result.providers).toMatchObject([{ id: agentId, executable: true }])
+      expect(probe).toHaveBeenCalledWith('acp-' + agentId)
+    }
+    expect(probe).toHaveBeenCalledTimes(3)
+    expect(checkExecutable).toHaveBeenCalledTimes(3)
+    expect(queryVersion).toHaveBeenCalledTimes(3)
   })
 
   it('reports a Host version mismatch with health, and nothing when versions agree', async () => {
@@ -671,7 +595,6 @@ describe('AcpRemoteService current public surface', () => {
       'activitySnapshot',
       'agentSessionFollow',
       'agentSessionSnapshot',
-      'approvalChildren',
       'auditTimeline',
       'backendOf',
       'boundSessions',
@@ -685,7 +608,6 @@ describe('AcpRemoteService current public surface', () => {
       'ownedProviderRoutes',
       'projectedSubagentIds',
       'rebindRecoveryBlank',
-      'recentApprovalReviews',
       'recoveryFollow',
       'recoverySnapshot',
       'registerNativeFork',
@@ -695,13 +617,7 @@ describe('AcpRemoteService current public surface', () => {
       'scheduleStorageCompaction',
       'selectBlankSessionModel',
       'setAgentSessionOption',
-      'setTeamInteraction',
-      'setTeamMemberMode',
-      'setTeamMemberModel',
       'storageUsage',
-      'teamInteraction',
-      'teamMemberModels',
-      'teamMembers',
     ])
   })
 })
@@ -721,10 +637,33 @@ it('looks up reference versions by catalog identity after customizing the profil
     at: Date.now(),
     result: { kind: 'ok', models: [], agentInfo: { name: 'custom', version } },
   }
+  const { catalogId: _, ...manual } = config
+  const sameId = service({ registry: registry({ 'fast-agent': manual }, { 'acp-fast-agent': probe }) }).instance
+  expect((await sameId.health()).providers[0]?.probe).toMatchObject({ versionCompatibility: null })
   const { instance } = service({ registry: registry({ custom: config }, { 'acp-custom': probe }) })
   expect((await instance.health()).providers[0]?.probe).toMatchObject({ versionCompatibility: 'current' })
   const changed = service({
     registry: registry({ custom: { ...config, catalogId: 'not-in-snapshot' } }, { 'acp-custom': probe }),
   }).instance
   expect((await changed.health()).providers[0]?.probe).toMatchObject({ versionCompatibility: null })
+})
+
+it.each([true, false])('keeps agy CLI versions separate from the standalone server (direct %s)', async (direct) => {
+  const { registryVersionOf } = await import('../../../src/domain/session/registry-versions.ts')
+  const config: AcpAgentConfig = {
+    name: 'Example',
+    command: direct ? 'agy' : 'standalone',
+    args: direct ? ['acp'] : [],
+    env: {},
+    catalogId: 'antigravity-acp',
+  }
+  const probe: AcpProbeSnapshotLike = {
+    key: acpProbeConfigKey(config),
+    at: Date.now(),
+    result: { kind: 'ok', models: [], agentInfo: { name: 'custom', version: registryVersionOf('antigravity-acp')! } },
+  }
+  const { instance } = service({ registry: registry({ custom: config }, { 'acp-custom': probe }) })
+  expect((await instance.health()).providers[0]?.probe).toMatchObject({
+    versionCompatibility: direct ? null : 'current',
+  })
 })

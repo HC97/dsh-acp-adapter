@@ -380,10 +380,9 @@ it.each(['en', 'zh', 'follow-browser'] as const)(
       const permission: typeof import('../../src/domain/policy/permissions.ts') = await host.ctx.loader.import(
         pathToFileURL(join(candidate, 'lib/domain/policy/permissions.js')).href,
       )
-      const antigravity: typeof import('../../src/host/tools/antigravity.ts') = await host.ctx.loader.import(
-        pathToFileURL(join(candidate, 'lib/host/tools/antigravity.js')).href,
-      )
-      const normalized = antigravity.normalizeAntigravityPresentation(wireInput, undefined, undefined, 'bash')
+      const antigravity: typeof import('../../src/host/tools/native-tool-presentation.ts') =
+        await host.ctx.loader.import(pathToFileURL(join(candidate, 'lib/host/tools/native-tool-presentation.js')).href)
+      const normalized = antigravity.normalizeNativeToolPresentation(wireInput, undefined, undefined, 'bash')
       const original = structuredClone(normalized.rawInput)
       host.ctx.effect(() =>
         host.ctx.llm.registerAdapter(

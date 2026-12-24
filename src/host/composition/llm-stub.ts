@@ -18,9 +18,8 @@ import type {
 import type * as acp from '@agentclientprotocol/sdk'
 import { acpProbeConfigKey, acpProbeFresh } from '../../domain/session/agent-config.ts'
 import type { AcpStubAgentConfig } from '../../domain/session/agent-config.ts'
-import { effectiveRuntimeOf, retiredAgentReason } from '../../contract/agent-config.ts'
-import { matchesAgentPeer, type ReviewAgent } from '../../contract/agent-peer.ts'
-import { modelProbeOptions, supportsAgentManagedModels } from '../../agents/compatibility.ts'
+import { effectiveRuntimeOf } from '../../contract/agent-config.ts'
+import { modelProbeOptions, hasPeerIdentity } from '../../agents/compatibility.ts'
 import { acpConfigOptionsSnapshot } from '../../domain/session/acp-config-options.ts'
 import { acpCanonicalHash16 } from '../../persistence/sidecar.ts'
 import { AcpClientConnection } from '../../protocol/v1/connection.ts'
@@ -39,6 +38,7 @@ import {
   ACP_CURRENT_CONFIG_MODEL_ID,
   acpDeclaredModelRoute,
   acpModelConfigOption,
+  confirmedModelControl,
   acpModelSelection,
   isAcpAgentManagedModel,
 } from '../../contract/model-selection.ts'
@@ -81,6 +81,33 @@ export interface AcpStubAdapterOptions {
   onProcessWarn?: (provider: string, message: string) => void
 }
 
+/** Normalized slash command advertised by an ACP peer during discovery or live session setup. */
+export interface AcpDiscoveredCommand {
+  readonly name: string
+  readonly description: string
+  readonly inputHint?: string
+}
+
+function normalizeDiscoveredCommands(
+  commands: readonly acp.AvailableCommand[] | undefined,
+): readonly AcpDiscoveredCommand[] | undefined {
+  if (commands === undefined) return undefined
+  return commands.flatMap((entry) => {
+    if (typeof entry?.name !== 'string' || typeof entry.description !== 'string') return []
+    const name = entry.name.trim()
+    if (name.length === 0) return []
+    const hint =
+      typeof entry.input?.hint === 'string' && entry.input.hint.trim().length > 0 ? entry.input.hint : undefined
+    return [
+      {
+        name,
+        description: entry.description,
+        ...(hint === undefined ? {} : { inputHint: hint }),
+      },
+    ]
+  })
+}
+
 /** One cached probe outcome; failures are cached too (see {@link AcpStubAdapter.listModels}). */
 export interface AcpProbeCacheEntry {
   /** Config hash the entry was produced from. */
@@ -95,7 +122,8 @@ export interface AcpProbeCacheEntry {
         readonly agentInfo: acp.Implementation | null | undefined
         readonly agentCapabilities: acp.AgentCapabilities | undefined
         /** Cleanup failures degrade health even if model discovery succeeded. */
-        readonly cleanup: AcpProbeCleanup
+        readonly cleanup?: AcpProbeCleanup
+        readonly resolutionOnly?: string
         /** Health metadata. A refresh discovers changes to the Agent's capabilities. */
         readonly capabilityHash: string
         readonly protocolVersion: number | undefined
@@ -104,6 +132,8 @@ export interface AcpProbeCacheEntry {
         readonly configOptions: readonly acp.SessionConfigOption[] | undefined
         /** Omitted when every model uses the session’s reasoning choices. */
         readonly modelConfigOptions?: Readonly<Record<string, readonly acp.SessionConfigOption[]>>
+        /** Normalized slash commands captured during probe, when pushed by the Agent. */
+        readonly availableCommands?: readonly AcpDiscoveredCommand[]
       }
     | {
         readonly kind: 'error'
@@ -116,7 +146,7 @@ export interface AcpProbeCacheEntry {
 /** Verified selection metadata is independent of the latest probe's health outcome. */
 type AcpVerifiedModelCatalog = Pick<
   Extract<AcpProbeCacheEntry['result'], { kind: 'ok' }>,
-  'models' | 'configOptions' | 'modelConfigOptions'
+  'models' | 'configOptions' | 'modelConfigOptions' | 'availableCommands'
 > & { readonly key: string }
 
 /** Resolve ACP thought-level metadata into DSH's adapter-owned reasoning shape. */
@@ -151,8 +181,7 @@ export function probeModels(provider: string, configOptions: AcpProbeResult['con
   const seen = new Set<string>()
   const models: LlmModelInfo[] = []
   for (const entry of option?.options ?? []) {
-    // SessionConfigSelectOptions is a flat option list OR a group list; devin's
-    // 40-variant catalog arrives grouped. Flatten without assuming either.
+    // ACP supports both flat and grouped choices.
     const options = 'options' in entry ? entry.options : [entry]
     for (const item of options) {
       // LlmRuntime.listModels rejects duplicates with INVALID_CATALOG, which
@@ -172,38 +201,16 @@ export function probeModels(provider: string, configOptions: AcpProbeResult['con
   return disambiguateModelLabels(models)
 }
 
-/** A missing model is conclusive only for a fresh catalog from the actual reviewer's verified launch. */
-export function checkedReviewModels(
-  agent: ReviewAgent,
-  profile: AcpStubAgentConfig,
-  snapshot: AcpProbeCacheEntry | undefined,
-) {
-  if (
-    snapshot?.result.kind === 'ok' &&
-    matchesAgentPeer(agent, snapshot.result.agentInfo) &&
-    acpProbeFresh(snapshot, acpProbeConfigKey(profile), Date.now())
-  )
-    return snapshot.result.models
-  return undefined
-}
-
 export function supportsNamedModelSwitch(
   result: Pick<
     Extract<AcpProbeCacheEntry['result'], { kind: 'ok' }>,
     'agentInfo' | 'agentCapabilities' | 'configOptions'
   >,
-  profile?: AcpStubAgentConfig,
 ): boolean {
-  const option = acpModelConfigOption(result.configOptions)
   return (
     result.agentCapabilities?.loadSession === true &&
-    supportsAgentManagedModels(result.agentInfo?.name, profile) &&
-    option !== undefined &&
-    option.options.some((entry) =>
-      'options' in entry
-        ? entry.options.some((item) => item.value === option.currentValue)
-        : entry.value === option.currentValue,
-    )
+    hasPeerIdentity(result.agentInfo?.name) &&
+    confirmedModelControl(result.configOptions) !== undefined
   )
 }
 
@@ -306,6 +313,12 @@ export class AcpStubAdapter extends LlmAdapter {
   }
 
   override async listModels(provider: string): Promise<readonly LlmModelInfo[]> {
+    return this.discover(provider)
+  }
+  async resolveCatalog(provider: string, model: string): Promise<readonly LlmModelInfo[]> {
+    return this.discover(provider, model)
+  }
+  private async discover(provider: string, model?: string): Promise<readonly LlmModelInfo[]> {
     const config = this.options.agents().get(provider)
     if (config === undefined) {
       throw LlmError.fromFailure({
@@ -313,19 +326,29 @@ export class AcpStubAdapter extends LlmAdapter {
         code: 'ACP_UNKNOWN_PROVIDER',
       })
     }
-    const retired = retiredAgentReason(provider.replace(/^acp-/, ''), config)
-    if (retired !== undefined) throw LlmError.fromFailure({ message: retired, code: 'ACP_AGENT_RETIRED' })
     const key = acpProbeConfigKey(config)
     const cached = this.cache.get(provider)
-    if (cached !== undefined && acpProbeFresh(cached, key, Date.now())) {
+    if (
+      cached !== undefined &&
+      acpProbeFresh(cached, key, Date.now()) &&
+      (cached.result.kind !== 'ok' ||
+        cached.result.resolutionOnly === undefined ||
+        cached.result.resolutionOnly === model)
+    ) {
       if (cached.result.kind === 'ok') return cached.result.models
       const catalog = this.lastGoodCatalog.get(provider)
       if (catalog?.key === key) return catalog.models
       throw cached.result.error
     }
     const pending = this.inflight.get(provider)
-    if (pending !== undefined && pending.key === key) return await pending.promise
-    const promise = this.probeAndCache(provider, config, key)
+    if (pending !== undefined && pending.key === key) {
+      const models = await pending.promise
+      const completed = this.cache.get(provider)?.result
+      if (completed?.kind === 'ok' && completed.resolutionOnly !== undefined && completed.resolutionOnly !== model)
+        return this.discover(provider, model)
+      return models
+    }
+    const promise = this.probeAndCache(provider, config, key, this.currentCatalog(provider) ? undefined : model)
     this.inflight.set(provider, { key, promise })
     try {
       return await promise
@@ -374,6 +397,11 @@ export class AcpStubAdapter extends LlmAdapter {
     return this.currentCatalog(provider)?.configOptions
   }
 
+  /** Slash commands discovered from the last verified catalog for the current config. */
+  availableCommands(provider: string): readonly AcpDiscoveredCommand[] | undefined {
+    return this.currentCatalog(provider)?.availableCommands
+  }
+
   /** Configuration confirmed after selecting one model in the disposable
    * probe session. A missing model-specific result cannot borrow another
    * model's reasoning choices. Agents without model-specific discovery keep
@@ -392,14 +420,20 @@ export class AcpStubAdapter extends LlmAdapter {
 
   private currentCatalog(provider: string): AcpVerifiedModelCatalog | undefined {
     const config = this.options.agents().get(provider)
+    if (!config) return undefined
+    const key = acpProbeConfigKey(config)
+    const entry = this.cache.get(provider)
+    if (entry?.key === key && entry.result.kind === 'ok' && entry.result.resolutionOnly !== undefined)
+      return { key, ...entry.result }
     const catalog = this.lastGoodCatalog.get(provider)
-    return config !== undefined && catalog?.key === acpProbeConfigKey(config) ? catalog : undefined
+    return catalog?.key === key ? catalog : undefined
   }
 
   private async probeAndCache(
     provider: string,
     config: AcpStubAgentConfig,
     key: string,
+    model?: string,
   ): Promise<readonly LlmModelInfo[]> {
     const warn = (message: string) => {
       const sink = this.options.onWarn
@@ -415,12 +449,16 @@ export class AcpStubAdapter extends LlmAdapter {
       preparation = preparer === undefined ? undefined : await preparer({ provider, config, argv })
       const runtimeId = effectiveRuntimeOf(provider.replace(/^acp-/, ''), config)
       // Resolve reasoning choices on the selected model before offering them to the user.
-      const modelDiscovery = modelProbeOptions(runtimeId, config)
+      const modelDiscovery = modelProbeOptions(runtimeId)
       const onProcessWarn =
         this.probeOptions.onProcessWarn ??
         (this.options.onProcessWarn === undefined
           ? undefined
           : (message: string) => this.options.onProcessWarn!(provider, message))
+      const commandDiscoverySettleMs =
+        this.probeOptions.commandDiscoverySettleMs ??
+        (this.probeOptions.eofGraceMs !== undefined ? Math.min(this.probeOptions.eofGraceMs, 50) : 800)
+      const requested = model === undefined ? undefined : acpModelSelection(model)
       const probe = await AcpClientConnection.probe(
         preparation === undefined
           ? { argv, cwd: os.tmpdir(), env: { ...config.env }, subprocess: resolution.seam }
@@ -432,13 +470,16 @@ export class AcpStubAdapter extends LlmAdapter {
               subprocess: resolution.seam,
             },
         {
+          commandDiscoverySettleMs,
           ...this.probeOptions,
           ...(preparation?.cwd === undefined ? {} : { cwd: preparation.cwd }),
           ...modelDiscovery,
+          ...(requested ? { resolveModel: requested.kind === 'declared-model' ? requested.value : null } : {}),
           ...(onProcessWarn === undefined ? {} : { onProcessWarn }),
         },
       )
       const models = probeModels(provider, probe.configOptions)
+      const availableCommands = normalizeDiscoveredCommands(probe.availableCommands)
       const entry = {
         key,
         at: Date.now(),
@@ -448,7 +489,8 @@ export class AcpStubAdapter extends LlmAdapter {
           authMethods: probe.authMethods,
           agentInfo: probe.agentInfo,
           agentCapabilities: probe.agentCapabilities,
-          cleanup: probe.cleanup,
+          ...(probe.cleanup ? { cleanup: probe.cleanup } : {}),
+          ...(probe.sessionId === undefined && model !== undefined ? { resolutionOnly: model } : {}),
           capabilityHash: acpCanonicalHash16(probe.agentCapabilities ?? null),
           protocolVersion: probe.protocolVersion,
           ...(probe.modes ? { modes: probe.modes } : {}),
@@ -463,9 +505,11 @@ export class AcpStubAdapter extends LlmAdapter {
                   ]),
                 ),
               }),
+          ...(availableCommands === undefined ? {} : { availableCommands }),
         },
       } satisfies AcpProbeCacheEntry
       this.cache.set(provider, entry)
+      if (probe.sessionId === undefined) return models
       this.lastGoodCatalog.set(provider, {
         key,
         models,
@@ -473,6 +517,7 @@ export class AcpStubAdapter extends LlmAdapter {
         ...(entry.result.modelConfigOptions === undefined
           ? {}
           : { modelConfigOptions: entry.result.modelConfigOptions }),
+        ...(availableCommands === undefined ? {} : { availableCommands }),
       })
       return models
     } catch (error: unknown) {
@@ -480,7 +525,12 @@ export class AcpStubAdapter extends LlmAdapter {
       this.cache.set(provider, {
         key,
         at: Date.now(),
-        result: { kind: 'error', failureKind: failure.kind, error: failure.error, probePhase: failure.phase },
+        result: {
+          kind: 'error',
+          failureKind: failure.kind,
+          error: failure.error,
+          probePhase: failure.phase,
+        },
       })
       const catalog = this.lastGoodCatalog.get(provider)
       if (catalog?.key === key) {

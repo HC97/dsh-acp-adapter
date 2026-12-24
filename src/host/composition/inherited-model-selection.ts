@@ -4,14 +4,18 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-session-projection'
 import { acpDeclaredModelRoute, acpModelConfigOption, isAcpAgentManagedModel } from '../../contract/model-selection.ts'
-import type { AcpProfileAdapter } from './profile-adapter.ts'
+import type { ProfileModelCatalog } from './profile-models.ts'
 import { localSubagentIdentity } from '../subagent/tree.ts'
 import type {} from './session-facts.ts'
+
+interface InheritedModelSource extends Pick<ProfileModelCatalog, 'probeSnapshot' | 'listModels'> {
+  confirmedLegacyModel(sessionId: string, provider: string): Promise<string | undefined>
+}
 
 /** Keep the native picker usable for defaults and conversations saved before it listed only named models. */
 export function installInheritedModelSelection(
   ctx: Context,
-  adapterFor: (provider: string) => AcpProfileAdapter | undefined,
+  adapterFor: (provider: string) => InheritedModelSource | undefined,
 ): void {
   ctx.inject(['agents', 'sessionProjections', 'acpSessionFacts'], async (child) => {
     const apply = async (agent: Agent, signal?: AbortSignal): Promise<void> => {

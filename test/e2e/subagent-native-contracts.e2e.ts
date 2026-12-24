@@ -13,7 +13,6 @@ import {
   type OptionalToolPlan,
   type OptionalToolRecord,
 } from '../mock-agent/optional-tools-turn.ts'
-import { callResult } from './optional-tool-world.ts'
 import { launchAdapterWorld, root, type AdapterWorld } from './scaffold.ts'
 import { required } from './required.ts'
 
@@ -35,7 +34,7 @@ class NativeParent extends LlmAdapter {
   }
 }
 
-async function fixture(teams: boolean, interaction?: 'interactive') {
+async function fixture(teams: boolean) {
   const host = await launchAdapterWorld({
     teams,
   })
@@ -43,7 +42,6 @@ async function fixture(teams: boolean, interaction?: 'interactive') {
     const log = join(host.workspaceCwd, 'subagent-protocol.log')
     const recordsPath = join(host.workspaceCwd, 'subagent-mcp.jsonl')
     await host.ctx.settings.replace('dsh-acp-adapter', {
-      ...(interaction && { delegationInteraction: interaction }),
       agents: {
         'subagent-fixture': {
           name: 'Native subagent contract fixture',
@@ -52,7 +50,7 @@ async function fixture(teams: boolean, interaction?: 'interactive') {
           env: {
             HOME: host.workspaceCwd,
             MOCK_SCENARIO: 'regression',
-            MOCK_PROFILE: 'devin',
+            MOCK_PROFILE: 'generic',
             MOCK_MCP_HTTP: '1',
             MOCK_ADVERTISE_FORK: '1',
             MOCK_LOG: log,
@@ -124,8 +122,8 @@ function start(host: AdapterWorld, parent: Agent, provider: string, text: string
 it.each([false, true])(
   'preserves independent native child tools, approvals and directory with Teams=%s',
   async (teams) => {
-    // This contract exercises parent-visible approvals for an independent child.
-    const host = await fixture(teams, 'interactive')
+    // Native child identity and working directory survive the restricted ACP tool directory.
+    const host = await fixture(teams)
     let activation: SubagentActivation | undefined
     let child: Agent | undefined
     let liveIdentity: { child: Agent; root: Agent; name: string; teamsEnabled: boolean } | undefined
@@ -149,34 +147,27 @@ it.each([false, true])(
         },
         { prepend: true },
       )
-      // Exercise native ToolRuntime's real ask -> never gate without an OS-specific
-      // sandbox escape. This fixture-owned preflight requests approval for one write.
-      host.ctx.on(
-        'tools/pre-execute',
-        async (exec, next) => {
-          const args = exec.arguments as { content?: string }
-          return exec.name === 'write' && args.content === 'MUST_NOT_EXECUTE'
-            ? { kind: 'ask' as const, reason: 'Native fixture write needs approval' }
-            : next()
+      const tool = 'mcp__isolated__child_probe'
+      let executions = 0
+      host.ctx.tools.register({
+        name: tool,
+        description: 'Unattended permission probe.',
+        parameters: { type: 'object', properties: {} },
+        output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] },
+        execute: async () => {
+          executions++
+          return 'unexpected'
         },
-        { prepend: true },
-      )
+      })
       const parent = await host.create('contract-native', 'fixture')
       host.ctx.permissionPresets.set(parent.session, 'workspace-write')
       send(parent, 'native parent initial turn')
       await settled(parent, 0)
       const cwd = join(host.workspaceCwd, 'independent-child')
       mkdirSync(cwd)
-      const allowed = join(cwd, 'allowed.txt')
-      const denied = join(cwd, 'denied.txt')
       const plan: OptionalToolPlan = {
         label: `native-child-${teams}`,
-        calls: [
-          { name: 'list_agents', arguments: {} },
-          { name: 'send_message', arguments: { agent: 'lead', message: 'CHILD_TO_NATIVE_PARENT' } },
-          { name: 'write', arguments: { file_path: allowed, content: 'NATIVE_CHILD_WRITE' } },
-          { name: 'write', arguments: { file_path: denied, content: 'MUST_NOT_EXECUTE' } },
-        ],
+        calls: [{ name: tool, arguments: {} }],
       }
       activation = await start(host, parent, 'spawn', `${OPTIONAL_TOOL_PLAN}${JSON.stringify(plan)}`, cwd)
       const result = await activation.result
@@ -207,20 +198,27 @@ it.each([false, true])(
       const records = host.records()
       expect(records.filter((entry) => entry.kind === 'failure')).toEqual([])
       const names = required(required(records.find((entry) => entry.kind === 'directory')).names)
-      expect(names).toEqual(expect.arrayContaining(['send_message', 'list_agents', 'wait_agent', 'write']))
-      expect(names).not.toContain('interrupt_agent')
-      for (const name of ['team_task_create', 'team_task_get', 'team_task_list', 'team_task_update'])
-        expect(names.includes(name)).toBe(teams)
-      expect(callResult(records, 'list_agents').isError).toBe(false)
-      expect(callResult(records, 'send_message').isError).toBe(false)
-      const writes = records.filter((entry) => entry.kind === 'call' && entry.name === 'write')
-      expect(writes.map((entry) => (entry.result as { isError?: boolean }).isError === true)).toEqual([false, true])
-      expect(readFileSync(allowed, 'utf8')).toBe('NATIVE_CHILD_WRITE')
-      expect(existsSync(denied)).toBe(false)
+      expect(names).toEqual(expect.arrayContaining(['present', tool]))
+      for (const withheld of [
+        'read',
+        'write',
+        'send_message',
+        'list_agents',
+        'wait_agent',
+        'interrupt_agent',
+        'team_task_create',
+        'team_task_get',
+        'team_task_list',
+        'team_task_update',
+      ])
+        expect(names).not.toContain(withheld)
       expect(records.every((entry) => entry.cwd === cwd)).toBe(true)
-      expect(records.filter((entry) => entry.kind === 'permission')).toHaveLength(4)
-      expect(answers).toHaveLength(4)
-      await vi.waitFor(() => expect(JSON.stringify(host.native.requests)).toContain('CHILD_TO_NATIVE_PARENT'))
+      expect(records.filter((entry) => entry.kind === 'permission')).toMatchObject([
+        { name: tool, result: { outcome: { outcome: 'selected', optionId: 'deny' } } },
+      ])
+      expect(records.filter((entry) => entry.kind === 'call')).toEqual([])
+      expect(executions).toBe(0)
+      expect(answers).toEqual([])
       await parent.whenIdle()
       host.evidence(`teams-${teams}`, {
         result,

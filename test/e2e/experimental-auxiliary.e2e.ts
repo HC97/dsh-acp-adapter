@@ -28,7 +28,7 @@ it('keeps the native fallback when no separate title model is configured, withou
       {
         data: {
           titleProvider: 'session-title-all-prompts-llm',
-          route: { provider: 'acp-devin', model: 'mock-model-a' },
+          route: { provider: 'acp-generic', model: 'mock-model-a' },
         },
       },
     ])
@@ -108,7 +108,7 @@ it('routes eligible human text to an explicit local title model and lets a manua
   }
 })
 
-const probe = 'review_receipt_probe'
+const probe = 'mcp__isolated__review_receipt_probe'
 
 // Control for the MCP path: a DSH model response carries the native tool/call
 // and surface entries which RC.2 requires before consulting the reviewer.
@@ -176,7 +176,7 @@ it('fails closed before execution for both an ACP MCP call and a native call wit
         createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Check the fixture' }] }),
       )
       await native.whenIdle()
-      expect(reviewers).toEqual(['acp-devin'])
+      expect(reviewers).toEqual(['acp-generic'])
       expect(denied[1]).toContain('manual approval')
       expect(execute).not.toHaveBeenCalled()
       expect(promptCount(world)).toBe(1)

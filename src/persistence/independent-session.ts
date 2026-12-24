@@ -22,7 +22,14 @@ export class IndependentSessionRequests {
     this.open = open
   }
 
-  reserve(source: string, key: string, profile: string, model: string, identity: string): Receipt & { fresh: boolean } {
+  reserve(
+    source: string,
+    key: string,
+    profile: string,
+    model: string,
+    identity: string,
+    matchesPrevious?: (saved: string) => boolean,
+  ): Receipt & { fresh: boolean } {
     const db = this.open()
     const result = db
       .prepare(
@@ -37,7 +44,7 @@ export class IndependentSessionRequests {
       WHERE source_id = ? AND request_key = ?`,
       )
       .get(source, key) as unknown as Receipt & { profileIdentity: string }
-    if (row.profileIdentity !== identity)
+    if (row.profileIdentity !== identity && !matchesPrevious?.(row.profileIdentity))
       throw new Error('ACP_SESSION_AGENT_CHANGED: The original request selected a different Agent installation.')
     return { ...row, fresh: result.changes === 1 }
   }
@@ -52,7 +59,7 @@ export class IndependentSessionRequests {
     if (change.changes !== 1) throw new Error('ACP_SESSION_CREATE_CHANGED: Check the existing creation request.')
   }
 
-  list(source: string, currentIdentity?: (id: string) => string | undefined) {
+  list(source: string, currentIdentity?: (id: string, saved?: string) => string | undefined) {
     const rows = this.open()
       .prepare(
         `SELECT destination_id AS sessionId, profile_id AS agent, model, profile_identity AS identity
@@ -64,7 +71,7 @@ export class IndependentSessionRequests {
       sessionId,
       agent,
       model,
-      ...(currentIdentity?.(agent) === identity && { profileMatches: true }),
+      ...(currentIdentity?.(agent, identity) === identity && { profileMatches: true }),
     }))
   }
 }

@@ -88,14 +88,14 @@ it('keeps native queued input operable across ACP crash recovery and closes pend
   try {
     await host.ctx.settings.replace('dsh-acp-adapter', {
       agents: {
-        devin: {
-          name: 'Gated Devin recovery fixture',
+        generic: {
+          name: 'Gated Generic recovery fixture',
           command: process.execPath,
           args: [join(root, 'test/mock-agent/mock-agent.ts')],
           env: {
             HOME: host.workspaceCwd,
             MOCK_SCENARIO: 'regression',
-            MOCK_PROFILE: 'devin',
+            MOCK_PROFILE: 'generic',
             MOCK_RECOVERY_GATE_DIR: gateDirectory,
             MOCK_LOG: agentLog,
             MOCK_LOAD_FAILURE_FILE: loadFailureMarker(host.workspaceCwd),
@@ -103,8 +103,8 @@ it('keeps native queued input operable across ACP crash recovery and closes pend
         },
       },
     })
-    await vi.waitFor(() => expect(host.ctx.llm.listProviders().some((item) => item.id === 'acp-devin')).toBe(true))
-    await host.ctx.agentDefaultModel.saveSelection({ provider: 'acp-devin', model: 'mock-model-a' })
+    await vi.waitFor(() => expect(host.ctx.llm.listProviders().some((item) => item.id === 'acp-generic')).toBe(true))
+    await host.ctx.agentDefaultModel.saveSelection({ provider: 'acp-generic', model: 'mock-model-a' })
     browser = await launchBrowser({
       headless: true,
       ...(process.env.DSH_E2E_BROWSER_CHANNEL ? { channel: process.env.DSH_E2E_BROWSER_CHANNEL } : {}),

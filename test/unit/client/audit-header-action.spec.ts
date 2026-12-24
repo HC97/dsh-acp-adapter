@@ -180,7 +180,7 @@ describe('ACP audit header utility behavior', () => {
         durationMs: 5,
         status: 'high',
         reason: 'May expose private documents',
-      },
+      } as never,
     })
     expect(auditSummaryOf(t, automatic)).toBe(
       [locale.auditSummaryAiDecision, 'write', locale.auditAllowOnce].join(' · '),
@@ -208,7 +208,7 @@ describe('ACP audit header utility behavior', () => {
         taskScope: 'conflicts',
         reason: 'The task permits reading only.',
         alternative: 'Read the existing note.',
-      },
+      } as never,
     })
     expect(conflict.severity).toBe('warning')
     expect(auditRecordedCause(t, conflict)).toBe(
@@ -236,7 +236,7 @@ describe('ACP audit header utility behavior', () => {
         taskScope: 'within_scope',
         reason: 'Destination unknown.',
         alternative: 'Inspect the local plan.',
-      },
+      } as never,
     })
     expect(uncertain.severity).toBe('warning')
     expect(auditSummaryOf(t, uncertain)).toContain(locale.auditReviewEffectUnknown)

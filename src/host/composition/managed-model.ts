@@ -6,22 +6,30 @@ import { isAcpAgentManagedModel } from '../../contract/model-selection.ts'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 
 import type { AcpAgentSessionSnapshotView } from '../../contract/remote.ts'
-import { acpModelConfigOption } from '../../contract/model-selection.ts'
+import { confirmedModelControl } from '../../contract/model-selection.ts'
 import { acpConfigOptionKind } from '../../contract/config-options.ts'
 import type { AcpStubAgentConfig } from '../../domain/session/agent-config.ts'
 import { acpLaunchFingerprintsCompatible } from '../../domain/session/launch-fingerprint.ts'
-import { sameSwitchableAgent, supportsAgentManagedModels } from '../../agents/compatibility.ts'
+import { sameSwitchableAgent, hasPeerIdentity } from '../../agents/compatibility.ts'
 import {
   modeIntentBindingKey,
   type AcpBindingData,
-  type AcpSidecar,
+  type AcpManagedModelStore,
+  type AcpBindingStore,
+  type AcpDispatchStore,
   type AcpRecoveryState,
 } from '../../persistence/sidecar.ts'
 import { AcpPromptNotDispatchedError } from '../../runtime/session/session-runtime.ts'
 import { readManagedModelFeedback, matchedManagedContextUsage } from './managed-model-feedback.ts'
-import type { AcpProfileRuntime } from './profile-adapter.ts'
+import type { AcpProfileRuntime } from './profile-runtime.ts'
 
 /** Current selection, session composition and main-conversation identity must all agree. */
+type ManagedModelStorage = Pick<
+  AcpManagedModelStore,
+  'readManagedModelIntent' | 'changeManagedModelIntent' | 'readManagedModelTurns'
+> &
+  Pick<AcpBindingStore, 'readLatestBinding' | 'readRecoveryState'> &
+  Pick<AcpDispatchStore, 'hasUncertainDispatch'>
 export function permitsManagedModelScope(ctx: Context, agent: Agent, model: string): boolean {
   return isAcpAgentManagedModel(model) && permitsOrdinaryModelScope(ctx, agent)
 }
@@ -43,7 +51,7 @@ export function managedModelUnavailable(): LlmError {
 
 export async function managedModelSnapshot(
   snapshot: AcpAgentSessionSnapshotView,
-  sidecar: AcpSidecar,
+  sidecar: ManagedModelStorage,
   profile: AcpStubAgentConfig | undefined,
   launchFingerprint: (profile: AcpStubAgentConfig) => Promise<AcpBindingData['launchFingerprint']>,
   localRecovery: AcpRecoveryState | undefined,
@@ -51,7 +59,7 @@ export async function managedModelSnapshot(
 ): Promise<AcpAgentSessionSnapshotView> {
   const sessionId = snapshot.sessionId
   const lookup = await sidecar.readLatestBinding(sessionId as never)
-  if (lookup?.status !== 'ok' || !supportsAgentManagedModels(lookup.binding.agent.name, profile)) return snapshot
+  if (lookup?.status !== 'ok' || !hasPeerIdentity(lookup.binding.agent.name)) return snapshot
   const binding = lookup.binding
   if (!profile || !acpLaunchFingerprintsCompatible(binding.launchFingerprint, await launchFingerprint(profile)))
     return snapshot
@@ -67,7 +75,7 @@ export async function managedModelSnapshot(
       ? option.options.flatMap((item) => ('options' in item ? item.options.map((entry) => entry.value) : [item.value]))
       : [],
   )
-  const feedback = await readManagedModelFeedback(sidecar, sessionId, binding, profile, choices)
+  const feedback = await readManagedModelFeedback(sidecar, sessionId, binding, choices)
   const { lastUsage: _lastUsage, possiblyDelivered, ...display } = feedback
   const recovery = localRecovery ?? (await sidecar.readRecoveryState(sessionId as never))
   const confirmed =
@@ -95,9 +103,8 @@ export interface ManagedDispatchReceipt {
 }
 
 interface ManagedDispatchAccess {
-  sidecar: AcpSidecar
+  sidecar: ManagedModelStorage
   sessionId: string
-  profile: AcpStubAgentConfig
   runtime: AcpProfileRuntime
   bindingOf(peer: AcpProfileRuntime): AcpBindingData | undefined
   eligible(): boolean
@@ -109,7 +116,6 @@ interface ManagedDispatchAccess {
 export async function verifyManagedDispatch({
   sidecar,
   sessionId,
-  profile,
   runtime,
   bindingOf,
   eligible,
@@ -118,12 +124,17 @@ export async function verifyManagedDispatch({
 }: ManagedDispatchAccess): Promise<ManagedDispatchReceipt> {
   const bound = bindingOf(runtime)
   const current = await sidecar.readLatestBinding(sessionId as never)
-  const selected = acpModelConfigOption(runtime.configOptions)
+  const selected = confirmedModelControl(runtime.configOptions)
+  // A pre-existing anonymous session may continue only in place, with
+  // its already-confirmed option. It never acquires a model-switch grant.
+  const anonymous = bound?.agent.name === undefined && (bound?.committedPromptOrdinal ?? 0) > 0
+  const samePeer = () =>
+    anonymous ? runtime.agentInfo?.name === undefined : sameSwitchableAgent(bound?.agent.name, runtime.agentInfo?.name)
   if (
     !bound ||
     current?.status !== 'ok' ||
     !selected?.currentValue ||
-    !sameSwitchableAgent(bound.agent.name, runtime.agentInfo?.name, profile) ||
+    !samePeer() ||
     bound.agentSessionId !== runtime.acpSessionId ||
     modeIntentBindingKey(bound) !== modeIntentBindingKey(current.binding) ||
     !eligible()
@@ -138,8 +149,8 @@ export async function verifyManagedDispatch({
   )
     throw managedModelUnavailable()
   const target = intent?.target ?? selected.currentValue
-  await apply(target)
-  const effective = acpModelConfigOption(runtime.configOptions)
+  if (!anonymous) await apply(target)
+  const effective = confirmedModelControl(runtime.configOptions)
   if (
     effective?.id !== selected.id ||
     effective.currentValue !== target ||
@@ -151,9 +162,10 @@ export async function verifyManagedDispatch({
     binding: bound,
     target,
     verify: () => {
-      const actual = acpModelConfigOption(runtime.configOptions)
+      const actual = confirmedModelControl(runtime.configOptions)
       if (
         actual?.id !== selected.id ||
+        !samePeer() ||
         actual.currentValue !== target ||
         runtime.acpSessionId !== bound.agentSessionId ||
         bindingOf(runtime) !== bound

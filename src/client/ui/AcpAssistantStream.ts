@@ -12,7 +12,7 @@ import {
 import type { ComponentType, ReactNode } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ObservableSnapshot } from '@deepseek-ai/dsh-client-store'
-import type { PropsRenderFactories } from '@deepseek-ai/dsh-client-ui-slots/client'
+import type { PropsRenderFactories, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {
   ChatSnapshot,
   ChatViewSlotProps,
@@ -43,6 +43,7 @@ import { ActivityAnchorSubscriptions } from './activity-anchor-subscriptions.ts'
 import {
   activityData,
   activityWindowKey,
+  hasNormalizableAcpFileLinks,
   normalizeAcpChatNodes,
   type ActivityWindow,
   type AcpNormalizationCacheEntry,
@@ -51,6 +52,8 @@ export { activityBoundaries, finalAnswerStart } from './acp-chat-normalization.t
 
 type Dependencies = Pick<ActivityNodeProps, 'journalHub' | 't' | 'onOpenProjectedChild' | 'jsonStringWrapping'> & {
   readonly forkAt?: (sessionId: string, seq: number) => void
+  readonly resolveAgentName?: (provider: string) => string | undefined
+  readonly isAcpProvider?: (provider: string | undefined) => boolean
 }
 type NativeChatProps = ChatViewSlotProps & PropsRenderFactories
 
@@ -122,6 +125,7 @@ const emptyGroupRevisionSource = constantSource(0)
 interface ProjectionBinding {
   readonly projectionRef: { readonly current: ChatProjection | undefined }
   readonly projectionModeSource: ObservableSnapshot<number>
+  readonly activeAcpProviderRef: { readonly current: string | undefined }
 }
 
 // One binding per rendered Chat view, including two viewports of the same Session.
@@ -131,6 +135,7 @@ const ProjectionContext = createContext<ProjectionBinding | undefined>(undefined
 const emptyProjectionBinding: ProjectionBinding = {
   projectionRef: { current: undefined },
   projectionModeSource: emptyGroupRevisionSource,
+  activeAcpProviderRef: { current: undefined },
 }
 
 interface ChatProjectionChange {
@@ -357,11 +362,15 @@ function NormalizedChat({
   const group = ctx.uiConversation.groups.forTarget('chat')
   const hasAcp =
     view !== undefined &&
-    [...anchors].some(([key, data]) => {
+    ([...anchors].some(([key, data]) => {
       if (!data.historicalLookup) return true
       const window = visibleWindows.get(key)
       return window !== undefined && !window.unavailable && window.rows.length > 0
-    })
+    }) ||
+      selectedChat.nodes.some(
+        (node) =>
+          node.kind === 'assistant-step' && activityData(node) !== undefined && hasNormalizableAcpFileLinks(node),
+      ))
   const committedProjection = projectionRef.current
   const projection = !hasAcp
     ? undefined
@@ -381,7 +390,18 @@ function NormalizedChat({
       projectionModeSource.publish()
     }
   }, [projection, change])
-  const binding = useMemo(() => ({ projectionRef, projectionModeSource }), [])
+  const activeAcpProviderRef = useRef<string | undefined>(undefined)
+  const liveAcpProvider = useMemo(() => {
+    let candidate: string | undefined
+    for (const data of anchors.values()) {
+      if (!data.historicalLookup && data.settled !== true && data.profileId.length > 0) {
+        candidate = data.profileId
+      }
+    }
+    return candidate
+  }, [anchors])
+  activeAcpProviderRef.current = liveAcpProvider
+  const binding = useMemo(() => ({ projectionRef, projectionModeSource, activeAcpProviderRef }), [])
   const adapters = useProjectedChatHooks(props, binding)
   // Native history rows memoize their flow owner, including forkAt. A journal
   // update must not replace that owner for every already committed reply.
@@ -515,13 +535,70 @@ function useProjectedChatHooks(props: NativeChatProps, { projectionRef, projecti
   }, [projectionRef, projectionModeSource])
 }
 
-function NormalizedChatFlow({ Native, props }: { Native: ComponentType<EntryProps>; props: EntryProps }): ReactNode {
+function runningStatusProvider(selection: unknown): string | undefined {
+  if (typeof selection !== 'object' || selection === null) return undefined
+  const view = selection as {
+    readonly next?: { readonly provider?: unknown } | null
+    readonly lastUsed?: { readonly provider?: unknown } | null
+  }
+  if (typeof view.next?.provider === 'string' && view.next.provider.length > 0) return view.next.provider
+  if (typeof view.lastUsed?.provider === 'string' && view.lastUsed.provider.length > 0) return view.lastUsed.provider
+  return undefined
+}
+
+function isAcpRouteProvider(
+  provider: string | undefined,
+  isAcpProvider: Dependencies['isAcpProvider'],
+): provider is string {
+  if (typeof provider !== 'string' || provider.length === 0) return false
+  return isAcpProvider !== undefined ? isAcpProvider(provider) : provider.startsWith('acp-')
+}
+
+function NormalizedChatFlow({
+  Native,
+  props,
+  dependencies,
+}: {
+  Native: ComponentType<EntryProps>
+  props: EntryProps
+  dependencies: Dependencies
+}): ReactNode {
   const binding = useContext(ProjectionContext) ?? emptyProjectionBinding
   // Subscribe at the bridge as well as in keyed hooks: the first projection is
   // committed after render, and may not change the flow's owner entries.
   useSyncExternalStore(binding.projectionModeSource.subscribe, binding.projectionModeSource.getSnapshot)
   const adapters = useProjectedChatHooks(props as unknown as NativeChatProps, binding)
-  return h(Native, { ...props, ...adapters })
+  const useProjection = (props as unknown as Partial<PropsRuntime<'conversation.chat.flow'>>).useProjection
+  const rawSelection =
+    typeof useProjection === 'function' ? useProjection('modelSelection', runningStatusProvider) : undefined
+  const modelProvider = typeof rawSelection === 'string' ? rawSelection : runningStatusProvider(rawSelection)
+  const candidateProvider = modelProvider ?? binding.activeAcpProviderRef.current
+  const acpProvider = isAcpRouteProvider(candidateProvider, dependencies.isAcpProvider) ? candidateProvider : undefined
+  const sourceT = props.t
+  const translate = useMemo(() => {
+    if (acpProvider === undefined || typeof sourceT !== 'function' || typeof dependencies.t !== 'function')
+      return sourceT
+    const depT = dependencies.t
+    const resolveAgent = () => dependencies.resolveAgentName?.(acpProvider)?.trim() || depT('agentRunningFallback')
+    return (key: unknown, ...args: unknown[]) => {
+      if (key === 'chat.deepDiving') {
+        return depT('agentRunningStatus', { agent: resolveAgent() })
+      }
+      if (key === 'chat.deepDivingFor') {
+        const params = args[0]
+        const duration =
+          typeof params === 'object' && params !== null && 'duration' in params
+            ? (params as { readonly duration?: unknown }).duration
+            : undefined
+        if (typeof duration === 'string' || typeof duration === 'number') {
+          return depT('agentRunningStatusFor', { agent: resolveAgent(), duration })
+        }
+        return depT('agentRunningStatus', { agent: resolveAgent() })
+      }
+      return sourceT(key, ...args)
+    }
+  }, [acpProvider, sourceT, dependencies])
+  return h(Native, { ...props, ...adapters, ...(translate === sourceT ? {} : { t: translate }) })
 }
 
 export function installAcpAssistantStream(ctx: Context, dependencies: Dependencies): void {
@@ -545,7 +622,7 @@ export function installAcpAssistantStream(ctx: Context, dependencies: Dependenci
     ctx,
     'conversation.chat.flow',
     () => true,
-    (Native, props) => h(NormalizedChatFlow, { Native, props }),
+    (Native, props) => h(NormalizedChatFlow, { Native, props, dependencies }),
   )
   composeNativeSlot(
     ctx,

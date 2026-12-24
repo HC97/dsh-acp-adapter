@@ -48,7 +48,12 @@ export interface AcpCapabilityAdvertisement {
   readonly mcpSse: boolean
 }
 
-/** Health probe 的临时沙箱事实；保留为兼容输入，但不作为正式会话能力展示。 */
+// Keep new handshake facts in optional matrix rows. Older clients accept unknown
+// rows, while the original nine-field capability object stays wire compatible.
+export interface NegotiatedSessionFeatures {
+  readonly resume: boolean
+  readonly fork: boolean
+}
 
 /** Host/plugin seams that materially change end-to-end capability. */
 export interface AcpCapabilityHostSeams {
@@ -131,18 +136,27 @@ function imageRow(advertised: boolean | null, available: boolean): AcpCapability
 
 /**
  * 计算端到端能力矩阵（每行三列事实齐备，行集与顺序恒定）：
- * 九个 Agent 广告能力行。caps 为 null 时广告列
+ * 保留原有九行顺序，额外协商信息追加在末尾。caps 为 null 时广告列
  * 全 null，status 按 adapter/host 事实照常给出（矩阵不因缺广告数据而空缺）。
  */
 export function acpCapabilityMatrix(
   caps: AcpCapabilityAdvertisement | null,
   host: AcpCapabilityHostSeams = { imageInput: false },
+  session?: NegotiatedSessionFeatures,
 ): readonly AcpCapabilityMatrixRow[] {
   const advertised = (key: keyof AcpCapabilityAdvertisement): boolean | null => (caps === null ? null : caps[key])
   return [
-    // 对账恢复的前提（resume-staging）；resume 前的查重/列举消费 sessionList
+    // Restoration uses the verified binding. Listing is not a prerequisite.
     gatedRow('loadSession', advertised('loadSession'), 'resume-staging'),
-    gatedRow('sessionList', advertised('sessionList'), 'resume-precheck'),
+    {
+      ...gatedRow('sessionList', advertised('sessionList'), 'restore-diagnostic'),
+      ...(caps?.sessionList
+        ? {
+            status: 'supported' as const,
+            note: 'On a failed restore, a bounded listing can help diagnose the bound ID. Absence does not prove deletion.',
+          }
+        : {}),
+    },
     // probe 会话清理；未广告 = 探测会话可能残留，进程拆除兜底
     gatedRow('sessionClose', advertised('sessionClose'), 'probe-cleanup', CLEANUP_FALLBACK_NOTE),
     gatedRow('sessionDelete', advertised('sessionDelete'), 'probe-cleanup', CLEANUP_FALLBACK_NOTE),
@@ -170,5 +184,11 @@ export function acpCapabilityMatrix(
       status: 'unsupported',
       note: 'The DSH session tool bridge uses HTTP or stdio.',
     },
+    ...(session
+      ? [
+          gatedRow('sessionResume', session.resume, 'resume-without-replay'),
+          gatedRow('sessionFork', session.fork, 'verified-fork'),
+        ]
+      : []),
   ]
 }

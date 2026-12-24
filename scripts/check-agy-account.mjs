@@ -10,6 +10,7 @@ import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mock } from 'node:test'
 import { parseArgs } from 'node:util'
+import { assertBundleHost } from './install-gate.ts'
 import { chromium } from 'playwright-core'
 import { initProfile, loadLayeredEnv, loadProfileDirectory } from '@deepseek-ai/dsh-app-boot'
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
@@ -129,7 +130,7 @@ try {
   const candidate = join(extraction, 'package')
   const pkg = JSON.parse(await readFile(join(candidate, 'package.json'), 'utf8'))
   assert.equal(pkg.name, plugin)
-  assert.equal(pkg.engines.dsh, requireHost('./package.json').version)
+  assertBundleHost(pkg, requireHost('./package.json').version)
   const checkWindowsDesktop = process.platform === 'win32' && !live
   const bundles = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', plugin]
   initProfile(profileDir, bundles)

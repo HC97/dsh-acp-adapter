@@ -158,7 +158,6 @@ describe('live ACP input-image proof', () => {
       const runtime = await fixture(true, { subprocess, onPeerDisconnected: disconnected.resolve })
       await runtime.start()
       expect(runtime.inputImageSupported).toBe(true)
-      expect(runtime.approvalReviewConnection).toBeDefined()
       if (outcome === 'exit') {
         handle!.terminate()
         await handle!.done
@@ -170,7 +169,6 @@ describe('live ACP input-image proof', () => {
       }
       await disconnected.promise
       expect(runtime.inputImageSupported).toBeUndefined()
-      expect(runtime.approvalReviewConnection).toBeUndefined()
     },
   )
 
@@ -187,7 +185,7 @@ describe('live ACP input-image proof', () => {
         lease: {
           signal: new AbortController().signal,
           servers: [],
-          beginPrompt(signal, _report, _ordinal, _concluded, body) {
+          beginPrompt(signal, _ordinal, _concluded, body) {
             admissionSignal = signal
             bodySignal = body
           },
@@ -199,7 +197,6 @@ describe('live ACP input-image proof', () => {
         [{ type: 'text', text: 'Wait' }],
         () => promptStarted.resolve(),
         directoryAbort.signal,
-        undefined,
         undefined,
         undefined,
         distinctBodySignal ? { hostBodySignal: userStop.signal } : undefined,

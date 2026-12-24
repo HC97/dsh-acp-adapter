@@ -70,12 +70,12 @@ async function harness(refresh: Refresh | 'pending-read' = 'directory') {
   const sidecars = [sidecar]
   const subprocess = (await sharedTestSubprocess()).seam
   const createAdapter = (store = sidecar): AcpProfileAdapter => {
-    const adapter = new AcpProfileAdapter(
-      'refresh-fixture',
-      () => config,
-      { ok: true, seam: subprocess },
-      () => session,
-      {
+    const adapter = new AcpProfileAdapter({
+      profileId: 'refresh-fixture',
+      readConfig: () => config,
+      subprocess: { ok: true, seam: subprocess },
+      sessionOf: () => session,
+      ledgerStore: {
         begin: async (record) => {
           dispatches.push(record)
           await store.beginDispatch(record)
@@ -83,8 +83,7 @@ async function harness(refresh: Refresh | 'pending-read' = 'directory') {
         settle: (id, key) => store.settleDispatch(id as never, key),
         read: (id, key) => store.readDispatch(id as never, key),
       },
-      undefined,
-      (options) => {
+      runtimeFactory: (options) => {
         const runtime = new AcpSessionRuntime({
           ...options,
           ...(refresh === 'pending-read'
@@ -136,18 +135,9 @@ async function harness(refresh: Refresh | 'pending-read' = 'directory') {
         }
         return runtime
       },
-      store,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
+      sidecar: store,
       continuity,
-    )
+    })
     adapters.push(adapter)
     return adapter
   }

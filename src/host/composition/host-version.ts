@@ -1,5 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import satisfies from 'semver/functions/satisfies.js'
+import valid from 'semver/functions/valid.js'
+import validRange from 'semver/ranges/valid.js'
 import type { Context } from '@deepseek-ai/cordis'
 
 export interface HostVersionMismatch {
@@ -8,14 +11,16 @@ export interface HostVersionMismatch {
   readonly running: string
 }
 
-/** Only an exact `engines.dsh` pin against a positively read Host version is a mismatch. */
+/** Match DSH app-boot's prerelease rules. Missing metadata is not a mismatch. */
 export function hostVersionMismatch(
   manifest: { readonly version?: unknown; readonly engines?: { readonly dsh?: unknown } },
   running: unknown,
 ): HostVersionMismatch | undefined {
   const required = manifest.engines?.dsh
-  if (typeof required !== 'string' || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(required)) return undefined
-  if (typeof running !== 'string' || running.length === 0 || running === required) return undefined
+  if (typeof required !== 'string' || !required.trim() || !validRange(required, { includePrerelease: true }))
+    return undefined
+  if (typeof running !== 'string' || !valid(running) || satisfies(running, required, { includePrerelease: true }))
+    return undefined
   return { adapter: typeof manifest.version === 'string' ? manifest.version : 'unknown', required, running }
 }
 

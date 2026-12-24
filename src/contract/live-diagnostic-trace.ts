@@ -41,16 +41,6 @@ export type LiveDiagnosticEvent =
       readonly catalogBytes: number
     }
   | {
-      readonly type: 'approval-review/request-attempt' | 'approval-review/usage'
-      readonly sessionId: string
-      readonly requestId: string
-      readonly reviewer: 'devin' | 'opencode'
-      /** Absent unless the reviewer reports usage attributable to this inference request. */
-      readonly inputTokens?: number
-      readonly outputTokens?: number
-      readonly totalTokens?: number
-    }
-  | {
       readonly type: 'adapter-prompt/start' | 'adapter-prompt/end'
       readonly sessionId: string
       readonly acpSessionId?: string

@@ -1,5 +1,5 @@
 import type * as acp from '@agentclientprotocol/sdk'
-import { ACP_CONFIG_IDENTIFIER_MAX, acpSelectOption } from './config-options.ts'
+import { ACP_CONFIG_IDENTIFIER_MAX, acpSelectOption, acpConfigOptionKind } from './config-options.ts'
 
 const ROUTE_PREFIX = 'dsh-acp:'
 const DECLARED_PREFIX = `${ROUTE_PREFIX}model:`
@@ -20,6 +20,27 @@ export function acpModelConfigOption(
   options: readonly acp.SessionConfigOption[] | undefined,
 ): Extract<acp.SessionConfigOption, { type: 'select' }> | undefined {
   return acpSelectOption(options, 'model')
+}
+
+// Only a unique control with an unambiguous, advertised current value can
+// witness a same-session change. Ordinary catalog display can still deduplicate.
+export function confirmedModelControl(options: readonly acp.SessionConfigOption[] | undefined) {
+  const model = acpModelConfigOption(options)
+  if (
+    !model ||
+    !options ||
+    !model.id.trim() ||
+    !model.currentValue.trim() ||
+    options.filter((item) => item.id === model.id || acpConfigOptionKind(item) === 'model').length !== 1
+  )
+    return
+  const values = model.options
+    .flatMap((entry) => ('options' in entry ? entry.options : [entry]))
+    .map((item) => item.value)
+  const unique = new Set(values)
+  return values.length === unique.size && unique.has(model.currentValue) && values.every((value) => value.trim())
+    ? model
+    : undefined
 }
 
 /** Escape only the adapter's routing namespace, preserving existing ordinary model identities. */

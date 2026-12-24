@@ -188,6 +188,10 @@ export class ActivityJournal {
     this.activitySubscribers.clear()
   }
 
+  dropSessionSubscribers(sessionId: string): void {
+    this.activitySubscribers.delete(sessionId)
+  }
+
   async upsertActivity(record: AcpActivityInput): Promise<AcpActivityRecord> {
     return (await this.writeActivity(record)).activity
   }
@@ -198,11 +202,20 @@ export class ActivityJournal {
     return this.writeActivity(record, { onlyExisting })
   }
 
+  applySessionActivity(record: AcpActivityInput, onlyExisting = false): Promise<ActivityWrite | undefined> {
+    if (
+      !(record.kind === 'other' && record.activityId.startsWith('acp-compaction:')) &&
+      !(record.kind === 'delegated' && /^acp-(child|message):/.test(record.activityId))
+    )
+      throw new TypeError('Expected an ACP session event')
+    return this.writeActivity(record, { onlyExisting })
+  }
+
   private writeActivity(record: AcpActivityInput): Promise<ActivityWrite>
-  private writeActivity(record: AcpActivityInput, plan: { onlyExisting: boolean }): Promise<ActivityWrite | undefined>
+  private writeActivity(record: AcpActivityInput, scoped: { onlyExisting: boolean }): Promise<ActivityWrite | undefined>
   private async writeActivity(
     record: AcpActivityInput,
-    plan?: { onlyExisting: boolean },
+    scoped?: { onlyExisting: boolean },
   ): Promise<ActivityWrite | undefined> {
     assertSafeSessionId(record.dshSessionId)
     assertSafeSessionId(record.ownerDshSessionId)
@@ -231,21 +244,21 @@ export class ActivityJournal {
         ? undefined
         : boundedActivityText(redactActivityDetail(record.rawDetail), ACP_ACTIVITY_RAW_MAX)
     const rawDetailRef = boundedActivityText(record.rawDetailRef, ACP_ACTIVITY_REF_MAX)
-    if (plan && (plan.onlyExisting || record.status === 'cancelled') && !this.openIfExists()) return undefined
+    const removePlan = record.kind === 'plan' && record.status === 'cancelled'
+    if (scoped && (scoped.onlyExisting || removePlan) && !this.openIfExists()) return undefined
     const db = this.openForWrite()
     db.exec('BEGIN IMMEDIATE')
     try {
       const existing = this.stmtActivityGet?.get(record.dshSessionId, record.activityId) as ActivityRow | undefined
       if (
-        plan &&
-        ((plan.onlyExisting && !existing) ||
-          (record.status === 'cancelled' && (!existing || existing.status === 'cancelled')))
+        scoped &&
+        ((scoped.onlyExisting && !existing) || (removePlan && (!existing || existing.status === 'cancelled')))
       ) {
         db.exec('COMMIT')
         return undefined
       }
       const promptAnchorMessageId =
-        plan && typeof existing?.prompt_anchor_message_id === 'string'
+        scoped && typeof existing?.prompt_anchor_message_id === 'string'
           ? existing.prompt_anchor_message_id
           : record.promptAnchorMessageId
       const displayDetail = display === undefined ? null : JSON.stringify(display)
@@ -261,7 +274,12 @@ export class ActivityJournal {
           record.kind !== current.kind
         )
           throw new Error(`ACP_ACTIVITY_IMMUTABLE: activity ${record.activityId} owner, anchor, and kind cannot change`)
-        if (record.kind !== 'plan' && isTerminalActivityStatus(current.status) && record.status === 'running')
+        if (
+          !scoped &&
+          record.kind !== 'plan' &&
+          isTerminalActivityStatus(current.status) &&
+          record.status === 'running'
+        )
           throw new Error(`ACP_ACTIVITY_STATE: terminal activity ${record.activityId} cannot return to running`)
         if (
           current.status === record.status &&

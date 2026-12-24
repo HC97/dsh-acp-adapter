@@ -1,8 +1,17 @@
 /** Live ACP routes derived from native volatile plugin configuration. */
 /// <reference types="node" />
 
+import type * as acp from '@agentclientprotocol/sdk'
 import { ACP_SUPPORT_EXPORT_ROW_LIMIT } from '../../contract/diagnostics.ts'
-import { localProfileFileTools, openCodeProjectToolSelection } from './local-profile-file-tools.ts'
+import { resolveAcpSupplements } from '../../contract/supplements.ts'
+import { supportsFork } from '../../protocol/v1/connection.ts'
+import {
+  extractSkillCatalogNamesFromMessages,
+  hasNativeAgentsSkills,
+  hasNativeWorkspaceInstructions,
+  resolveHasHostSkills,
+  type AcpSupplementPolicyState,
+} from '../tools/supplement-policy.ts'
 import { installCreateAgentSession } from '../tools/create-agent-session.ts'
 import { currentHostVersionMismatch } from './host-version.ts'
 import { hostLocale } from './host-locale.ts'
@@ -13,32 +22,36 @@ import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createDshToolBridge, createDshToolBridgeKey } from '../tools/bridge.ts'
 import { installSessionQueryGuard } from '../tools/session-query-guard.ts'
+import { installAcpSkillInvocationGuard } from '../tools/skill-invocation-guard.ts'
 import { installStepToolAdmissions } from '../tools/step-tool-admissions.ts'
 import { ensureHostLiveDiagnostics } from './live-diagnostics.ts'
 import { ensureHostContinuity } from './host-continuity.ts'
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
-import type { AdapterRegistrationHandle } from '@deepseek-ai/dsh-llm'
+import type { AdapterRegistrationHandle, ToolSchema } from '@deepseek-ai/dsh-llm'
 import type { AcpProbeOptions } from '../../protocol/v1/types.ts'
-import { acpAgentIdFromRoute, acpRouteId, retiredAgentReason } from '../../domain/session/agent-config.ts'
+import { acpAgentIdFromRoute, acpRouteId, effectiveRuntimeOf } from '../../domain/session/agent-config.ts'
 import type { AcpAgentConfig, AcpResolvedAgent } from '../../domain/session/agent-config.ts'
-import { createTeamManagement } from '../teams/management.ts'
-import { ApprovalReviewIntents } from '../subagent/approval-intent.ts'
-import { createApprovalChildrenReader, PendingChildApprovals } from '../subagent/approval-children.ts'
 import { createAcpLogger } from '../../domain/observability/logging.ts'
 import { installExternalAgentContext } from './external-agent-context.ts'
 import { externalAgentApproval } from './external-agent-approval.ts'
 import { externalAgentPermissionQuestions } from './external-agent-questions.ts'
 import { AcpProfileAdapter } from './profile-adapter.ts'
+import { installArchiveSessionCleanup } from './archive-cleanup.ts'
+import { readHostLinkedCapabilities } from './host-capabilities.ts'
 import { installWorkingDirectoryGuard } from './working-directory-guard.ts'
 import { installAcpForkTools } from './fork-tools.ts'
 import { repairHiddenAcpSessions } from './repair-hidden-sessions.ts'
-import { ACP_PROFILE_INSTANCE, profileLaunchIdentityHash } from '../../domain/session/launch-fingerprint.ts'
+import {
+  ACP_PROFILE_INSTANCE,
+  profileLaunchIdentityHash,
+  matchesPreviousLaunchReceipt,
+} from '../../domain/session/launch-fingerprint.ts'
 import type { SubprocessSeamResolution } from '../../runtime/process/subprocess.ts'
 import { installAcpSidecar } from '../../persistence/sidecar.ts'
 import { StoragePreference } from '../../persistence/storage-preference.ts'
 import type { AcpSidecar } from '../../persistence/sidecar.ts'
 import type { AcpNativeUserQuestionService } from '../../domain/policy/elicitation.ts'
-import type { AcpNativeQuestionBinding } from './profile-adapter.ts'
+import type { AcpNativeQuestionBinding } from './profile-permissions.ts'
 import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { AcpSessionFacts, acpSessionView, sessionFactsReader } from './session-facts.ts'
 import type { DispatchLedgerStore } from '../../runtime/session/dispatch-ledger.ts'
@@ -47,7 +60,6 @@ import { AcpRemoteService } from '../../remote/service.ts'
 import { AcpHandoffs } from '../handoff/service.ts'
 import { HandoffPickerDefault } from '../handoff/picker-default.ts'
 import { auditTimelineRowOf } from './audit-row.ts'
-import { projectApprovalReviewPage } from './review-history.ts'
 import { installAcpBackendGuard } from './backend-guard.ts'
 import { installSessionReferenceGuard } from './session-reference-guard.ts'
 import { NamedModelSteps } from './named-model-compaction.ts'
@@ -126,9 +138,6 @@ export function recoveryViewWithLocalStatus(
 export { acpSettingsSchema } from './config.ts'
 export type { AcpSettings, AcpSettingsSchema } from './config.ts'
 import type { Config } from './config.ts'
-import { checkedReviewModels } from './llm-stub.ts'
-import { approvalReviewAgent } from '../../contract/approval-review.ts'
-import type { ReviewDestination } from '../approval-review/scope.ts'
 
 async function flushClosedParent(
   store: { get(id: string): Session | undefined; flush(session: Session): Promise<boolean> },
@@ -165,7 +174,6 @@ export interface AcpRegistrationFact {
  */
 export function acpRegistrationFacts(agents: Record<string, AcpAgentConfig>): AcpRegistrationFact[] {
   return Object.entries(agents)
-    .filter(([id, config]) => retiredAgentReason(id, config) === undefined)
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([id, config]) => ({ provider: acpRouteId(id), displayName: config.name }))
 }
@@ -278,7 +286,7 @@ export async function installInstalledProfileRegistry(
   }
   const isForeignProvider = (provider: string): boolean =>
     !ownsProvider(provider) && ctx.llm.listProviders().some((row) => row.id === provider)
-  const delegationPolicy = installDelegationPolicy(ctx, config, ownsProvider)
+  const delegationPolicy = installDelegationPolicy(ctx, ownsProvider)
   await installAcpForkTools(ctx, ownsProvider)
   ctx.fiber.assertActive()
   const readFacts = sessionFactsReader(ctx)
@@ -308,7 +316,19 @@ export async function installInstalledProfileRegistry(
         return repair
       })
     })
-  const currentProfileIdentity = (id: string) => routeGenerations.get(acpRouteId(id))?.identity
+  const currentProfileIdentity = (id: string, saved?: string) => {
+    const current = routeGenerations.get(acpRouteId(id))?.identity
+    const profile = activeAgents[id]
+    if (
+      saved &&
+      current &&
+      current !== saved &&
+      profile &&
+      matchesPreviousLaunchReceipt(saved, { profileId: id, config: profile, localExecution })
+    )
+      return saved
+    return current
+  }
   const stopCreates =
     sidecar?.independentSessions &&
     installCreateAgentSession(
@@ -316,11 +336,10 @@ export async function installInstalledProfileRegistry(
       sidecar.independentSessions,
       () => [...registrations.keys()],
       currentProfileIdentity,
-      () => config.createAgentSessionTool?.get() !== false,
+      () => config.createAgentSessionTool?.get() === true,
     )
   const profileAdapters = new Map<string, AcpProfileAdapter>()
   const namedSteps = new NamedModelSteps()
-  const reviewIntents = new ApprovalReviewIntents(ctx)
   const canSwitchNamedModel = (provider: string) => {
     const profile = acpAgentIdFromRoute(provider)
     return profile !== undefined && profileAdapters.get(profile)?.supportsNamedModelSwitch(provider) === true
@@ -339,6 +358,12 @@ export async function installInstalledProfileRegistry(
     })
   installSessionReferenceGuard(ctx, ownsProvider)
   installSessionQueryGuard(ctx, ownsProvider)
+  installAcpSkillInvocationGuard(ctx, {
+    nativeSkillNames: (profileId, id) => profileAdapters.get(profileId)?.nativeSkillNames(id),
+    ownsProvider,
+    readSupplements: () => config.acpSupplements?.get(),
+    getProfile: (id) => activeAgents[id],
+  })
   // The additive composition has no AgentLoop constructor to hand this seam
   // down. Resolve the host-owned service at the composition boundary instead;
   // keeping the explicit option is useful for isolated tests and embedders.
@@ -420,7 +445,6 @@ export async function installInstalledProfileRegistry(
   // Resolve these host-owned services lazily. The provider composition can be
   // mounted before userQuestions/agents, and a live Agent must be looked up for
   // every interactive request so DSH remains the lifecycle and audit owner.
-  const pendingChildApprovals = new PendingChildApprovals()
   const resolveNativeQuestions = (dshSessionId: string): AcpNativeQuestionBinding | undefined => {
     let userQuestions: AcpNativeUserQuestionService | undefined
     let approval: import('../../domain/policy/permissions.ts').AcpNativeApprovalService | undefined
@@ -460,7 +484,6 @@ export async function installInstalledProfileRegistry(
     return {
       isUnattended,
       observeNativeBlocks: (receive) => delegationPolicy.observeNativeBlocks(requestOwner, receive),
-      reportBlockedToLead: (text, signal) => delegationPolicy.reportBlockedToLead(requestOwner, text, signal),
       ...(userQuestions === undefined
         ? {}
         : {
@@ -470,7 +493,7 @@ export async function installInstalledProfileRegistry(
       ...(approval === undefined
         ? {}
         : {
-            approval: externalAgentApproval(ctx, getAgent, pendingChildApprovals),
+            approval: externalAgentApproval(ctx, getAgent),
           }),
       getAgent,
       onUnavailable: (issue) => {
@@ -527,8 +550,6 @@ export async function installInstalledProfileRegistry(
     sidecar === undefined ? undefined : (sessionId) => sidecar.readLatestBinding(sessionId),
   )
   const controlSubscribers = new Map<string, Set<() => void>>()
-  let observedReviewer: AcpProfileAdapter | undefined
-  let stopObservingReviewer: (() => void) | undefined
   const controlsChanged = (sessionId: string): void => {
     for (const notify of controlSubscribers.get(sessionId) ?? []) notify()
   }
@@ -543,6 +564,39 @@ export async function installInstalledProfileRegistry(
   const disposeSessionRuntimeCleanup = installAcpSessionRuntimeCleanup(ctx, async (session) => {
     await Promise.all([...profileAdapters.values()].map((adapter) => adapter.disposeSession(session)))
   })
+  const readArchivedSessionIds = (): readonly SessionId[] | undefined => {
+    try {
+      const registry = holder.get('workspaceRegistry', false) as
+        { readonly archivedSessionIds?: readonly SessionId[] } | undefined
+      return registry?.archivedSessionIds
+    } catch {
+      return undefined
+    }
+  }
+  const retainedArchives = new Set<SessionId>()
+  const archiveCleanup =
+    sidecar === undefined
+      ? undefined
+      : installArchiveSessionCleanup(ctx, {
+          sidecar,
+          isEnabled: () => config.cleanOnArchive?.get() === true,
+          getProfile: (id) => activeAgents[id],
+          getAdapter: (id) => profileAdapters.get(id),
+          getSession: (sessionId) => sessionStore?.get(sessionId),
+          readArchivedSessionIds,
+          report(id, result) {
+            if (result === 'failed') retainedArchives.add(id)
+            else if (result === 'deleted') retainedArchives.delete(id)
+          },
+          ownsProvider,
+          subprocess,
+          log,
+        })
+  const archiveSweepInjector =
+    archiveCleanup &&
+    ctx.inject(['workspaceRegistry'], () => {
+      if (!disposed && config.cleanOnArchive?.get() === true) archiveCleanup.requestSweep()
+    })
   const ownedSidecar = sidecar
   const ownedSessionReadGate = async (sessionId: string): Promise<boolean> => {
     // The sidecar is the authority for both audit and Activity ownership;
@@ -578,8 +632,8 @@ export async function installInstalledProfileRegistry(
     const handoffService = (handoffs = new AcpHandoffs(
       ctx,
       sidecar,
-      (provider) => routeGenerations.get(provider)?.identity ?? null,
-      () => config.handoffHistoryTool?.get() !== false,
+      (provider, saved) => currentProfileIdentity(acpAgentIdFromRoute(provider) ?? '', saved ?? undefined) ?? null,
+      () => false,
     ))
     const pickerDefault = new HandoffPickerDefault(ctx, ownsProvider)
     const registrar = (nativeForkRegistrar = createNativeForkRegistrar(
@@ -681,16 +735,7 @@ export async function installInstalledProfileRegistry(
       // with executable=false/version=null in the Settings panel.
       subprocess,
       hostVersion: currentHostVersionMismatch,
-      approvalChildren: createApprovalChildrenReader(ctx, ownsProvider, pendingChildApprovals),
-      teamManagement: createTeamManagement(
-        ctx,
-        ownsProvider,
-        async (id) => {
-          const lookup = await sidecar.readLatestBinding(id as never)
-          return lookup?.status === 'ok' ? lookup.binding.provider : undefined
-        },
-        { sidecar, adapterFor: (provider) => profileAdapters.get(provider.slice(4)) },
-      ),
+      hostCapabilities: () => ({ ...readHostLinkedCapabilities(ctx), archiveNeedsReview: retainedArchives.size > 0 }),
       // Header/audit facts are read-only host facts.  Keeping them here makes
       // the additive provider composition useful to the stock header utility
       // without creating a second Agent lifecycle in the provider bridge.
@@ -713,8 +758,6 @@ export async function installInstalledProfileRegistry(
         },
         listBoundProviders: () => sidecar.listBoundProviders(),
       },
-      recentApprovalReviews: (sessionId, beforeSeq) =>
-        sidecar.readPermissionHistory(sessionId as never, projectApprovalReviewPage, beforeSeq),
       auditTimeline: {
         recentStart: (sessionId, head) =>
           sidecar.supportSnapshotStart(sessionId as never, 'audit', head, ACP_SUPPORT_EXPORT_ROW_LIMIT),
@@ -847,19 +890,16 @@ export async function installInstalledProfileRegistry(
   // canonical; a string compare replaces a deep-equal helper.
   let registeredKey = ''
   const ensureRegistration = (): void => {
-    const availableAgents = Object.fromEntries(
-      Object.entries(agents).filter(([id, config]) => retiredAgentReason(id, config) === undefined),
-    )
-    const facts = acpRegistrationFacts(availableAgents)
+    const facts = acpRegistrationFacts(agents)
     // Registration facts include the selector label, while the shared launch
     // identity additionally fences the model catalogue from command/args/env/
     // runtime edits. Values are hashed and never enter the registration key.
-    const identities = Object.entries(availableAgents)
+    const identities = Object.entries(agents)
       .sort(([left], [right]) => left.localeCompare(right))
       .map(([id, config]) => [id, profileLaunchIdentityHash(id, config, process.env, localExecution)] as const)
     const key = JSON.stringify({ facts, identities })
     if (key === registeredKey) {
-      activeAgents = { ...availableAgents }
+      activeAgents = { ...agents }
       return
     }
     const previousActive = activeAgents
@@ -867,88 +907,121 @@ export async function installInstalledProfileRegistry(
     const touched: string[] = []
     // Existing adapters resolve their config through this detached candidate
     // during replace/register; restore it if any registration fails.
-    activeAgents = { ...availableAgents }
+    activeAgents = { ...agents }
     try {
-      for (const id of Object.keys(availableAgents)) {
-        const config = availableAgents[id]
-        if (config === undefined) continue
+      for (const id of Object.keys(agents)) {
+        const agentConfig = agents[id]
+        if (agentConfig === undefined) continue
         let routeAdapter = profileAdapters.get(id)
         if (routeAdapter === undefined) {
-          const sessionCwd = (sessionId: string) => {
-            const session = sessionStore?.get(sessionId)
-            return session && ctx.get('workingDirectory', false)?.get(session)
-          }
-          const projectTools = (sessionId: string) =>
-            openCodeProjectToolSelection(id, activeAgents[id], subprocess, sessionCwd(sessionId))
-          const nativeFiles = (sessionId: string) => {
+          const readSupplementPolicy = (
+            capabilities?: acp.AgentCapabilities,
+            sessionId?: string,
+            schemas?: readonly ToolSchema[],
+          ): AcpSupplementPolicyState => {
             const profile = activeAgents[id]
-            if (!profile?.nativeFileTools?.length || !profile.nativeFileWorkspaces?.length) return undefined
-            return localProfileFileTools(id, profile, subprocess, sessionCwd(sessionId))
+            const runtime = effectiveRuntimeOf(id, profile)
+            const effectiveCapabilities =
+              capabilities ??
+              (() => {
+                const probe = profileAdapters.get(id)?.probeSnapshot(acpRouteId(id))?.result
+                return probe?.kind === 'ok' ? probe.agentCapabilities : undefined
+              })()
+            const supportsSessionFork = runtime === 'antigravity' ? false : supportsFork(effectiveCapabilities)
+            const supplements = resolveAcpSupplements(config.acpSupplements?.get())
+            const nativeMcpHandshake = hasNativeWorkspaceInstructions(id, profile)
+            let nativeAgentsSkills: ReadonlySet<string> | undefined
+            let hasHostSkills: boolean | undefined
+            if (sessionId !== undefined) {
+              const cachedSkills = profileAdapters.get(id)?.cachedSessionSkills(sessionId)
+              if (hasNativeAgentsSkills(id, profile)) nativeAgentsSkills = cachedSkills?.nativeAgentsSkills
+              let catalogSkillNames: readonly string[] | undefined
+              try {
+                const session = sessionStore?.get(sessionId)
+                if (session !== undefined) {
+                  catalogSkillNames = extractSkillCatalogNamesFromMessages(session.deriveMessages())
+                }
+              } catch {
+                catalogSkillNames = undefined
+              }
+              const candidateTools =
+                schemas?.map((schema) => schema.name) ??
+                (() => {
+                  const agent = ctx.get('agents', false)?.get(sessionId as never)
+                  const tools = ctx.get('tools', false)
+                  return agent !== undefined && tools?.get('cua_run_code', agent) !== undefined
+                    ? ['cua_run_code']
+                    : undefined
+                })()
+              hasHostSkills = resolveHasHostSkills({
+                supplements,
+                ...(candidateTools === undefined ? {} : { candidateTools }),
+                ...(catalogSkillNames === undefined ? {} : { catalogSkillNames }),
+                ...(cachedSkills === undefined ? {} : { probedSkillNames: cachedSkills.discoveredSkillNames }),
+                ...(hasNativeAgentsSkills(id, profile) && cachedSkills !== undefined
+                  ? { nativeAgentsSkills: cachedSkills.nativeAgentsSkills }
+                  : {}),
+              })
+            }
+            return {
+              runtime,
+              supportsSessionFork,
+              supplements,
+              createAgentSessionEnabled: config.createAgentSessionTool?.get() === true,
+              ...(nativeAgentsSkills ? { nativeAgentsSkills } : {}),
+              ...(hasHostSkills === undefined ? {} : { hasHostSkills }),
+              ...(nativeMcpHandshake ? { nativeMcpHandshake: true } : {}),
+            }
           }
-          routeAdapter = new AcpProfileAdapter(
-            id,
-            () => activeAgents[id],
+          routeAdapter = new AcpProfileAdapter({
+            profileId: id,
+            readConfig: () => activeAgents[id],
             subprocess,
-            (sessionId) => acpSessionView(ctx, sessionStore?.get(sessionId), readFacts),
+            sessionOf: (sessionId) => acpSessionView(ctx, sessionStore?.get(sessionId), readFacts),
             ledgerStore,
-            undefined,
-            undefined,
             sidecar,
             attachments,
-            resolveNativeQuestions,
-            sidecar === undefined
-              ? undefined
-              : async (operation) => {
-                  const projector = externalSubagentProjector
-                  if (projector === undefined) throw new Error('ACP_SUBAGENT_PERSISTENCE_UNAVAILABLE')
-                  await projector.withProjection(async (project) => {
-                    await operation(async (observation, context) => {
-                      const store = sessionStore
-                      if (store === undefined) throw new Error('ACP_SUBAGENT_PARENT_UNAVAILABLE')
-                      const parent = store.get(context.parentDshSessionId)
-                      if (parent === undefined) throw new Error('ACP_SUBAGENT_PARENT_UNAVAILABLE')
-                      const result = await project(observation, {
-                        ...context,
-                        flushParent: async () =>
-                          await flushClosedParent(
-                            store,
-                            context.parentDshSessionId,
-                            parent,
-                            () => readFacts(parent).turnOpen,
-                          ),
+            resolveQuestions: resolveNativeQuestions,
+            projectExternalDelegation:
+              sidecar === undefined
+                ? undefined
+                : async (operation) => {
+                    const projector = externalSubagentProjector
+                    if (projector === undefined) throw new Error('ACP_SUBAGENT_PERSISTENCE_UNAVAILABLE')
+                    await projector.withProjection(async (project) => {
+                      await operation(async (observation, context) => {
+                        const store = sessionStore
+                        if (store === undefined) throw new Error('ACP_SUBAGENT_PARENT_UNAVAILABLE')
+                        const parent = store.get(context.parentDshSessionId)
+                        if (parent === undefined) throw new Error('ACP_SUBAGENT_PARENT_UNAVAILABLE')
+                        const result = await project(observation, {
+                          ...context,
+                          flushParent: async () =>
+                            await flushClosedParent(
+                              store,
+                              context.parentDshSessionId,
+                              parent,
+                              () => readFacts(parent).turnOpen,
+                            ),
+                        })
+                        return result?.childSessionId
                       })
-                      return result?.childSessionId
                     })
-                  })
-                },
-            (message, fields) => log.warn(message, fields ?? { operation: 'claude-draft-subagent-capability' }),
-            (sessionId) => resolveTerminalJobs(ctx, sessionId),
-            (sessionId, capabilities, wireProfile, schemas) =>
-              createDshToolBridge(
-                ctx,
-                sessionId,
-                capabilities,
-                wireProfile,
-                schemas,
-                readToolAdmission,
-                reviewIntents,
-                () => nativeFiles(sessionId),
-                () => projectTools(sessionId),
+                  },
+            log: (message, fields) => log.warn(message, fields ?? { operation: 'acp-session' }),
+            terminalJobs: (sessionId) => resolveTerminalJobs(ctx, sessionId),
+            createMcpLease: (sessionId, capabilities, wireProfile, schemas) =>
+              createDshToolBridge(ctx, sessionId, capabilities, wireProfile, schemas, readToolAdmission, () =>
+                readSupplementPolicy(capabilities, sessionId, schemas),
               ),
-            (sessionId, schemas) =>
-              toolBridgeKey(
-                ctx,
-                sessionId,
-                schemas,
-                () => nativeFiles(sessionId),
-                () => projectTools(sessionId),
-              ),
+            mcpKey: (sessionId, schemas, capabilities) =>
+              toolBridgeKey(ctx, sessionId, schemas, () => readSupplementPolicy(capabilities, sessionId, schemas)),
             controlsChanged,
-            ctx[Context.root],
+            hostRoot: ctx[Context.root],
             continuity,
             namedSteps,
-            reviewIntents,
-          )
+            readSupplementPolicy,
+          })
           profileAdapters.set(id, routeAdapter)
           created.push(id)
         }
@@ -986,7 +1059,7 @@ export async function installInstalledProfileRegistry(
       throw error
     }
     for (const [id, handle] of registrations) {
-      if (availableAgents[id] !== undefined) continue
+      if (agents[id] !== undefined) continue
       handle()
       registrations.delete(id)
       const adapter = profileAdapters.get(id)
@@ -1038,13 +1111,14 @@ export async function installInstalledProfileRegistry(
     yield own(executionFacts.dispose)
     yield own(ctx.effect(() => () => sidecar?.dispose()))
     if (historyRepair) yield own(historyRepair.dispose)
+    if (archiveSweepInjector) yield own(archiveSweepInjector.dispose)
     if (persistenceFiber !== undefined) yield own(persistenceFiber.dispose)
     if (nativeForkRegistrar !== undefined) yield own(nativeForkRegistrar.releaseQuery)
     yield own(disposeSessionRuntimeCleanup)
     yield own(
       ctx.effect(() => async () => {
         disposed = true
-        stopObservingReviewer?.()
+        await archiveCleanup?.stop()
         await handoffs?.close()
         await stopCreates?.()
         await nativeForkRegistrar?.drain()
@@ -1095,6 +1169,7 @@ export async function installInstalledProfileRegistry(
 
   let registeredProfileIds: string | undefined
   let profileInstances: ReadonlyMap<string, string> = new Map()
+  let cleanOnArchiveEnabled = false
   const refreshConfig = (): void => {
     if (disposed) return
     const snapshot = structuredClone(config.agents.get())
@@ -1109,52 +1184,12 @@ export async function installInstalledProfileRegistry(
     }
     agents = snapshot
     onSettingsChange()
-    const reviewEnabled = config.aiApproval.get()
-    // A running review without an explicit high-risk preference predates automatic denials.
-    const highRiskAction = config.highRiskAction?.get() ?? 'ask'
-    reviewIntents.setEnabled(reviewEnabled)
-    const devinModel = config.devinReviewModel.get()
-    const selection = config.reviewSelection?.get()
-    let destination: ReviewDestination | undefined
-    if (selection) {
-      const { profileId, model, identity } = selection
-      const config = activeAgents[profileId]
-      const profile =
-        config &&
-        agents[profileId] &&
-        profileLaunchIdentityHash(profileId, config) === identity &&
-        profileLaunchIdentityHash(profileId, agents[profileId]) === identity
-          ? config
-          : undefined
-      const reviewer = profile && approvalReviewAgent(profileId, profile)
-      destination = {
-        profileId,
-        model,
-        identity,
-        profile,
-        checkedModels: () =>
-          reviewer && profile
-            ? checkedReviewModels(
-                reviewer,
-                profile,
-                profileAdapters.get(profileId)?.probeSnapshot(acpRouteId(profileId)),
-              )
-            : undefined,
-      }
+    const nextCleanOnArchive = config.cleanOnArchive?.get() === true
+    if (!nextCleanOnArchive) archiveCleanup?.cancel()
+    if (nextCleanOnArchive && !cleanOnArchiveEnabled) {
+      archiveCleanup?.requestSweep()
     }
-    const selectedAdapter =
-      reviewEnabled && destination?.profile ? profileAdapters.get(destination.profileId) : undefined
-    if (selectedAdapter !== observedReviewer) {
-      stopObservingReviewer?.()
-      observedReviewer = selectedAdapter
-      stopObservingReviewer = selectedAdapter?.subscribeDiscoveryChanges(() => {
-        for (const sessionId of controlSubscribers.keys()) controlsChanged(sessionId)
-      })
-    }
-    let reviewChanged = false
-    for (const adapter of profileAdapters.values())
-      if (adapter.configureApprovalReview(reviewEnabled, devinModel, destination, highRiskAction)) reviewChanged = true
-    if (reviewChanged) for (const sessionId of controlSubscribers.keys()) controlsChanged(sessionId)
+    cleanOnArchiveEnabled = nextCleanOnArchive
   }
   refreshConfig()
   ready.resolve()

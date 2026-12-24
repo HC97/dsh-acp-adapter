@@ -300,7 +300,7 @@ describe('依赖面守卫（宿主模块实例一致性 纪律）', () => {
     for (const name of names) {
       expect(pkg.dependencies?.[name]).toBeUndefined()
       const version = pkg.devDependencies?.[name]
-      expect(version).toBe(pkg.engines.dsh)
+      expect(version).toBe(pkg.devDependencies?.['@deepseek-ai/dsh'])
     }
     expect(pkg.peerDependencies?.['@deepseek-ai/dsh-subprocess']).toBeUndefined()
     expect(pkg.peerDependencies?.['@deepseek-ai/dsh-subprocess-local']).toBe(pkg.engines.dsh)

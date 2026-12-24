@@ -1,0 +1,113 @@
+import type { FinishReason } from '@deepseek-ai/dsh-llm'
+import type { SessionLike } from '../../domain/session/current-step-admission.ts'
+import type { turnActivities } from './turn-activities.ts'
+
+export function finishReason(stopReason: string, locale?: string): FinishReason {
+  if (stopReason === 'max_tokens') return { kind: 'max-tokens' }
+  const isChinese = locale !== undefined && /^zh(?:[-_]|$)/i.test(locale)
+  if (stopReason === 'refusal')
+    return {
+      kind: 'error',
+      failure: {
+        code: 'ACP_REFUSAL',
+        message: isChinese
+          ? 'ACP 智能体拒绝了此请求。继续对话时，它会跳过本轮内容。'
+          : 'The ACP agent declined this request. When you continue, it will skip this turn.',
+      },
+    }
+  if (stopReason === 'max_turn_requests')
+    return {
+      kind: 'error',
+      failure: {
+        code: 'ACP_MAX_TURN_REQUESTS',
+        message: isChinese ? 'ACP 智能体已达到本轮请求次数上限。' : 'The ACP agent reached its turn request limit.',
+      },
+    }
+  if (stopReason === 'cancelled')
+    return { kind: 'aborted', failure: { code: 'ACP_ABORTED', message: 'ACP prompt was cancelled' } }
+  return { kind: 'stop' }
+}
+
+/** Decide visibility from committed observations after any delegated notice has been delivered. */
+export function profileTurnOutcome({
+  stopReason,
+  signal,
+  responseFinish,
+  responseLocale,
+  visibleContentEmitted,
+  interruptedForInput,
+  turnConclusionConfirmed,
+  successfulToolResultConfirmed,
+  hasIm,
+  session,
+  currentAnchor,
+  activities,
+  delegationBlock,
+  promptSignal,
+}: {
+  readonly stopReason: string
+  readonly responseFinish: FinishReason
+  readonly responseLocale: string | undefined
+  readonly visibleContentEmitted: boolean
+  readonly interruptedForInput: boolean
+  readonly turnConclusionConfirmed: boolean
+  readonly successfulToolResultConfirmed: boolean
+  readonly hasIm: boolean
+  readonly session: SessionLike | undefined
+  readonly currentAnchor: string
+  readonly activities: Pick<ReturnType<typeof turnActivities>, 'current' | 'hasVisiblePlan'>
+  readonly delegationBlock: string | undefined
+  readonly promptSignal: AbortSignal
+  readonly signal: AbortSignal | undefined
+}): FinishReason {
+  // ACP deliberately separates private reasoning from the visible
+  // assistant answer.  A successful turn that only emitted
+  // agent_thought_chunk is therefore not a usable DSH answer.  Do not
+  // promote reasoning to text (or guess a trailing sentence); surface
+  // a stable provider error so DSH does not present an apparently
+  // successful, answer-less turn.
+  const hasCompletedToolOutput =
+    stopReason === 'end_turn' &&
+    !promptSignal.aborted &&
+    signal?.aborted !== true &&
+    (turnConclusionConfirmed || successfulToolResultConfirmed)
+  // A failed tool explains an empty reply, but cannot turn it into a
+  // successful answer or prove that a permission rule caused it.
+  // Use current typed activity state, never words in vendor output.
+  const hasFailedTool = [...activities.current()].some(
+    (activity) => activity.kind === 'tool' && activity.status === 'failed',
+  )
+  const hasDeliveredPlan =
+    stopReason === 'end_turn' &&
+    !hasIm &&
+    session?.publishPlan !== undefined &&
+    session.header?.origin !== 'subagent' &&
+    !hasFailedTool &&
+    !delegationBlock &&
+    !promptSignal.aborted &&
+    signal?.aborted !== true &&
+    activities.hasVisiblePlan(currentAnchor)
+  const isChinese = responseLocale !== undefined && /^zh(?:[-_]|$)/i.test(responseLocale)
+  // This records a delivered Host tool result, not completion of the user's broader task.
+  return responseFinish.kind === 'stop' &&
+    !visibleContentEmitted &&
+    !interruptedForInput &&
+    !hasCompletedToolOutput &&
+    !hasDeliveredPlan
+    ? {
+        kind: 'error' as const,
+        failure: {
+          code: delegationBlock ? 'ACP_DELEGATED_INPUT_REQUIRED' : 'ACP_NO_VISIBLE_RESPONSE',
+          message:
+            delegationBlock ??
+            (hasFailedTool
+              ? isChinese
+                ? '工具调用失败，ACP 智能体结束本轮时未返回可见回复。请查看失败步骤的详情。'
+                : 'A tool call failed, and the ACP agent ended this turn without a visible response. See the failed step for details.'
+              : isChinese
+                ? 'ACP 智能体结束本轮时未返回可见回复。'
+                : 'ACP agent completed without a visible response'),
+        },
+      }
+    : responseFinish
+}

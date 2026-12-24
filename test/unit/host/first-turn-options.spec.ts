@@ -97,16 +97,16 @@ describe('first Agent settings', () => {
       }),
     }
     const abort = new AbortController()
-    const confirming = confirmFirstTurnOptions(runtime, intent, 'g1', abort.signal)
+    const confirming = confirmFirstTurnOptions(runtime, intent, (saved) => saved === 'g1', abort.signal)
     expect(runtime.setMode).toHaveBeenCalledWith('plan', abort.signal)
     abort.abort()
     gate.resolve()
     await expect(confirming).rejects.toMatchObject({ name: 'AbortError' })
-    const verify = await confirmFirstTurnOptions(runtime, intent, 'g1')
+    const verify = await confirmFirstTurnOptions(runtime, intent, (saved) => saved === 'g1')
     expect(runtime.setMode).toHaveBeenCalledTimes(1)
     runtime.currentModeId = 'ask'
     expect(verify).toThrow()
-    await expect(confirmFirstTurnOptions(runtime, intent, 'another-cli')).rejects.toMatchObject({
+    await expect(confirmFirstTurnOptions(runtime, intent, (saved) => saved === 'another-cli')).rejects.toMatchObject({
       code: 'ACP_CONFIG_UNSUPPORTED',
     })
   })

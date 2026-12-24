@@ -1,4 +1,4 @@
-import { observedLength, readObservedEvents } from './observation-events.ts'
+import { observeSessionEvents, observedLength, readObservedEvents } from './observation-events.ts'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Context } from '@deepseek-ai/cordis'
@@ -239,10 +239,7 @@ export async function proveImContinuation(
     const input = imInput(messages)!
     const query = ctx.get('sessionQuery', false)
     if (!query) return
-    using observation = await query.observeSession(sessionId as never, {
-      projectionMode: 'none',
-      ...(signal && { signal }),
-    })
+    using observation = await observeSessionEvents(query, sessionId, signal)
     const clockIds = new Set(messages.filter(isClockSnapshot).map((message) => message.id))
     let insertions = 0
     let consumptions = 0

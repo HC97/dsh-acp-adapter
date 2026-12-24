@@ -1,13 +1,9 @@
 import { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { AcpSessionRuntime } from '../../runtime/session/session-runtime.ts'
 import type { effectiveRuntimeOf } from '../../contract/agent-config.ts'
-import type { ApprovalReviewScope } from '../approval-review/scope.ts'
-import type { SessionReviewActivity } from '../approval-review/session-activity.ts'
 import type { AcpLogFields } from '../../domain/observability/logging.ts'
 import type { AcpSidecar } from '../../persistence/sidecar.ts'
-import type { AcpStubAgentConfig } from '../../domain/session/agent-config.ts'
 import type * as acp from '@agentclientprotocol/sdk'
-import type { AcpPermissionReviewContext } from '../../runtime/session/session-runtime.ts'
 import {
   createAcpNativePermissionHandler,
   NO_EXTERNAL_POLICY,
@@ -25,16 +21,11 @@ import {
   type AcpNativeQuestionUnavailable,
   type AcpNativeUserQuestionService,
 } from '../../domain/policy/elicitation.ts'
-import { isClaudeQuestion, isOpenCodeQuestion } from '../../agents/compatibility.ts'
-import type { checkedReviewModels } from './llm-stub.ts'
-import type { LiveDiagnosticTrace } from '../../contract/live-diagnostic-trace.ts'
-import type { ReviewInferenceObserver } from '../approval-review/backend.ts'
 
 /** Host-owned DSH user-question seam resolved for the current DSH session. */
 export interface AcpNativeQuestionBinding {
   readonly isUnattended?: () => boolean
   readonly observeNativeBlocks?: (receive: (reason: string) => void) => () => void
-  readonly reportBlockedToLead?: (text: string, signal: AbortSignal) => Promise<void>
   readonly userQuestions?: AcpNativeUserQuestionService
   readonly permissionQuestions?: import('../../domain/policy/elicitation.ts').AcpPermissionQuestionService
   readonly approval?: AcpNativeApprovalService
@@ -44,11 +35,8 @@ export interface AcpNativeQuestionBinding {
 }
 
 interface PermissionHost {
-  readonly diagnosticTrace?: LiveDiagnosticTrace
   questions(): AcpNativeQuestionBinding | undefined
-  reviewScope(): ApprovalReviewScope | undefined
-  reviewModels(): ReturnType<typeof checkedReviewModels>
-  reviewActivity: SessionReviewActivity
+  sessionModeId?(): string | undefined
   sidecar: AcpSidecar | undefined
   log: ((message: string, fields?: AcpLogFields) => void) | undefined
 }
@@ -58,7 +46,6 @@ type RuntimeOptions = ConstructorParameters<typeof AcpSessionRuntime>[0]
 /** Bind permissions and native questions to the current owner at request time. */
 export function profilePermissionHandlers(
   sessionId: string,
-  profile: AcpStubAgentConfig,
   runtime: ReturnType<typeof effectiveRuntimeOf>,
   host: PermissionHost,
 ): Pick<
@@ -69,77 +56,39 @@ export function profilePermissionHandlers(
     params: acp.RequestPermissionRequest,
     signal?: AbortSignal,
     policy?: Pick<AcpNativePermissionBridgeDeps, 'onPolicyDenial' | 'syntheticApproval' | 'verifiedToolName'>,
-    context?: AcpPermissionReviewContext,
   ): Promise<acp.RequestPermissionResponse> => {
     const binding = host.questions()
     if (binding === undefined) return { outcome: { outcome: 'cancelled' } }
-    let reviewed = false
     const audit: AcpPermissionAuditChannel | undefined =
       host.sidecar === undefined
         ? undefined
         : {
             append: async (record) => {
               await host.sidecar!.append(SessionId(sessionId), record)
-              context?.onRecorded?.(record.data)
-              const phase = record.data.phase
-              if (phase === 'ai-review-started' || phase === 'ai-review-result') reviewed = true
-              if (reviewed && (phase === 'ai-review-result' || phase === 'decided' || phase === 'decision-withdrawn')) {
-                host.reviewActivity.recorded(sessionId)
-              }
             },
           }
-    const handle = (
-      review: Pick<AcpNativePermissionBridgeDeps, 'riskReviewer' | 'humanReviewOnly'>,
-      lifetime?: AbortSignal,
-    ) =>
-      createAcpNativePermissionHandler({
-        ...policy,
-        ...review,
-        ...(binding.isUnattended && { isUnattended: binding.isUnattended }),
-        ...(binding.userQuestions === undefined ? {} : { userQuestions: binding.userQuestions }),
-        ...(binding.permissionQuestions === undefined ? {} : { permissionQuestions: binding.permissionQuestions }),
-        ...(binding.approval === undefined ? {} : { approval: binding.approval }),
-        ...(runtime === undefined ? {} : { permissionProfile: runtime }),
-        ...(runtime === 'antigravity' ? { nativeQuestionProfile: 'antigravity' as const } : {}),
-        getAgent: binding.getAgent,
-        ...(context && { requestCurrent: context.current }),
-        ...(binding.locale === undefined ? {} : { locale: binding.locale }),
-        ...(audit === undefined ? {} : { audit }),
-        log: (message) => host.log?.(message, { operation: 'permission' }),
-        ...(binding.onUnavailable === undefined ? {} : { onUnavailable: binding.onUnavailable }),
-      })(params, lifetime)
-    const review = host.reviewScope()
-    if (context && signal && review?.enabled) {
-      const models = runtime === 'devin' ? host.reviewModels() : undefined
-      return review.handle(profile, context, binding.locale, signal, handle, models, (signal, requestId, reviewer) => {
-        const activity = host.reviewActivity.start(sessionId, signal)
-        const trace = host.diagnosticTrace
-        if (!trace?.enabled() || !requestId) return activity
-        const correlation = {
-          sessionId: trace.id('dsh-session', sessionId) ?? 'unavailable',
-          requestId: trace.id('permission-request', requestId) ?? 'unavailable',
-          reviewer,
-        }
-        const inference: ReviewInferenceObserver = {
-          requestAttempt: () => trace.emit({ type: 'approval-review/request-attempt', ...correlation }),
-          usage: (counts) => trace.emit({ type: 'approval-review/usage', ...correlation, ...counts }),
-        }
-        return { ...activity, inference }
-      })
-    }
-    return handle({}, signal)
+    return createAcpNativePermissionHandler({
+      ...policy,
+      sessionModeId: () => host.sessionModeId?.(),
+      ...(binding.isUnattended && { isUnattended: binding.isUnattended }),
+      ...(binding.userQuestions === undefined ? {} : { userQuestions: binding.userQuestions }),
+      ...(binding.permissionQuestions === undefined ? {} : { permissionQuestions: binding.permissionQuestions }),
+      ...(binding.approval === undefined ? {} : { approval: binding.approval }),
+      ...(runtime === undefined ? {} : { permissionProfile: runtime }),
+      ...(runtime === 'antigravity' ? { nativeQuestionProfile: 'antigravity' as const } : {}),
+      getAgent: binding.getAgent,
+      ...(binding.locale === undefined ? {} : { locale: binding.locale }),
+      ...(audit === undefined ? {} : { audit }),
+      log: (message) => host.log?.(message, { operation: 'permission' }),
+      ...(binding.onUnavailable === undefined ? {} : { onUnavailable: binding.onUnavailable }),
+    })(params, signal)
   }
   return {
-    onPermissionRequest: (params, signal, onPolicyDenial, context, verifiedToolName) =>
-      handlePermission(
-        params,
-        signal,
-        {
-          ...(onPolicyDenial && { onPolicyDenial }),
-          ...(verifiedToolName !== undefined && { verifiedToolName }),
-        },
-        context,
-      ),
+    onPermissionRequest: (params, signal, onPolicyDenial, verifiedToolName) =>
+      handlePermission(params, signal, {
+        ...(onPolicyDenial && { onPolicyDenial }),
+        ...(verifiedToolName !== undefined && { verifiedToolName }),
+      }),
     onPermissionCheck: async (check, request) => {
       await host.sidecar?.append(SessionId(sessionId), {
         kind: 'permission',
@@ -158,9 +107,9 @@ export function profilePermissionHandlers(
       const binding = host.questions()
       if (binding?.userQuestions === undefined) return { action: 'cancel' }
       return await createAcpNativeElicitationHandler({
+        permissionProfile: runtime,
+        sessionModeId: () => host.sessionModeId?.(),
         ...(humanQuestionAllowed && { humanQuestionAllowed }),
-        ...(isOpenCodeQuestion(agentTool?.agentName, params, agentTool?.toolCall) && { pairedQuestion: 'opencode' }),
-        ...(isClaudeQuestion(agentTool?.agentName, params, agentTool?.toolCall) && { pairedQuestion: 'claude' }),
         userQuestions: binding.userQuestions,
         ...(binding.permissionQuestions === undefined ? {} : { permissionQuestions: binding.permissionQuestions }),
         getAgent: binding.getAgent,

@@ -13,7 +13,11 @@ function boundedAuditSubject(value: unknown): string | null {
 }
 
 /** Sidecar record → structured, locale-neutral audit row. */
-export function auditTimelineRowOf(entry: AcpSidecarEntry): AcpAuditTimelineEntry {
+// Old permission rows remain readable without allowing new producers to emit them.
+export function auditTimelineRowOf(
+  entry:
+    AcpSidecarEntry | (Omit<AcpSidecarEntry, 'kind' | 'data'> & { kind: 'permission'; data: Record<string, unknown> }),
+): AcpAuditTimelineEntry {
   const data = entry.data as unknown as Record<string, unknown>
   const category =
     entry.kind === 'reconciliation' || entry.kind === 'replay-assessment' || entry.kind === 'degradation'

@@ -86,7 +86,7 @@ interface Arguments {
 
 interface ToolDeps {
   readonly requests: IndependentSessionRequests
-  readonly targetProfile: (id: string) => string | undefined
+  readonly targetProfile: (id: string, saved?: string) => string | undefined
   readonly profileIds: () => string[]
   readonly models: (provider: string) => Promise<readonly { id: string }[]>
   readonly create: (
@@ -136,7 +136,14 @@ export async function createIndependentSession(
     .update(JSON.stringify([ownerInput, args.agent, args.model, args.task ?? null]))
     .digest('hex')
   if (args.task !== undefined) deps.checkTaskHosts(source)
-  const receipt = deps.requests.reserve(source, key, args.agent, args.model, identity)
+  const receipt = deps.requests.reserve(
+    source,
+    key,
+    args.agent,
+    args.model,
+    identity,
+    (saved) => deps.targetProfile(args.agent, saved) === saved,
+  )
   let { sessionId, phase } = receipt
   if (phase === 'creating') {
     sessionId = await deps.create(source, { provider, model }, sessionId, requireCurrent, !receipt.fresh)
@@ -211,7 +218,7 @@ export function installCreateAgentSession(
                   !sameTransferLocation(transferLocation(scope, agent.session, 'execution'), source.launchScope)) ||
                 modelSelection.provider !== acpRouteId(source.agent) ||
                 modelSelection.model !== source.model ||
-                targetProfile(source.agent) !== source.profileIdentity)
+                targetProfile(source.agent, source.profileIdentity) !== source.profileIdentity)
             )
               throw new Error(
                 'ACP_SESSION_TARGET_CHANGED: The intended Agent or model changed before the task was admitted.',

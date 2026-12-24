@@ -95,23 +95,23 @@ async function harness(options: { resolverFirst?: boolean; noResolver?: boolean 
   const start = vi.fn(async () => undefined)
   const afterDrain = vi.fn<() => void>()
   const atWire = vi.fn<() => void>()
-  const adapter = new AcpProfileAdapter(
-    'test',
-    () => ({ name: 'Test', command: 'scripted-acp', args: [], env: {} }),
-    { ok: true, seam: undefined as never },
-    (id) => acpSessionView(ctx, ctx.sessions.get(SessionId(id))),
-    {
+  const adapter = new AcpProfileAdapter({
+    profileId: 'test',
+    readConfig: () => ({ name: 'Test', command: 'scripted-acp', args: [], env: {} }),
+    subprocess: { ok: true, seam: undefined as never },
+    sessionOf: (id) => acpSessionView(ctx, ctx.sessions.get(SessionId(id))),
+    ledgerStore: {
       begin: (record) => sidecar.beginDispatch(record),
       settle: (id, key) => sidecar.settleDispatch(id as never, key),
       read: (id, key) => sidecar.readDispatch(id as never, key),
     },
-    () => ({ listModels: async () => [{ id: 'scripted', name: 'Scripted', provider: 'acp-test' }] }),
-    () => ({
+    probeFactory: () => ({ listModels: async () => [{ id: 'scripted', name: 'Scripted', provider: 'acp-test' }] }),
+    runtimeFactory: () => ({
       acpSessionId: 'remote-session',
       start,
       restore: async () => 'reused',
       close: async () => undefined,
-      prompt: async (input, onUpdate, _signal, _team, _turn, _success, options) => {
+      prompt: async (input, onUpdate, _signal, _turn, _success, options) => {
         afterDrain()
         if (options?.recheckAccess) await options.recheckAccess(_signal ?? new AbortController().signal)
         atWire()
@@ -125,16 +125,8 @@ async function harness(options: { resolverFirst?: boolean; noResolver?: boolean 
       },
     }),
     sidecar,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    ctx,
-  )
+    hostRoot: ctx,
+  })
   ctx.llm.registerAdapter(['acp-test'], adapter)
   const agent = await ctx.agentLoop.create(targetId, { provider: 'acp-test', model: 'scripted' }, { cwd: root })
   cleanup.push(() => adapter.disposeSession({ id: agent.session.id, identity: agent.session }))

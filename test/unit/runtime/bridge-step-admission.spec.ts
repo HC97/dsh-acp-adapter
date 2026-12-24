@@ -1,12 +1,4 @@
 import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
-import { fileURLToPath } from 'node:url'
-import { AcpSessionRuntime } from '../../../src/runtime/session/session-runtime.ts'
-import { ApprovalReviewScope } from '../../../src/host/approval-review/scope.ts'
-import { reviewPrompt } from '../../../src/host/approval-review/decision.ts'
-import type { ApprovalReviewRequest } from '../../../src/host/approval-review/backend.ts'
-import { supportsLocalApprovalReview } from '../../../src/contract/approval-review.ts'
-import { createAcpNativePermissionHandler } from '../../../src/domain/policy/permissions.ts'
-import { sharedTestSubprocess } from '../../fixtures/subprocess-seam-testing.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
@@ -25,6 +17,7 @@ import { PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
 import type { PtcRunRequest } from '@deepseek-ai/dsh-ptc-runtime'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { createDshToolBridge, createDshToolBridgeKey } from '../../../src/host/tools/bridge.ts'
+import { createFixtureToolBridge, createFixtureToolBridgeKey } from '../../support/fixture-tool-lease.ts'
 import { installStepToolAdmissions } from '../../../src/host/tools/step-tool-admissions.ts'
 import type { AcpMcpLease } from '../../../src/runtime/session/mcp-lease.ts'
 import type { CreateElicitationRequest } from '@agentclientprotocol/sdk'
@@ -87,7 +80,7 @@ async function fixture(mode: 'native' | 'ptc' = 'native') {
       ? ctx.tools.setRoot(new NativeRoot.NativeToolRegistry())
       : new PtcToolRegistry(ctx, { name: 'run_code' }).mountRoot()
   const readAdmission = installStepToolAdmissions(ctx)
-  const key = createDshToolBridgeKey(readAdmission)
+  const key = createFixtureToolBridgeKey(readAdmission)
   const registry = new AgentToolRegistry()
   ctx.tools.include(registry)
   const execute = vi.fn(async () => 'ran')
@@ -116,7 +109,7 @@ async function fixture(mode: 'native' | 'ptc' = 'native') {
   const agent = await ctx.agentLoop.create(SessionId(`step-${mode}`), { provider: 'bridge-step', model: 'fixture' })
   registry.set(agent, ['conditional'])
   const connect = async (options: GenerateOptions, wireProfile?: string) => {
-    const lease = await createDshToolBridge(
+    const lease = await createFixtureToolBridge(
       ctx,
       agent.id,
       { mcpCapabilities: { http: true } },
@@ -156,117 +149,27 @@ async function fixture(mode: 'native' | 'ptc' = 'native') {
 }
 
 describe('Host admission reaches the MCP executor', () => {
-  it.skipIf(!supportsLocalApprovalReview(process.platform))(
-    'answers the verified Devin bridge permission once and enforces the Host guard on the ensuing MCP call',
-    async () => {
-      const f = await fixture()
-      const body = vi.fn(async () => 'Synthetic ticket title')
-      f.ctx.tools.register(
-        defineTool({
-          name: 'ticket_title',
-          description: 'Read one ticket title.',
-          parameters: { issueKey: { type: 'string', required: true } },
-          output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
-          execute: body,
-        }),
-      )
-      const guard = vi.fn(() => 'Session policy denies this ticket')
-      f.ctx.tools.guard(guard)
-      const task = 'Read the title of ticket DEMO-1'
-      const input = { task: () => task }
-      const review = vi.fn(async (request: ApprovalReviewRequest) => {
-        expect(reviewPrompt(request.task, request.toolCall, 'en')).toContain('DEMO-1')
-        return {
-          risk: 'not_high' as const,
-          authorization: 'within_scope' as const,
-          reason: 'Read a single ticket title.',
-        }
-      })
-      const profile = { name: 'Devin', command: 'devin', args: ['acp'], env: {} }
-      const scope = new ApprovalReviewScope('devin', () => ({ review, dispose: async () => {} }), vi.fn())
-      scope.configure(profile, 'swe-2-high')
-      cleanups.push(() => scope.close())
-      const inspect = vi.fn(async () => {})
-      const ask = vi.fn(async () => ({ answers: [] }))
-      const append = vi.fn(async (_record: { data: { phase: string } }) => {})
-      const received: unknown[] = []
-      const { seam } = await sharedTestSubprocess()
-      const argv = [process.execPath, fileURLToPath(new URL('../../fixtures/devin-bridge-review.mjs', import.meta.url))]
-      f.adapter.run = async (options) => {
-        const runtime = new AcpSessionRuntime({
-          profileId: 'devin',
-          config: profile,
-          subprocess: seam,
-          cwd: process.cwd(),
-          prepareLaunch: async () => ({ argv, env: {}, spawnPlan: { argv, env: {} } }),
-          createMcpLease: (capabilities) =>
-            createDshToolBridge(f.ctx, f.agent.id, capabilities, 'devin', options.tools, f.readAdmission),
-          onPermissionCheck: inspect,
-          onPermissionRequest: async (params, signal, _onDenial, context) => {
-            if (!signal || !context) throw new Error('Missing active permission review context')
-            return scope.handle(profile, context, 'en', signal, (settings, lifetime) =>
-              createAcpNativePermissionHandler({
-                ...settings,
-                permissionProfile: 'devin',
-                getAgent: () => (context.current() ? f.agent : undefined),
-                audit: { append },
-                permissionQuestions: { ask },
-              })(params, lifetime),
-            )
-          },
-        })
-        try {
-          await runtime.prompt(
-            [{ type: 'text', text: task }],
-            ({ update }) => {
-              if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text')
-                received.push(JSON.parse(update.content.text))
-            },
-            options.signal,
-            undefined,
-            undefined,
-            undefined,
-            { reviewInput: () => input },
-          )
-        } finally {
-          await runtime.close()
-        }
-      }
-      await f.send()
-      expect(inspect).toHaveBeenCalledWith(
-        expect.objectContaining({
-          reason: 'approval-required',
-          identitySource: 'devin-meta',
-          verifiedToolName: 'ticket_title',
-        }),
-        expect.anything(),
-      )
-      expect(review).toHaveBeenCalledTimes(1)
-      expect(ask).not.toHaveBeenCalled()
-      expect(append.mock.calls.map(([record]) => record.data.phase)).toEqual([
-        'asked',
-        'ai-review-started',
-        'ai-review-result',
-        'decided',
-      ])
-      expect(append.mock.lastCall?.[0].data).toMatchObject({
-        decisionVia: 'devin-ai',
-        selectedOptionKind: 'allow_once',
-        optionId: 'this-call',
-      })
-      expect(received).toMatchObject([
-        {
-          permission: { outcome: 'selected', optionId: 'this-call' },
-          call: {
-            isError: true,
-            content: [{ type: 'text', text: expect.stringContaining('Session policy denies this ticket') }],
-          },
-        },
-      ])
-      expect(guard).toHaveBeenCalledOnce()
-      expect(body).not.toHaveBeenCalled()
-    },
-  )
+  it('withholds PTC from ACP even when all optional supplements are enabled', async () => {
+    const f = await fixture('ptc')
+    const readPolicy = () => ({
+      runtime: 'codex' as const,
+      createAgentSessionEnabled: true,
+      supportsSessionFork: true,
+      supplements: { schedule: true, cordisInspect: true },
+    })
+    const key = createDshToolBridgeKey(f.readAdmission)
+    const inspect = vi.fn(async (options: GenerateOptions) => {
+      expect(options.tools?.map((t) => t.name)).toEqual(['run_code'])
+      expect(key(f.ctx, f.agent.id, options.tools, readPolicy)).toBeUndefined()
+      expect(
+        await createDshToolBridge(f.ctx, f.agent.id, {}, 'codex', options.tools, f.readAdmission, readPolicy),
+      ).toBeUndefined()
+    })
+    f.adapter.run = inspect
+    await f.send()
+    expect(inspect).toHaveBeenCalledOnce()
+    expect(f.execute).not.toHaveBeenCalled()
+  })
 
   it.each(['native', 'ptc'] as const)(
     'borrows the exact %s step admission without repeating conditions or restarting a stable directory',
@@ -556,57 +459,60 @@ describe('Host admission reaches the MCP executor', () => {
     expect(sets[0]).not.toBe(sets[1])
   })
 
-  it('keeps an elicitation bound to its captured Host step until its manual reply', async () => {
-    const f = await fixture()
-    const remotePrompt = new AbortController()
-    let connection: Awaited<ReturnType<typeof f.connect>> | undefined
-    let approvalSignal: AbortSignal
-    let request: CreateElicitationRequest
-    let call: { toolCallId: string; _meta: { is_mcp_tool_call: boolean }; rawInput: { server: string; tool: string } }
-    let previousAdmission: ReturnType<typeof f.readAdmission>
-    f.adapter.run = async (options) => {
-      if (connection === undefined) {
-        connection = await f.connect(options, 'codex')
-        connection.lease.beginPrompt(remotePrompt.signal)
-        previousAdmission = f.readAdmission(f.agent)
-        request = {
-          sessionId: 'remote',
-          toolCallId: 'cross-step',
-          mode: 'form',
-          message: 'Allow this MCP tool?',
-          _meta: { codex_approval_kind: 'mcp_tool_call' },
-          requestedSchema: {
-            type: 'object',
-            properties: { persist: { type: 'string', enum: ['once', 'session', 'always'] } },
-            required: ['persist'],
-          },
+  it.each([false, true])(
+    'keeps an elicitation bound to its captured Host step until its manual reply (additional metadata %s)',
+    async (extra) => {
+      const f = await fixture()
+      const remotePrompt = new AbortController()
+      let connection: Awaited<ReturnType<typeof f.connect>> | undefined
+      let approvalSignal: AbortSignal
+      let request: CreateElicitationRequest
+      let call: { toolCallId: string; _meta: { is_mcp_tool_call: boolean }; rawInput: { server: string; tool: string } }
+      let previousAdmission: ReturnType<typeof f.readAdmission>
+      f.adapter.run = async (options) => {
+        if (connection === undefined) {
+          connection = await f.connect(options, 'codex')
+          connection.lease.beginPrompt(remotePrompt.signal)
+          previousAdmission = f.readAdmission(f.agent)
+          request = {
+            sessionId: 'remote',
+            toolCallId: 'cross-step',
+            mode: 'form',
+            message: 'Allow this MCP tool?',
+            _meta: { codex_approval_kind: 'mcp_tool_call' },
+            requestedSchema: {
+              type: 'object',
+              properties: { persist: { type: 'string', enum: ['once', 'session', 'always'] } },
+              required: ['persist'],
+            },
+          }
+          call = {
+            toolCallId: 'cross-step',
+            _meta: { is_mcp_tool_call: true, ...(extra && { trace: 'example' }) },
+            rawInput: { server: connection.lease.servers[0]!.name, tool: 'conditional' },
+          }
+          approvalSignal = connection.lease.elicitationSignal!(request, call)!
+          expect(connection.lease.validateElicitationDecision!(request, call)).toBe(true)
+          return
         }
-        call = {
-          toolCallId: 'cross-step',
-          _meta: { is_mcp_tool_call: true },
-          rawInput: { server: connection.lease.servers[0]!.name, tool: 'conditional' },
-        }
-        approvalSignal = connection.lease.elicitationSignal!(request, call)!
-        expect(connection.lease.validateElicitationDecision!(request, call)).toBe(true)
-        return
+        expect(f.readAdmission(f.agent)).not.toBe(previousAdmission)
+        expect(previousAdmission?.isActive()).toBe(false)
+        expect(approvalSignal.aborted).toBe(false)
+        expect(connection.lease.validateElicitationDecision!(request, call)).toBe(false)
+        // Reading the old question's signal again must never capture the new admission.
+        expect(connection.lease.elicitationSignal!(request, call)).toBe(approvalSignal)
+        expect(connection.lease.validateElicitationDecision!(request, call)).toBe(false)
+        // The unchanged directory and remote prompt can still approve this step's own request.
+        const currentRequest = { ...request }
+        expect(connection.lease.elicitationSignal!(currentRequest, call)?.aborted).toBe(false)
+        expect(connection.lease.validateElicitationDecision!(currentRequest, call)).toBe(true)
+        connection.lease.endPrompt({ stopReason: 'end_turn' })
+        await connection.lease.drainPrompt?.()
       }
-      expect(f.readAdmission(f.agent)).not.toBe(previousAdmission)
-      expect(previousAdmission?.isActive()).toBe(false)
-      expect(approvalSignal.aborted).toBe(false)
-      expect(connection.lease.validateElicitationDecision!(request, call)).toBe(false)
-      // Reading the old question's signal again must never capture the new admission.
-      expect(connection.lease.elicitationSignal!(request, call)).toBe(approvalSignal)
-      expect(connection.lease.validateElicitationDecision!(request, call)).toBe(false)
-      // The unchanged directory and remote prompt can still approve this step's own request.
-      const currentRequest = { ...request }
-      expect(connection.lease.elicitationSignal!(currentRequest, call)?.aborted).toBe(false)
-      expect(connection.lease.validateElicitationDecision!(currentRequest, call)).toBe(true)
-      connection.lease.endPrompt({ stopReason: 'end_turn' })
-      await connection.lease.drainPrompt?.()
-    }
-    await f.send()
-    await f.send()
-  })
+      await f.send()
+      await f.send()
+    },
+  )
 
   it('keeps the injected tools provider until accepted work has settled on provider unload', async () => {
     const f = await fixture()

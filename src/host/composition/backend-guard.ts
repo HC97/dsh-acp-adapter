@@ -5,7 +5,6 @@ import type {} from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 import type {} from '@deepseek-ai/dsh-api-session-controller/types'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
-import { installMemberRouteGuard } from '../teams/member-route-guard.ts'
 import { readSessionFacts } from './session-facts.ts'
 import type { AcpSidecar, AcpBindingData, AcpBindingLookup } from '../../persistence/sidecar.ts'
 import { acpCanonicalHash16, modeIntentBindingKey } from '../../persistence/sidecar.ts'
@@ -87,7 +86,6 @@ async function blockWithRecovery(
 /** Install the additive, scoped request guard without replacing DSH's loop. */
 export function installAcpBackendGuard(ctx: Context, options: AcpBackendGuardOptions): void {
   ctx.inject(['sessionProjections'], (projectionCtx) => {
-    installMemberRouteGuard(projectionCtx, options.sidecar, options.ownsProvider)
     // DSH forks copy the pending inbox. Remove only foreign automatic wakeups
     // from the child's queue before the driver can claim one ahead of a real
     // input. Never consume the parent's inbox or drop the fork's own restart.

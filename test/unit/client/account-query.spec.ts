@@ -1,223 +1,76 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { ACCOUNT_AUTO_REFRESH_MS as period, type AcpAccountUsageView } from '../../../src/contract/account-usage.ts'
-import { watchAccount, type AccountResult } from '../../../src/client/ui/account-query.ts'
+import { createAccountQuotaController } from '../../../src/client/ui/AcpAccountSettingsSection.ts'
+import type { AcpAccountUsageView } from '../../../src/contract/account-usage.ts'
 
-const empty: AcpAccountUsageView = {
-  provider: 'devin',
-  status: 'available',
-  checkedAt: null,
-  plan: null,
-  credits: null,
-  windows: [],
-}
-const usage = (remainingPercent: number, resetsAt: number | null = null): AcpAccountUsageView => ({
-  ...empty,
+const target = { id: 'p', provider: 'codex', configKey: 'one' } as const
+const view = (plan: string): AcpAccountUsageView => ({
+  provider: 'codex',
   status: 'ready',
+  plan,
+  credits: null,
   checkedAt: Date.now(),
-  plan: 'Pro',
-  windows: [{ key: 'primary', minutes: 1440, remainingPercent, resetsAt }],
+  windows: [{ key: 'primary', minutes: 300, remainingPercent: 0, resetsAt: Date.now() + 120_000 }],
 })
-const advance = (ms = 0) => vi.advanceTimersByTimeAsync(ms)
-const dispose: (() => void)[] = []
+
 beforeEach(() => {
-  vi.useFakeTimers({ now: new Date('2026-12-13T12:00:00Z') })
+  vi.useFakeTimers()
 })
 afterEach(() => {
-  for (const close of dispose.splice(0)) close()
   vi.useRealTimers()
 })
 
-function fixture(initial: AcpAccountUsageView = empty, mode: Parameters<typeof watchAccount>[3] = 'mount') {
-  let cache = initial
-  const calls: string[] = []
-  let load: () => Promise<AcpAccountUsageView> = async () => usage(66)
-  const read = async (_id: string, refresh: boolean, peek?: boolean, automatic?: boolean) => {
-    calls.push(peek ? 'peek' : automatic ? 'auto' : refresh ? 'manual' : 'other')
-    if (peek) return cache
-    cache = await load()
-    return cache
-  }
-  const events: AccountResult[] = []
-  const watcher = watchAccount('profile', 'devin', read, mode, (state) => events.push(state))
-  dispose.push(watcher.dispose)
-  return {
-    watcher,
-    events,
-    calls,
-    read,
-    reads: () => calls.filter((x) => x !== 'peek'),
-    last: () => events.at(-1),
-    load: (fn: typeof load) => {
-      load = fn
-    },
-    replace: (value: AcpAccountUsageView) => {
-      cache = value
-    },
-  }
-}
-
-it('starts only when visible, respects the last check time, pauses and catches up once', async () => {
-  const f = fixture()
-  await advance(period)
-  expect(f.calls).toEqual([])
-  f.watcher.visible(true)
-  await advance()
-  expect(f.calls).toEqual(['peek', 'auto'])
-  expect(f.last()?.view?.windows[0]?.remainingPercent).toBe(66)
-  await advance(period - 1000)
-  f.watcher.focus()
-  await advance()
-  expect(f.reads()).toEqual(['auto'])
-  f.watcher.visible(false)
-  const hidden = f.calls.length
-  await advance(period * 2)
-  expect(f.calls).toHaveLength(hidden)
-  expect(f.last()?.view).toBeUndefined()
-  f.watcher.visible(true)
-  await advance()
-  expect(f.reads()).toEqual(['auto', 'auto'])
-  await advance(period + 5)
-  expect(f.reads()).toEqual(['auto', 'auto', 'auto'])
-  f.watcher.dispose()
-  expect(vi.getTimerCount()).toBe(0)
-})
-
-it('retains a verified zero during refresh and does not carry the expired period across its reset', async () => {
-  const before = usage(0, Date.now() + period + 2000)
-  const f = fixture(before)
+it.each(['remove', 'replace', 'dispose'] as const)('rejects an old quota after %s', async (action) => {
   const pending = Promise.withResolvers<AcpAccountUsageView>()
-  f.load(() => pending.promise)
-  f.watcher.visible(true)
-  await advance(period + 30)
-  expect(f.last()).toEqual({ phase: 'reading', view: before })
-  await advance(2000)
-  expect(f.last()?.view).toBeUndefined()
-  expect(f.reads()).toEqual(['auto'])
-  pending.resolve(usage(98))
-  await advance()
-  expect(f.last()?.view?.windows[0]?.remainingPercent).toBe(98)
-})
-
-it('refreshes at an early reset, retaining no invalid number while waiting', async () => {
-  const f = fixture(usage(3, Date.now() + 12500))
-  f.watcher.visible(true)
-  await advance(12490)
-  expect(f.reads()).toEqual([])
-  await advance(20)
-  expect(f.reads()).toEqual(['auto'])
-  expect(f.last()?.view?.windows[0]?.remainingPercent).toBe(66)
-})
-
-it('rejects late results after permissions or the selection change and never broadcasts values', async () => {
-  const f = fixture()
-  const pending = Promise.withResolvers<AcpAccountUsageView>()
-  f.load(() => pending.promise)
-  f.watcher.visible(true)
-  await advance()
-  f.watcher.dispose()
-  pending.resolve(usage(22))
-  await advance()
-  expect(f.events.every((event) => !event.view)).toBe(true)
-  expect(vi.getTimerCount()).toBe(0)
-})
-
-it('does not perform another live read on close, or fetch from the settings view on a timer', async () => {
-  const closed = fixture(empty, 'close')
-  closed.watcher.visible(true)
-  await advance()
-  expect(closed.calls).toEqual(['peek'])
-  expect(closed.last()).toEqual({ phase: 'idle' })
-  closed.watcher.dispose()
-  const details = fixture(empty, 'details')
-  await advance(period + 100)
-  expect(details.reads()).toEqual(['manual'])
-})
-
-it('keeps valid manual details that have never been eligible for an automatic preview', async () => {
-  const partial: AcpAccountUsageView = {
-    ...empty,
-    checkedAt: Date.now(),
-    status: 'partial',
-    reason: 'quota-failed',
-    plan: 'Pro',
+  const read = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValueOnce(view('current'))
+  const controller = createAccountQuotaController(read)
+  controller.syncTargets([target])
+  if (action === 'dispose') {
+    controller.dispose()
+    controller.activate()
   }
-  const f = fixture(empty, 'open')
-  f.load(async () => partial)
-  f.watcher.visible(true)
-  await advance()
-  f.replace(empty)
-  await advance(period + 1)
-  expect(f.calls).toEqual(['peek', 'manual'])
-  expect(f.last()).toEqual({ phase: 'done', view: partial })
+  if (action === 'remove') controller.syncTargets([])
+  controller.syncTargets([{ ...target, configKey: 'two' }])
+  await vi.advanceTimersByTimeAsync(0)
+  pending.resolve(view('retired'))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(controller.getSnapshot().p?.view?.plan).toBe('current')
+  expect(read).toHaveBeenCalledTimes(2)
+  controller.dispose()
+})
+it('expires a verified zero on resume without making another lookup', async () => {
+  const read = vi.fn().mockResolvedValue(view('plan'))
+  const controller = createAccountQuotaController(read)
+  controller.syncTargets([target])
+  await vi.advanceTimersByTimeAsync(0)
+  expect(controller.getSnapshot().p?.view?.windows[0]?.remainingPercent).toBe(0)
+  vi.setSystemTime(Date.now() + 120_000)
+  controller.expire()
+  expect(controller.getSnapshot().p).toEqual({ phase: 'expired', configKey: 'one' })
+  expect(read).toHaveBeenCalledTimes(1)
+  controller.dispose()
+})
+it('does not turn a denied preview into a live query or a background retry', async () => {
+  const read = vi.fn().mockRejectedValue(new Error('no access'))
+  const controller = createAccountQuotaController(read)
+  controller.syncTargets([target])
+  await vi.advanceTimersByTimeAsync(60 * 60_000)
+  expect(controller.getSnapshot().p).toEqual({ phase: 'failed', configKey: 'one' })
+  expect(read).toHaveBeenCalledTimes(1)
+  expect(read).toHaveBeenCalledWith('p', false, true)
+  controller.dispose()
 })
 
-it.each(['open', 'details'] as const)('clears a partial %s result without claiming it timed out', async (mode) => {
-  const f = fixture(empty, mode)
-  f.load(async () => ({ ...empty, checkedAt: Date.now(), status: 'partial', reason: 'quota-failed', plan: 'Pro' }))
-  f.watcher.visible(true)
-  await advance()
-  expect(f.last()?.view?.plan).toBe('Pro')
-  f.replace(empty)
-  f.watcher.focus()
-  await advance()
-  expect(f.last()).toEqual({ phase: 'unverified' })
-  f.watcher.visible(false)
-  f.watcher.visible(true)
-  await advance()
-  expect(f.last()).toEqual({ phase: 'unverified' })
-  expect(f.reads()).toEqual(['manual'])
-  f.replace(usage(0))
-  f.watcher.focus()
-  await advance()
-  expect(f.last()?.view?.windows[0]?.remainingPercent).toBe(0)
+it('opts in to a live Agent only on the explicit refresh button', async () => {
+  const read = vi.fn().mockResolvedValueOnce({ status: 'available', provider: 'codex' }).mockResolvedValue(view('cli'))
+  const controller = createAccountQuotaController(read)
+  controller.syncTargets([target])
+  await vi.advanceTimersByTimeAsync(0)
+  expect(read.mock.calls).toEqual([
+    ['p', false, true],
+    ['p', true],
+  ])
+  controller.refresh(target)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(read.mock.calls[2]).toEqual(['p', true, undefined, undefined, true])
+  controller.dispose()
 })
-
-it('reserves the expiry notice for an elapsed window and clears a lost provider', async () => {
-  const f = fixture(empty, 'details')
-  f.load(async () => usage(0, Date.now() + 500))
-  await advance(501)
-  expect(f.last()).toEqual({ phase: 'expired' })
-  f.replace(empty)
-  f.watcher.focus()
-  await advance()
-  expect(f.last()).toEqual({ phase: 'expired' })
-  f.replace({ ...usage(100), provider: 'codex' })
-  f.watcher.focus()
-  await advance()
-  expect(f.last()).toEqual({ phase: 'failed' })
-  expect(f.reads()).toEqual(['manual'])
-})
-
-it('does not spin or poll billing when usage is unavailable', async () => {
-  const f = fixture()
-  f.load(async () => empty)
-  f.watcher.visible(true)
-  await advance(period - 1)
-  f.watcher.focus()
-  await advance()
-  expect(f.reads()).toEqual(['auto'])
-  expect(f.last()?.view?.windows).toEqual([])
-  await advance(20)
-  expect(f.reads()).toEqual(['auto', 'auto'])
-})
-it.each(['unchanged', 'unavailable'])(
-  'bounds repeated lookups across composers when the automatic reply is %s',
-  async (result) => {
-    const prior = { ...usage(43), checkedAt: Date.now() - period - 1000 }
-    let requests = 0
-    const read = async (_id: string, _refresh: boolean, peek?: boolean) => {
-      if (peek) return prior
-      requests++
-      return result === 'unchanged' ? prior : empty
-    }
-    for (let i = 0; i < 2; i++) {
-      const watcher = watchAccount('shared', 'devin', read, 'mount', () => {})
-      dispose.push(watcher.dispose)
-      watcher.visible(true)
-      await advance(25)
-    }
-    expect(requests).toBe(2)
-    await advance(60_000)
-    expect(requests).toBe(2)
-  },
-)

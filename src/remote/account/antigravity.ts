@@ -133,21 +133,20 @@ export async function readAntigravityAccount(
   }
 
   const usage = await readAccountCli(seam, resolved, 'antigravity', signal)
-  if (!hasStatusLine || usage.plan || !usage.windows.length) return usage
-  // The status line can additionally report the plan on macOS. A missing tier or terminal must
-  // leave the official quota response accessible, including when the terminal provider fails.
+  const hasUsageData = usage.windows.length > 0 || usage.credits != null || usage.plan != null
+  if (
+    !hasStatusLine ||
+    hasUsageData ||
+    usage.signInRequired ||
+    (usage.reason !== undefined && usage.reason !== 'quota-not-reported')
+  )
+    return usage
+  // Only fall back to the macOS status line terminal when headless usage reported neither
+  // a plan nor any quota windows/credits.
   try {
     const wait = AbortSignal.any([signal, AbortSignal.timeout(5_000)])
     const status = await readStatusLine(seam, resolved, wait)
-    // A user can switch accounts between the two commands. Only display a tier together with
-    // the quota from its own terminal, and only when that snapshot covers every reported bucket.
-    if (
-      status.plan &&
-      usage.windows.every(
-        (bucket) => bucket.remainingPercent !== null && status.windows.some((window) => window.key === bucket.key),
-      )
-    )
-      return status
+    if (status.windows.length > 0 || status.credits != null || status.plan != null) return status
     return usage
   } catch {
     signal.throwIfAborted()

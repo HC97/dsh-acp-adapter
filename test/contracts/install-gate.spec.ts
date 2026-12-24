@@ -39,7 +39,7 @@ describe('DSH clean-install gate contracts', () => {
   const adapterRow = `- id: dsh-acp-adapter
   name: '@zaimokuza/dsh-acp-adapter'
   config:
-    devinReviewModel: swe-1-6-fast
+    createAgentSessionTool: true
 `
   const acpPreset = `- id: preset-acp-adapter
   name: '@deepseek-ai/dsh-agent-preset'
@@ -142,11 +142,11 @@ describe('DSH clean-install gate contracts', () => {
     const dump = [
       '- id: agent-loop\n  name: @deepseek-ai/dsh-agent-loop',
       '- id: ui-model-selection\n  name: @deepseek-ai/dsh-client-ui-model-selection',
-      "- id: dsh-acp-adapter\n  name: '@zaimokuza/dsh-acp-adapter'\n  config:\n    devinReviewModel: swe-1-6-fast",
+      "- id: dsh-acp-adapter\n  name: '@zaimokuza/dsh-acp-adapter'\n  config:\n    createAgentSessionTool: true",
     ].join('\n')
     expect(() => assertAcpConfigSentinel(dump)).not.toThrow()
     expect(() =>
-      assertAcpConfigSentinel(dump.replace('devinReviewModel: swe-1-6-fast', 'devinReviewModel: swe-2-high')),
+      assertAcpConfigSentinel(dump.replace('createAgentSessionTool: true', 'createAgentSessionTool: false')),
     ).toThrow(/sentinel was not preserved/)
   })
 
