@@ -56,7 +56,7 @@ async function fixture() {
   mkdirSync(directory, { recursive: true })
   page.on('pageerror', (error) => {
     // Keep the browser frames for intermittent render failures, omitting URL parameters.
-    errors.push((error.stack || error.message).replace(/\?[^\s)]+/g, ''))
+    errors.push((error.stack || error.message).replace(/\?[^\s)]*?(?=:\d+:\d+(?:\s|\)|$)|\s|\)|$)/g, ''))
   })
   host.ctx.on('api-session/error', (sessionId, message) => policyErrors.push({ sessionId, message }))
   let closing: Promise<void> | undefined
@@ -94,6 +94,10 @@ async function fixture() {
     void ready.catch(() => undefined)
     await page.getByRole('button', { name: 'Send message', exact: true }).click()
     const parent = required(host.ctx.agents.get(await ready))
+    // Host settlement can precede navigation and rendering of the native parent.
+    // Start the concurrent children only once the browser shows that conversation.
+    const parentAnswer = page.getByText('POLICY_NATIVE_PARENT_READY', { exact: true }).first()
+    await parentAnswer.waitFor()
     const url = page.url()
     const requireAdapter = createRequire(join(installedAdapterDirectory, 'package.json'))
     const policyEntry = requireAdapter.resolve('@zaimokuza/dsh-acp-adapter/permission-policy')
@@ -160,7 +164,7 @@ async function fixture() {
         ),
       )
     }
-    return { ...host, page, parent, url, spawn, effects, card, save, close, errors, policyErrors }
+    return { ...host, page, parent, parentAnswer, url, spawn, effects, card, save, close, errors, policyErrors }
   } catch (error) {
     await close()
     throw error
@@ -261,7 +265,9 @@ it('isolates concurrent machine decisions while denying unattended fallback acro
     })
     expect(world.effects('manual')).toEqual([])
     expect(await world.card('manual').count()).toBe(0)
+    expect(world.errors).toEqual([])
     await world.page.reload()
+    await world.parentAnswer.waitFor()
     await world.page.locator('[data-composer-input]').first().waitFor()
     expect(world.effects('manual')).toEqual([])
     expect(calls).toHaveLength(4)
