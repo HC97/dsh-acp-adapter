@@ -27,10 +27,12 @@ Choose Devin, Codex, Claude Agent, OpenCode, Antigravity or CodeBuddy in the **D
 | 0.3.0-rc.4    | `@zaimokuza/dsh-acp-adapter@0.3.0-rc.4.13`   |
 | 0.3.0-alpha.1 | `@zaimokuza/dsh-acp-adapter@0.3.0-alpha.1.1` |
 
-**Local candidate** `@zaimokuza/dsh-acp-adapter@0.3.0-rc.4.16` targets DSH `0.3.0-rc.3` or `0.3.0-rc.4`. From the directory containing the tarball, run the following command to install it in the Web profile.
+Starting with `0.4.0-rc.1`, the adapter has its own version sequence. Choose a supported DSH release from the compatibility information. You can still view sessions created with the retired ACP preset. See [legacy profiles and migration](docs/agent-compatibility.en.md#legacy-profiles-and-migration) before resuming them.
+
+**Local candidate** `@zaimokuza/dsh-acp-adapter@0.4.0-rc.1` targets DSH `0.3.0-rc.3` or `0.3.0-rc.4`. From the directory containing the tarball, run the following command to install it in the Web profile.
 
 ```sh
-dsh plugin --profile web add ./zaimokuza-dsh-acp-adapter-0.3.0-rc.4.16.tgz --save-exact
+dsh plugin --profile web add ./zaimokuza-dsh-acp-adapter-0.4.0-rc.1.tgz --save-exact
 ```
 
 **Updating an npm install** Go to **Plugins → Installed → ACP adapter → Versions** and select **Check again**. Expand the list, enable **Show prereleases**, then select **Update** beside the compatible version and confirm. The version list is unavailable for local packages and Git installs.

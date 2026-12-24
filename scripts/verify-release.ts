@@ -7,7 +7,7 @@ import { appendFileSync, readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { DSH_SOURCE_VERSION, isDsh } from './dsh-target.ts'
+import { DSH_COMPAT_RANGE, DSH_SOURCE_VERSION, isDsh } from './dsh-target.ts'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as typeof import('../package.json')
@@ -59,4 +59,5 @@ if (output) {
   appendFileSync(output, `dist-tag=${distTag}\ntarball=${tarball}\n`)
 }
 
+console.log(`[release] DSH build ${DSH_SOURCE_VERSION}, supported ${DSH_COMPAT_RANGE}`)
 console.log(`[release] ${expectedTag} -> npm ${distTag}; tarball=${tarball}`)

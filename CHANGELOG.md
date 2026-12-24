@@ -4,6 +4,20 @@
 
 This log also covers release candidates. Check [GitHub Releases](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter/releases) for published installation commands, dates and package checksums.
 
+## 0.4.0-rc.1
+
+### 中文
+
+- 插件开始独立编号。同一安装包支持 DSH `0.3.0-rc.3` 和 `0.3.0-rc.4`。其他版本仍需单独验证。原独立 ACP 预设的旧会话沿用之前的迁移限制。
+- 统一会话日志读取、工具注册表查询及客户端授权处理。交接草稿更换来源时重新检查授权。
+- 发布前在每个受支持的宿主上安装同一份包，验证 Web、工具隔离、会话恢复和卸载。
+
+### English
+
+- The adapter now has its own version sequence. One package supports DSH `0.3.0-rc.3` and `0.3.0-rc.4`. Other Hosts require separate verification. Existing migration limits for sessions created with the retired ACP preset still apply.
+- Centralized session log reads, tool registry lookups and client access checks. Handoff drafts recheck permissions when the source changes.
+- The release workflow installs the same tarball on every supported Host and checks Web integration, tool isolation, session recovery and removal.
+
 ## 0.3.0-rc.4.16
 
 ### 中文

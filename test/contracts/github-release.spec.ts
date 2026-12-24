@@ -250,6 +250,27 @@ describe('GitHub release publication', () => {
     expect(generated).toContain('original titles are preserved')
   })
 
+  it('offers the same adapter to each installed Host without selecting a different CLI', () => {
+    const range = '0.3.0-rc.3 || 0.3.0-rc.4'
+    const candidate = {
+      ...manifest,
+      version: '0.4.0-rc.1',
+      engines: { dsh: range },
+      devDependencies: { '@deepseek-ai/dsh': '0.3.0-rc.4' },
+    }
+    const notes = renderNotes({
+      tag: 'v0.4.0-rc.1',
+      source: candidate,
+      published: candidate,
+      publishedAt: '2026-12-24',
+      sha,
+      commits: '',
+    })
+    expect(notes).toContain(range)
+    expect(notes).toContain(`dsh plugin --profile web add ${name}@0.4.0-rc.1`)
+    expect(notes).not.toContain('npx')
+  })
+
   it('does not invent host compatibility or suggest installing a development path', () => {
     const legacy = { name, version, devDependencies: { '@deepseek-ai/dsh': 'link:../source' } }
     const notes = renderNotes({
