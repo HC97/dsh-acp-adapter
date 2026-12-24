@@ -298,6 +298,7 @@ async function steeringFixture(
   sidecar: AcpSidecar = durableSidecar as never,
   initialTools?: Parameters<AcpProfileAdapter['stream']>[0]['tools'],
   mcpKey?: () => unknown,
+  initialize?: () => Promise<void>,
 ) {
   const rows: AcpActivityInput[] = []
   const first = user('first'),
@@ -329,6 +330,7 @@ async function steeringFixture(
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: value } })
   const runtime = {
     acpSessionId: 'steering-session',
+    ...(initialize && { initialize }),
     canSteer: true,
     start: async () => undefined,
     close: async () => undefined,
@@ -457,11 +459,21 @@ it('retires a suspended prompt when its admitted tool declarations change', asyn
 })
 
 it.each([false, true])(
-  'checks the captured tool registration identity before steering (replaced: %s)',
+  'checks the registration established at initialization before steering (replaced: %s)',
   async (replaced) => {
-    let registration = {}
+    let registration: object | undefined
     const tools = [{ name: 'present', description: 'Present', parameters: { type: 'object', properties: {} } }]
-    const f = await steeringFixture(true, false, durableSidecar as never, tools, () => registration)
+    const f = await steeringFixture(
+      true,
+      false,
+      durableSidecar as never,
+      tools,
+      () => registration,
+      async () => {
+        registration ??= {}
+      },
+    )
+    expect(registration).toBeDefined()
     f.runtime.steer.mockImplementation(async (_content, onDispatch) => {
       onDispatch?.()
       f.text('continued')

@@ -10,7 +10,6 @@ import {
 import type { AcpAgentConfig, AcpAgentId, AcpConfiguredRuntime } from '../../domain/session/agent-config.ts'
 import { validExecutableCommand } from '../../contract/agent-config.ts'
 import { ACP_SUPPLEMENT_KEYS, type AcpSupplementsConfig } from '../../contract/supplements.ts'
-import { isOpenCodeProjectTool, supportsOpenCodeProjectTools } from '../../contract/opencode-project-tools.ts'
 
 export interface AcpSettings {
   agents: Record<string, AcpAgentConfig>
@@ -76,28 +75,9 @@ function agentConfigOf(id: string, raw: unknown): AcpAgentConfig {
       `dsh-acp settings: agents.${id}.runtime must be one of ${ACP_AGENT_IDS.map((value) => JSON.stringify(value)).join(', ')} (it binds the profile to a specialized runtime)`,
     )
   }
-  const openCodeProjectTools = raw['openCodeProjectTools']
-  if (openCodeProjectTools !== undefined) {
-    if (!Array.isArray(openCodeProjectTools) || !openCodeProjectTools.every(isOpenCodeProjectTool))
-      throw new TypeError(
-        'dsh-acp settings: OpenCode project tools require an absolute directory and an exact tool name',
-      )
-    if (
-      openCodeProjectTools.length > 0 &&
-      !supportsOpenCodeProjectTools(id, {
-        command,
-        args,
-        ...(runtime !== undefined && { runtime: runtime as AcpConfiguredRuntime }),
-      })
-    )
-      throw new TypeError('dsh-acp settings: project tool permissions require a direct opencode acp launcher')
-  }
   return {
     name,
     command,
-    ...(openCodeProjectTools?.length && {
-      openCodeProjectTools: openCodeProjectTools.map(({ directory, tool }) => ({ directory, tool })),
-    }),
     args: [...args] as string[],
     env: { ...env } as Record<string, string>,
     ...(loginHint === undefined ? {} : { loginHint }),
@@ -185,7 +165,6 @@ const AgentSchema = z.object({
   env: z.dict(z.string()).default({}),
   loginHint: z.string(),
   catalogId: z.string(),
-  openCodeProjectTools: z.union([z.array(z.object({ directory: z.string().required(), tool: z.string().required() }))]),
   // The business validator accepts active identities and one retained retirement marker.
   // Do not expose the retired marker as a selectable runtime in a native enum.
   runtime: z.string(),

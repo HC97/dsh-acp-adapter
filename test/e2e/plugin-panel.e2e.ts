@@ -136,7 +136,7 @@ it('schedules and cancels lossless local storage maintenance in the plugin detai
         const title = panel.querySelector('summary > span')!.getBoundingClientRect()
         const help = panel.querySelector('section > p')!.getBoundingClientRect()
         const usage = panel.querySelector('section span[role="status"]')!.getBoundingClientRect()
-        const action = panel.querySelector('section button')!.getBoundingClientRect()
+        const action = panel.querySelector('section')!.querySelector('button')!.getBoundingClientRect()
         return {
           left: title.left,
           description: help.left,
@@ -171,62 +171,6 @@ it('schedules and cancels lossless local storage maintenance in the plugin detai
     await host.close()
   }
 }, 120_000)
-
-it('edits and removes exact OpenCode project tool permissions in native settings', async () => {
-  const host = await launchAdapterWorld()
-  let browser: TestBrowser | undefined
-  try {
-    // The editor only needs a launch shape. A missing executable keeps this scenario offline.
-    const profile = { name: 'OpenCode', command: join(host.workspaceCwd, 'opencode'), args: ['acp'], env: {} }
-    await host.ctx.settings.replace('dsh-acp-adapter', { agents: { work: profile } })
-    browser = await launchBrowser({ headless: true })
-    const page = await newEnglishPage(browser)
-    await page.goto(host.authenticatedUrl)
-    const detail = await openAcpPluginDetail(page)
-    const open = async () => {
-      await manageAgent(detail, 'Edit')
-      await detail.getByText(en.openCodeProjectPermissions, { exact: true }).click()
-    }
-    const readSettings = () => host.ctx.settings.describe().find((row) => row.ns === 'dsh-acp-adapter')?.value
-    const rowOne = detail.getByLabel('DSH MCP tool name (rule 1)', { exact: true })
-    await open()
-    await detail.getByText(/OpenCode keeps its native permissions/).waitFor()
-    expect(await rowOne.count()).toBe(0)
-    await detail.getByRole('button', { name: en.addOpenCodeProjectTool }).click()
-    await detail.getByLabel('Project directory (rule 1)', { exact: true }).fill(host.workspaceCwd)
-    await rowOne.fill('todo*')
-    await detail.getByText(en.errorOpenCodeProjectTool, { exact: true }).waitFor()
-    await rowOne.fill('todo_write')
-    await detail.getByRole('button', { name: en.addOpenCodeProjectTool }).click()
-    const other = join(host.workspaceCwd, 'other')
-    await detail.getByLabel('Project directory (rule 2)', { exact: true }).fill(other)
-    await detail.getByLabel('DSH MCP tool name (rule 2)', { exact: true }).fill('grep')
-    const evidence = join(root, '.local/plugin-panel')
-    mkdirSync(evidence, { recursive: true })
-    await page.screenshot({ path: join(evidence, 'opencode-project-tools.png'), animations: 'disabled' })
-    await detail.getByRole('button', { name: 'Save', exact: true }).click()
-    await expect.poll(readSettings).toMatchObject({
-      agents: {
-        work: {
-          openCodeProjectTools: [
-            { directory: host.workspaceCwd, tool: 'todo_write' },
-            { directory: other, tool: 'grep' },
-          ],
-        },
-      },
-    })
-    await open()
-    expect(await rowOne.inputValue()).toBe('todo_write')
-    await detail.getByRole('button', { name: 'Remove rule 1', exact: true }).click()
-    expect(await rowOne.inputValue()).toBe('grep')
-    await detail.getByRole('button', { name: 'Remove rule 1', exact: true }).click()
-    await detail.getByRole('button', { name: 'Save', exact: true }).click()
-    await expect.poll(readSettings).not.toHaveProperty('agents.work.openCodeProjectTools')
-  } finally {
-    await browser?.close()
-    await host.close()
-  }
-})
 
 it('hosts ACP configuration on the native bundle detail page', async () => {
   const host = await launchAdapterWorld()
@@ -466,7 +410,7 @@ it('ignores stale bound-session counts after cancelling, switching agents, and u
     const detail = await openAcpPluginDetail(page)
     const devin = detail.locator('[data-dsh-acp-agent="devin"]')
     const codex = detail.locator('[data-dsh-acp-agent="codex"]')
-    await detail.getByRole('button', { name: 'Check all Agents', exact: true }).waitFor()
+    expect(await detail.getByRole('button', { name: 'Check all Agents', exact: true }).count()).toBe(0)
 
     await manageAgent(devin, 'Delete')
     await expect.poll(() => pending.length).toBe(1)

@@ -2,7 +2,7 @@
 
 [简体中文](policy-plugins.md)
 
-For Agent modes and project grants, see [session permissions](permission-policy.en.md).
+For Agent modes, see [session permissions](permission-policy.en.md).
 
 Select a Host-local event by request type. Each `session/request_permission` enters at most one of the first two chains. A rule can subscribe to both.
 

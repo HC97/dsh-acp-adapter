@@ -270,12 +270,12 @@ describe('ACP host supplements controller and UI', () => {
     expect(allText(tree)).not.toContain(en.delegatedNativeMode)
   })
 
-  it('omits OpenCode project permissions UI and uses Codex placeholders in AgentForm', () => {
+  it('uses Codex placeholders when editing a generic Agent', () => {
     const t = (key: keyof typeof en, params?: Record<string, string | number>) =>
       en[key].replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name] ?? ''))
-    const draft = draftFromAgent('opencode', {
-      name: 'OpenCode',
-      command: 'opencode',
+    const draft = draftFromAgent('custom', {
+      name: 'Custom',
+      command: 'custom',
       args: ['acp'],
       env: {},
     })
@@ -283,7 +283,7 @@ describe('ACP host supplements controller and UI', () => {
       AgentForm({
         t,
         initial: draft,
-        editingId: 'opencode',
+        editingId: 'custom',
         agents: {},
         readOnly: false,
         panel: makeWire(),
@@ -297,7 +297,6 @@ describe('ACP host supplements controller and UI', () => {
     expect(placeholders).toContain('Codex')
     expect(placeholders).toContain('codex-acp')
     expect(placeholders).not.toContain('Devin')
-    expect(allText(tree)).not.toContain(en.openCodeProjectPermissions)
   })
 
   it('narrows AgentCatalogMenu strictly to Codex + Google Antigravity + Manual Add and opens editor when already added', () => {

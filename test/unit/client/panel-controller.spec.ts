@@ -20,7 +20,7 @@ function deferred<T>() {
 it.each([
   ['LANG', 'zh_CN.UTF-8'],
   ['API_KEY', 'rotated'],
-])('rechecks an edited %s while preserving OpenCode project tools', async (key, value) => {
+])('rechecks the connection after changing %s and preserves the remaining fields', async (key, value) => {
   const health = vi.fn().mockResolvedValue({ ok: true, value: view([row('work', 'new')]) })
   const { controller, publishAgent, mutate } = panel(health)
   const profile = {
@@ -28,7 +28,6 @@ it.each([
     command: 'opencode',
     args: ['acp'],
     env: { LANG: 'en_US.UTF-8', API_KEY: 'previous' },
-    openCodeProjectTools: [{ directory: '/projects/demo', tool: 'todo_write' }],
   }
   publishAgent('work', profile)
   const edited = { ...profile, env: { ...profile.env, [key]: value } }

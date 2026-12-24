@@ -470,6 +470,36 @@ it('delivers the current projection and bridge once per confirmed connection, in
   expect((await send('after refusal', skills)).text).not.toContain('bridge-B')
 })
 
+it('does not inject into a running prompt after the MCP lease is revoked', async () => {
+  const lifetime = new AbortController()
+  const runtime = await fixture(
+    false,
+    undefined,
+    {
+      signal: lifetime.signal,
+      servers: [],
+      beginPrompt() {},
+      endPrompt() {},
+      close: async () => {},
+    },
+    true,
+  )
+  const held = Promise.withResolvers<void>()
+  const active = runtime.prompt([{ type: 'text', text: 'hold for steering' }], () => held.resolve())
+  try {
+    await held.promise
+    expect(runtime.canSteer).toBe(true)
+    lifetime.abort()
+    const dispatched = vi.fn()
+    expect(await runtime.steer([{ type: 'text', text: 'late' }], dispatched)).toBe('promptRequired')
+    expect(dispatched).not.toHaveBeenCalled()
+  } finally {
+    const settled = Promise.allSettled([active])
+    await runtime.close()
+    await settled
+  }
+})
+
 it('keeps the injected projection when the original prompt completes after the steering acknowledgment', async () => {
   const runtime = await fixture(false, undefined, undefined, true)
   const held = Promise.withResolvers<void>()

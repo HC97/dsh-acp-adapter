@@ -1,4 +1,3 @@
-import type { RenderFactorySlot } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { AgentDraft } from '../data/logic.ts'
 import type { AcpLocaleKey } from './locales.ts'
 import type { AcpPanelSnapshot } from '../data/stores/panel-store.ts'
@@ -38,12 +37,6 @@ export interface AcpSectionWire {
    * 得（RPC 失败/畸形），提示影响未知并提供重试。
    */
   countBoundSessions(id: string): Promise<number | undefined>
-}
-
-/** Injected props of the section; Partial because the renderer erases the share boundary. */
-export type DirectoryPicker = {
-  render: RenderFactorySlot
-  factory: 'directory.browser.web' | 'directory.browser.native'
 }
 
 export interface InputEvent {

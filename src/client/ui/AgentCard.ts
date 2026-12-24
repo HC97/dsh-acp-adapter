@@ -10,7 +10,7 @@ import css from './AcpSection.module.css'
 
 import { AgentForm } from './AgentForm.ts'
 import { healthDiagnostic, stateText } from './agent-health-diagnostics.ts'
-import type { AcpSectionWire, AcpTranslate, DirectoryPicker } from './agent-settings-types.ts'
+import type { AcpSectionWire, AcpTranslate } from './agent-settings-types.ts'
 
 /** 一个已配置 Agent：默认只展示名称、可操作状态和管理动作。 */
 export function AgentCard(props: {
@@ -24,7 +24,6 @@ export function AgentCard(props: {
   editorOpen: boolean
   agents: Record<string, AcpAgentConfig>
   panel: AcpSectionWire
-  picker?: DirectoryPicker | undefined
   onEdit(): void
   onCheck(): void
   onDeleted(id: string): void
@@ -195,7 +194,6 @@ export function AgentCard(props: {
   if (props.editing) {
     children.push(
       h(AgentForm, {
-        picker: props.picker,
         key: `edit-${id}-${props.editorKey}`,
         t,
         initial: draftFromAgent(id, config),

@@ -1,6 +1,6 @@
 # ACP 会话权限
 
-[English](permission-policy.en.md) · [团队](#团队范围与后台运行) · [会话交接](#会话工具) · [项目授权](#opencode-项目工具授权) · [组织策略](policy-plugins.md)
+[English](permission-policy.en.md) · [团队](#团队范围与后台运行) · [会话交接](#会话工具) · [组织策略](policy-plugins.md)
 
 **需要人工确认时**，请检查 Agent 的询问规则和 DSH 的审批设置。Agent 直接执行自带工具时，DSH 可能收不到审批请求。
 
@@ -45,20 +45,6 @@ DSH 默认使用 `ask`。`never` 会直接拒绝需要原生审批的请求。`d
 ## 本机文件与 DSH 工具
 
 本机文件分流只改变通过 DSH MCP 公布的工具目录。Agent 原生读写受 Agent 规则管理，DSH 的工具中间件只处理发送给 DSH 的调用。要求在 DSH 观察、快照或审查所有文件操作的项目应使用相应的 DSH 文件入口，并在 Agent 端配置组织所需的限制。此功能不会在 Agent 权限文件中添加规则。
-
-## OpenCode 项目工具授权
-
-如使用 Windows 上的 `@opencode/cli`，可填写 npm 启动器 `opencode.cmd` 和参数 `acp`，或指定实际 `bin/opencode.exe` 的完整路径。
-
-1. 在插件详情编辑本机 OpenCode 配置，展开 **OpenCode 项目工具授权**。
-2. 选择本机项目的绝对目录，填写 DSH MCP 工具原名，例如 `todo_write`，保存。授权只针对该目录和工具。移除该行并保存即可撤销。
-3. 使用直启的 `opencode acp` 和 Build 模式。插件以私有临时配置和合成请求核验 CLI 的权限行为，不调用模型。业务进程核对相同发行文件后才为本次连接生成规则。
-
-已有 Ask、Deny 规则优先。Build 可能已默认放行某些操作。只有本来需要询问且没有其他规则匹配时，项目授权才会减少询问。DSH 仍检查参数与执行权限。
-
-支持指定主机或动态解析主机的文件工具继续由 DSH 处理，不能按名称授权或分流到本机。选择主机本身仍按 DSH 规则审批。
-
-规则保存在 DSH 的 Agent 配置中，由 OpenCode 通过进程私有配置读取。原 OpenCode 配置文件保持不变。Windows 上请使用该账户专用的临时目录。SSH、不同目录、其他模式、无法安全合并的内联配置或无法核实的 CLI、连接、服务和工具均不适用项目授权。
 
 ## Antigravity 的项目命令授权
 

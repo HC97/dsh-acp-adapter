@@ -1024,25 +1024,3 @@ describe('catalog identity survives profile customization', () => {
     expect(effectiveRuntimeOf('my-custom', copiedKnownCatalog)).toBeUndefined()
   })
 })
-
-it('keeps project tool grants editable when a launcher changes and removes the last rule on save', () => {
-  const base = { name: 'OpenCode', command: 'opencode', args: ['acp'], env: {} }
-  const rows = [
-    { directory: '/project', tool: 'todo_write' },
-    { directory: '/other', tool: 'grep' },
-  ]
-  const draft = draftFromAgent('oc', { ...base, openCodeProjectTools: rows })
-  const validate = (patch: Partial<typeof draft>) => validateAgentDraft({ ...draft, ...patch }, {}, 'oc')
-  expect(validate({}).config).toMatchObject({ openCodeProjectTools: rows })
-  expect(validate({ command: 'custom-wrapper' }).openCodeProjectTools?.key).toBe('errorOpenCodeProjectLauncher')
-  expect(validate({ openCodeProjectTools: [{ directory: '/project', tool: 'a*' }] }).openCodeProjectTools?.key).toBe(
-    'errorOpenCodeProjectTool',
-  )
-  expect(validate({ openCodeProjectTools: [rows[0]!, { directory: '.', tool: 'grep' }] }).openCodeProjectTools).toEqual(
-    {
-      key: 'errorOpenCodeProjectDirectory',
-      params: { row: 2 },
-    },
-  )
-  expect(validate({ command: 'opencode', openCodeProjectTools: [] }).config).toEqual(base)
-})

@@ -18,14 +18,13 @@ import LocalSubprocess from '@deepseek-ai/dsh-subprocess-local'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import * as FileTools from '@deepseek-ai/dsh-tool-fs'
 import * as SearchTools from '@deepseek-ai/dsh-tool-fs-search'
-import * as TodoTool from '@deepseek-ai/dsh-tool-todo'
 import * as NativeRoot from '@deepseek-ai/dsh-tool-registry-native'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import WorkingDirectory from '@deepseek-ai/dsh-working-directory'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { afterEach, expect, it } from 'vitest'
-import { createFixtureToolBridge, createFixtureToolBridgeKey } from '../../support/fixture-tool-lease.ts'
+import { createFixtureToolBridge } from '../../support/fixture-tool-lease.ts'
 import { AcpSessionFacts } from '../../../src/host/composition/session-facts.ts'
 
 const cleanup: Array<() => Promise<unknown>> = []
@@ -78,19 +77,12 @@ async function localHost(Filesystem = OfficialLocalFileSystem, Subprocess = Loca
   })
   let step = capture()
   const readStep = () => step
-  let projectTools: string[] = []
-  const readProjectTools = () => projectTools
-  const key = createFixtureToolBridgeKey(readStep)
   return {
     ctx,
     agent,
-    setProjectTools: (names: string[]) => {
-      projectTools = names
-    },
     refresh: () => {
       step = capture()
     },
-    key: () => key(ctx, agent.id, step.toolStep.declarations, undefined, readProjectTools),
     async open(wireProfile?: string) {
       const lease = (await createFixtureToolBridge(
         ctx,
@@ -99,8 +91,6 @@ async function localHost(Filesystem = OfficialLocalFileSystem, Subprocess = Loca
         wireProfile,
         step.toolStep.declarations,
         readStep,
-        undefined,
-        readProjectTools,
       ))!
       cleanup.push(() => lease.close())
       const server = lease.servers[0]!
@@ -237,10 +227,8 @@ it('checks patch syntax through the official switch view without making host too
   const wrapped = f.ctx.tools.get('apply_patch', f.agent)!
   expect(wrapped.origin?.name).toBe('apply_patch')
   expect(wrapped.resolveHost).toBeTypeOf('function')
-  f.setProjectTools(['apply_patch'])
   const current = await f.open()
   expect(await current.list()).toContain('apply_patch')
-  expect(current.lease.openCodeProjectToolNames).toBeUndefined()
   const { run, malformed } = await patchApproval(undefined, f)
   const invalid = {
     prompts: 0,
@@ -380,55 +368,3 @@ it('checks scoped DSH file tools but leaves an Agent override with the same name
   const scoped = await f.open()
   expect(scoped.lease.invalidPatchFeedback?.(raw)?.text).toContain("Expected '*** End Patch'")
 })
-
-it('revokes a removed project grant on its own lease while preserving other tools', async () => {
-  const f = await localHost()
-  const defaultKey = f.key()
-  f.setProjectTools(['read', 'missing'])
-  expect(f.key()).not.toEqual(defaultKey)
-  const current = await f.open()
-  expect(current.lease.openCodeProjectToolNames?.()).toEqual(['read'])
-  f.setProjectTools([])
-  expect(current.lease.openCodeProjectToolNames?.()).toEqual([])
-  expect(current.lease.needsRefresh?.()).toBe(true)
-  expect(await current.list()).not.toContain('read')
-  expect(await current.list()).toContain('grep')
-  expect((await current.client.callTool({ name: 'read', arguments: { file_path: 'package.json' } })).isError).toBe(true)
-  const refreshed = await f.open()
-  expect(refreshed.lease.openCodeProjectToolNames).toBeUndefined()
-  expect(await refreshed.list()).toContain('read')
-})
-
-it.each(['host', 'environment'])(
-  'withdraws the local project grant when %s changes with the same local cwd',
-  async (key) => {
-    const f = await localHost()
-    await f.ctx.plugin(TodoTool, { allowParallelInProgress: false })
-    f.refresh()
-    f.setProjectTools(['todo_write'])
-    const localKey = f.key()
-    const local = await f.open()
-    expect(local.lease.openCodeProjectToolNames?.()).toEqual(['todo_write'])
-
-    const cwd = process.cwd()
-    const remote = { cwd, [key]: { id: 'offline-build', cwd: '/build' } }
-    f.agent.session.append('workspace-root/change', remote)
-    expect(f.ctx.workingDirectory.get(f.agent.session)).toBe(cwd)
-    expect(f.key()).not.toEqual(localKey)
-    expect(local.lease.openCodeProjectToolNames?.()).toEqual([])
-    expect(local.lease.needsRefresh?.()).toBe(true)
-    expect(await local.list()).not.toContain('todo_write')
-    const call = { name: 'todo_write', arguments: { todos: [{ content: 'Check status', status: 'pending' }] } }
-    expect((await local.client.callTool(call)).isError).toBe(true)
-    const fresh = await f.open()
-    expect(fresh.lease.openCodeProjectToolNames).toBeUndefined()
-    expect(await fresh.list()).toContain('todo_write')
-    expect((await fresh.client.callTool(call)).isError).not.toBe(true)
-    expect((await f.agent.session.readEvents()).filter((event) => event.type === 'todo/write')).toHaveLength(1)
-
-    f.agent.session.append('workspace-root/change', { cwd })
-    expect(f.key()).toEqual(localKey)
-    expect(local.lease.openCodeProjectToolNames?.()).toEqual([])
-    expect((await f.open()).lease.openCodeProjectToolNames?.()).toEqual(['todo_write'])
-  },
-)

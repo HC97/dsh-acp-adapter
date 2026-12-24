@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { windowsOpenCodeExecutable } from '../../../src/runtime/process/windows-npm-launch.ts'
 import { accountUsageLinks } from '../../../src/contract/account-usage.ts'
-import { supportsOpenCodeProjectTools } from '../../../src/contract/opencode-project-tools.ts'
 
 const roots: string[] = []
 afterEach(async () => {
@@ -86,12 +85,9 @@ it('keeps a remote command in its own execution environment', async () => {
   expect(f.seam.resolveExecutable).not.toHaveBeenCalled()
 })
 
-it('recognizes the Windows profile for billing and project settings', () => {
+it('recognizes the Windows profile for billing', () => {
   const config = { name: 'OpenCode', command: 'C:\\OpenCode CLI\\opencode.cmd', args: ['acp'], env: {} }
   expect(accountUsageLinks('custom', config, 'opencode/model')).toMatchObject([
     { url: 'https://opencode.ai/docs/console/billing/' },
   ])
-  expect(supportsOpenCodeProjectTools('custom', config)).toBe(true)
-  expect(supportsOpenCodeProjectTools('custom', { ...config, args: ['acp', 'other'] })).toBe(false)
-  expect(supportsOpenCodeProjectTools('custom', config, false)).toBe(false)
 })

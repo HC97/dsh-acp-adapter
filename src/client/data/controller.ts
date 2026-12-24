@@ -242,14 +242,7 @@ export class AcpPanelController {
     }
     const id = draft.id.trim()
     const previous = editingId === undefined ? undefined : agents[editingId]
-    const { args, openCodeProjectTools, ...profile } = validation.config
-    const value = {
-      ...profile,
-      args: [...args],
-      ...(openCodeProjectTools && {
-        openCodeProjectTools: openCodeProjectTools.map(({ directory, tool }) => ({ directory, tool })),
-      }),
-    }
+    const value = { ...validation.config, args: [...validation.config.args] }
     const ops: AcpSettingsOp[] =
       editingId !== undefined && editingId !== id
         ? [

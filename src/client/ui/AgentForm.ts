@@ -7,7 +7,7 @@ import { catalogEntryOf, catalogInstallUrl } from '../data/catalog.ts'
 import type { AcpAgentConfig, AgentDraft, DraftError } from '../data/logic.ts'
 import { profileIcon } from './AgentIcon.ts'
 import css from './AcpSection.module.css'
-import type { AcpSectionWire, AcpTranslate, DirectoryPicker, InputEvent } from './agent-settings-types.ts'
+import type { AcpSectionWire, AcpTranslate, InputEvent } from './agent-settings-types.ts'
 
 /** The add/edit editor card: staged text fields validated live, saved through the controller. */
 export function AgentForm(props: {
@@ -18,7 +18,6 @@ export function AgentForm(props: {
   agents: Record<string, AcpAgentConfig>
   readOnly: boolean
   panel: AcpSectionWire
-  picker?: DirectoryPicker | undefined
   editorKey: number
   onClose(key: number, changed: boolean): void
   /** singleton 冲突的出口：打开占用该 runtime 的已有 profile 的编辑器。 */

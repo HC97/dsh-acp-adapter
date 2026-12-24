@@ -1,10 +1,5 @@
 /** Browser-safe profile contract and identity rules. */
 import { ACP_CONFIG_IDENTIFIER_MAX } from './config-options.ts'
-/** One user-selected DSH tool in one local project's directory. */
-export interface OpenCodeProjectTool {
-  readonly directory: string
-  readonly tool: string
-}
 /**
  * Settings namespace storing the ACP agent list.
  * 当前设置区段与包名一致。旧 `dsh-acp` settings 由
@@ -64,8 +59,6 @@ export interface AcpStubAgentConfig {
   runtime?: AcpConfiguredRuntime
   /** Registry identity for display metadata only; never grants runtime behavior. */
   catalogId?: string
-  /** DSH tools explicitly allowed for the listed local OpenCode projects. */
-  openCodeProjectTools?: readonly OpenCodeProjectTool[]
 }
 
 /** One ACP agent's stored configuration (the `dsh-acp-adapter` settings per-id value). */

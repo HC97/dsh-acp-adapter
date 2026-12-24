@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
-import { LlmError, type GenerateOptions, type StreamChunk, type ToolSchema } from '@deepseek-ai/dsh-llm'
+import { LlmError, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { SessionLike } from '../../domain/session/current-step-admission.ts'
 import type { ConfirmedNamedModelSwitch } from './named-model-compaction.ts'
 import type { ProfileGeneration } from './profile-models.ts'
@@ -29,7 +29,6 @@ export interface HandoffOwner {
   stream: StreamHandoff
   generation: ProfileGeneration | undefined
   options: GenerateOptions
-  toolDirectoryKey: unknown
   waitingForLaunchControls?: boolean
   off?: () => void
 }
@@ -133,7 +132,6 @@ interface StreamHost {
     offset: number,
     confirmedSwitch?: ConfirmedNamedModelSwitch,
   ): AsyncIterable<StreamChunk>
-  mcpKey: ((sessionId: string, schemas?: readonly ToolSchema[]) => unknown) | undefined
   log: ((message: string) => void) | undefined
 }
 
@@ -193,15 +191,12 @@ export class ProfileStreamDispatch {
     if (owner !== undefined) {
       if (!owner.stream.suspended)
         throw LlmError.fromFailure({ message: 'ACP stream is already active', code: 'ACP_PROMPT_ALREADY_ACTIVE' })
-      const sameToolDirectory =
-        isDeepStrictEqual(owner.options.tools, options.tools) &&
-        owner.toolDirectoryKey === this.host.mcpKey?.(key, options.tools)
       const compatible =
         owner.generation === generation &&
         owner.options.provider === options.provider &&
         owner.options.model === options.model &&
         owner.options.reasoningEffort === options.reasoningEffort &&
-        sameToolDirectory &&
+        isDeepStrictEqual(owner.options.tools, options.tools) &&
         owner.options.signal?.aborted !== true &&
         options.signal?.aborted !== true &&
         options.purpose === undefined
@@ -232,15 +227,12 @@ export class ProfileStreamDispatch {
     assertOwner()
     if (owner === undefined) {
       const stream = new StreamHandoff()
-      // Capture admission identity now: resolving both keys after a reload
-      // would compare the new registrations to themselves and permit stale steering.
       owner = {
         sessionIdentity,
         stream,
         generation,
         options,
         waitingForLaunchControls: true,
-        toolDirectoryKey: this.host.mcpKey?.(key, options.tools),
       }
       const indices = new Map<number, number>()
       for (const chunk of carry) {

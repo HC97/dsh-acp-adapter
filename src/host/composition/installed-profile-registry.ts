@@ -4,7 +4,6 @@
 import type * as acp from '@agentclientprotocol/sdk'
 import { ACP_SUPPORT_EXPORT_ROW_LIMIT } from '../../contract/diagnostics.ts'
 import { resolveAcpSupplements } from '../../contract/supplements.ts'
-import { openCodeProjectToolSelection } from './opencode-project-selection.ts'
 import { supportsFork } from '../../protocol/v1/connection.ts'
 import {
   extractSkillCatalogNamesFromMessages,
@@ -909,12 +908,6 @@ export async function installInstalledProfileRegistry(
         if (agentConfig === undefined) continue
         let routeAdapter = profileAdapters.get(id)
         if (routeAdapter === undefined) {
-          const sessionCwd = (sessionId: string) => {
-            const session = sessionStore?.get(sessionId)
-            return session && ctx.get('workingDirectory', false)?.get(session)
-          }
-          const projectTools = (sessionId: string) =>
-            openCodeProjectToolSelection(id, activeAgents[id], subprocess, sessionCwd(sessionId))
           const readSupplementPolicy = (
             capabilities?: acp.AgentCapabilities,
             sessionId?: string,
@@ -1012,24 +1005,11 @@ export async function installInstalledProfileRegistry(
             log: (message, fields) => log.warn(message, fields ?? { operation: 'claude-draft-subagent-capability' }),
             terminalJobs: (sessionId) => resolveTerminalJobs(ctx, sessionId),
             createMcpLease: (sessionId, capabilities, wireProfile, schemas) =>
-              createDshToolBridge(
-                ctx,
-                sessionId,
-                capabilities,
-                wireProfile,
-                schemas,
-                readToolAdmission,
-                () => readSupplementPolicy(capabilities, sessionId, schemas),
-                () => projectTools(sessionId),
+              createDshToolBridge(ctx, sessionId, capabilities, wireProfile, schemas, readToolAdmission, () =>
+                readSupplementPolicy(capabilities, sessionId, schemas),
               ),
             mcpKey: (sessionId, schemas, capabilities) =>
-              toolBridgeKey(
-                ctx,
-                sessionId,
-                schemas,
-                () => readSupplementPolicy(capabilities, sessionId, schemas),
-                () => projectTools(sessionId),
-              ),
+              toolBridgeKey(ctx, sessionId, schemas, () => readSupplementPolicy(capabilities, sessionId, schemas)),
             controlsChanged,
             hostRoot: ctx[Context.root],
             continuity,

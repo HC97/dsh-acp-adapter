@@ -8,7 +8,6 @@
 /// <reference types="node" />
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
-import { isOpenCodePeer } from '../../agents/opencode.ts'
 import { codexElicitationPolicyAvailable } from '../../agents/codex.ts'
 import { codexOnceApproval } from '../../domain/policy/elicitation.ts'
 import {
@@ -25,7 +24,6 @@ import { CodexForkReplay } from './codex-fork-replay.ts'
 import { isCodexMessageForkPeer } from '../../agents/codex.ts'
 import { AcpClientConnection, supportsFork } from '../../protocol/v1/connection.ts'
 import type { AcpConnectionSpec, AcpSpawnPlanView } from '../process/types.ts'
-import type { OpenCodeProjectPermissionLease } from '../process/opencode-project-permissions.ts'
 import type { SubprocessSeam } from '../process/subprocess.ts'
 import type { AgyPreToolUseInput, AgyPreToolUseReply } from '../process/agy-pre-tool-use.ts'
 import { AgyPreToolCalls } from './agy-pre-tool.ts'
@@ -93,7 +91,6 @@ export interface AcpRuntimeLaunch {
   readonly argv: readonly string[]
   readonly env: Record<string, string>
   readonly spawnPlan: AcpSpawnPlanView
-  readonly openCodeProjectPermissions?: OpenCodeProjectPermissionLease
   /** Release per-process customizations. Concurrent shutdown paths share the same result. */
   readonly close?: () => Promise<void>
 }
@@ -616,7 +613,9 @@ export class AcpSessionRuntime {
     onDispatch?: () => void,
     projection?: AcpPromptProjection,
   ): Promise<'injected' | 'promptRequired'> {
-    if (!this.canSteer || !this.promptActive || this.sessionId === undefined) return 'promptRequired'
+    // Input preparation can outlive the connection's tool registration or lease.
+    if (!this.canSteer || !this.promptActive || this.sessionId === undefined || this.connectionNeedsRefresh())
+      return 'promptRequired'
     const candidate = this.beginModelProjection(content, projection)
     const result = await this.connection!.steer(this.sessionId, candidate.content, onDispatch)
     if (result === 'injected') candidate.confirm()
@@ -1777,31 +1776,6 @@ export class AcpSessionRuntime {
       setupSignal.throwIfAborted()
       this.mcpKey = this.options.mcpKey?.(connection.agentCapabilities)
       this.mcpLease = await this.options.createMcpLease?.(connection.agentCapabilities)
-      const permissions = launch.openCodeProjectPermissions
-      const bridge = this.mcpLease
-      if (permissions && bridge && isOpenCodePeer(connection.agentInfo?.name)) {
-        // This connection binds its new private lease once. Failed publication
-        // leaves it unbound. Keep the plugin entry available for native lazy
-        // loading until the normal process-close hook releases the workspace.
-        try {
-          const [server] = bridge.servers
-          const tools = bridge.openCodeProjectToolNames?.()
-          if (
-            bridge.servers.length === 1 &&
-            server &&
-            'type' in server &&
-            server.type === 'http' &&
-            !server.headers.length &&
-            tools?.length
-          ) {
-            await permissions.bind({ serverName: server.name, url: server.url, tools })
-          }
-        } catch {
-          processWarningReporter(this.options.onProcessWarn)(
-            'OpenCode project tool permissions unavailable. Continuing with native permissions.',
-          )
-        }
-      }
       setupSignal.throwIfAborted()
       this.connection = connection
       this.connectionAbort = connectionAbort

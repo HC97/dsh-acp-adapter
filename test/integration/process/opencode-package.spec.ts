@@ -1,18 +1,17 @@
-import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { expect, it } from 'vitest'
 import { prepareAgentLaunch } from '../../../src/host/composition/agent-launch.ts'
-import { openCodeProjectToolSelection } from '../../../src/host/composition/opencode-project-selection.ts'
 import { createNativeProfileProbe } from '../../../src/host/composition/profile-models.ts'
 import { AcpSessionRuntime } from '../../../src/runtime/session/session-runtime.ts'
 import { sharedTestSubprocess } from '../../fixtures/subprocess-seam-testing.ts'
 
 // The ordinary Windows job installs the official npm package. A local direct release binary can
-// exercise the same ACP, private probe and lease paths without a Windows npm shim.
+// exercise the same ACP initialization without a Windows npm shim.
 const command = process.env.DSH_TEST_OPENCODE_PACKAGE_COMMAND
 it.runIf(command)(
-  'uses the installed OpenCode for model discovery and the exact project tool lease',
+  'uses the installed OpenCode for model discovery and ACP initialization',
   async () => {
     if (process.platform === 'win32') expect(basename(command!).toLowerCase()).toBe('opencode.cmd')
     const root = await realpath(await mkdtemp(join(tmpdir(), 'dsh opencode cli ')))
@@ -34,10 +33,6 @@ it.runIf(command)(
       command: command!,
       args: ['acp'],
       env,
-      openCodeProjectTools: [
-        { directory: project, tool: 'todo_write' },
-        { directory: root, tool: 'read' },
-      ],
     }
     let runtime: AcpSessionRuntime | undefined
     try {
@@ -54,16 +49,11 @@ it.runIf(command)(
         kind: 'ok',
         agentInfo: { name: 'OpenCode', version: '2.4.5' },
       })
-      const selected = openCodeProjectToolSelection('package', profile, host, project)
-      expect(selected).toEqual(['todo_write'])
-      const serverName = 'dshteam_0123456789abcdef'
       const signal = AbortSignal.timeout(60_000)
-      let leaseFile: string | undefined
-      const expectedBinary = await realpath(
+      const expectedBinary =
         process.platform === 'win32'
-          ? join(dirname(command!), '..', '@opencode', 'cli', 'bin', 'opencode.exe')
-          : command!,
-      )
+          ? await realpath(join(dirname(command!), '..', '@opencode', 'cli', 'bin', 'opencode.exe'))
+          : command!
       runtime = new AcpSessionRuntime({
         profileId: 'package',
         config: profile,
@@ -73,31 +63,14 @@ it.runIf(command)(
           const launch = await prepareAgentLaunch(undefined, profile, undefined, {
             subprocess,
             signal,
-            projectDirectory: project,
           })
-          expect(
-            launch.openCodeProjectPermissions,
-            'the installed CLI passed the native permission probe',
-          ).toBeDefined()
           expect(launch.spawnPlan.argv).toEqual([expectedBinary, 'acp'])
-          leaseFile = JSON.parse(launch.spawnPlan.env.OPENCODE_CONFIG_CONTENT!).plugins.at(-1).options.file
+          expect(launch.spawnPlan.env).toEqual(launch.env)
           return launch
         },
-        createMcpLease: async () => ({
-          signal,
-          servers: [{ type: 'http', name: serverName, url: 'http://127.0.0.1:3210/' + 'a'.repeat(64), headers: [] }],
-          openCodeProjectToolNames: () => selected,
-          beginPrompt: () => {},
-          endPrompt: () => {},
-          close: async () => {},
-        }),
       })
-      // initialize binds the negotiated bridge but does not send a prompt or invoke a provider.
       await runtime.initialize(signal)
       expect(runtime.agentInfo).toMatchObject({ name: 'OpenCode', version: '2.4.5' })
-      expect(JSON.parse(await readFile(leaseFile!, 'utf8'))).toMatchObject({ serverName, tools: ['todo_write'] })
-      await runtime.close()
-      await expect(readFile(leaseFile!)).rejects.toMatchObject({ code: 'ENOENT' })
     } finally {
       await runtime?.close()
       await rm(root, { recursive: true, force: true })

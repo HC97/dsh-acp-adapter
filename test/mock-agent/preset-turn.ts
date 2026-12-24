@@ -26,14 +26,7 @@ export async function presetTurn(session: MockSession, msg: PromptMessage, peer:
           }),
     )
     const tools = (await client.listTools()).tools.map(({ name }) => name)
-    for (const name of [
-      'skill',
-      'read',
-      'edit',
-      process.platform === 'win32' ? 'pwsh' : 'bash',
-      'todo_write',
-      'present',
-    ]) {
+    for (const name of ['skill', 'todo_write', 'present']) {
       if (!tools.includes(name)) throw new Error(`Missing preset tool ${name}`)
     }
     const skill = CallToolResultSchema.parse(

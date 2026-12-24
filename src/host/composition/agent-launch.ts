@@ -6,10 +6,7 @@ import { acpLaunchEnvironment } from '../../domain/session/launch-fingerprint.ts
 import { buildAcpSpawnPlan } from '../../domain/policy/sandbox.ts'
 import type { AcpRuntimeLaunch } from '../../runtime/session/session-runtime.ts'
 import { prepareAgyPreToolUseLaunch } from '../../runtime/process/agy-pre-tool-use.ts'
-import { prepareOpenCodeProjectPermissions } from '../../runtime/process/opencode-project-permissions.ts'
-import { isAbsolute } from 'node:path'
 import { windowsAgentCommand } from '../../runtime/process/windows-npm-launch.ts'
-import { probeOpenCodeProjectPermissions } from './opencode-project-probe.ts'
 import type { SubprocessSeam } from '../../runtime/process/subprocess.ts'
 
 /** Python falls back to OS proxy settings only when no environment proxy wins. */
@@ -53,7 +50,7 @@ export async function prepareAgentLaunch(
     Parameters<typeof prepareAgyPreToolUseLaunch>[0],
     'cwd' | 'enabled' | 'onPreToolUse' | 'resolveExecutable'
   >,
-  host?: { projectDirectory?: string; subprocess: SubprocessSeam; signal: AbortSignal },
+  host?: { subprocess: SubprocessSeam; signal: AbortSignal },
 ): Promise<AcpRuntimeLaunch> {
   let env = await acpLaunchEnvironment({ config })
   // Discovery can initialize this process before MCP tools become available;
@@ -83,32 +80,6 @@ export async function prepareAgentLaunch(
     // Only the verified CLI receives the private hook endpoint. Host terminals
     // and filesystem handlers still inherit the profile's original environment.
     return { argv: plan.argv, env: plan.env, spawnPlan: launch, close: launch.close }
-  }
-  if (host?.projectDirectory && prefix.length === 1) {
-    const { projectDirectory: directory, subprocess, signal } = host
-    // The plugin configuration is parsed before ACP initialize. Check this
-    // executable even on a cold reconnect with no model-catalog snapshot.
-    const exe = await subprocess.resolveExecutable(prefix[0], plan.env, signal).catch(() => undefined)
-    if (exe && isAbsolute(exe)) {
-      // Probe only explicitly selected project grants; failed or unavailable checks keep native permissions.
-      const proof = await probeOpenCodeProjectPermissions(subprocess, exe, signal, directory).catch(() => undefined)
-      signal.throwIfAborted()
-      if (proof) {
-        const permissions = await prepareOpenCodeProjectPermissions({
-          env: plan.env,
-          directory,
-          executableIdentity: proof.identity,
-        })
-        if (permissions)
-          return {
-            argv: plan.argv,
-            env: plan.env,
-            spawnPlan: { ...plan, argv: [proof.binary, ...config.args], env: permissions.env },
-            openCodeProjectPermissions: permissions,
-            close: () => permissions.close(),
-          }
-      }
-    }
   }
   return { argv: plan.argv, env: plan.env, spawnPlan: plan }
 }

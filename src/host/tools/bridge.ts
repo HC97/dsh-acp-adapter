@@ -26,7 +26,6 @@ import type {
 import { hostToolMcpAnnotations, isInteractiveSupplement } from '../../contract/supplements.ts'
 import { toolFilesRecord } from '../../contract/tool-files.ts'
 import { createAcpLogger } from '../../domain/observability/logging.ts'
-import { uniqueOpenCodeProjectTools } from '../../runtime/process/opencode-project-permissions.ts'
 import { waitWithin } from '../../runtime/process/timeout.ts'
 import { AcpHostSettlementError, type AcpMcpLease } from '../../runtime/session/mcp-lease.ts'
 import { generatedContextBlock } from '../../runtime/text-block-boundary.ts'
@@ -78,7 +77,6 @@ export async function createDshToolBridge(
   schemas: readonly ToolSchema[] | undefined,
   readAdmission: ReadStepToolAdmission,
   readSupplementPolicy: ReadAcpSupplementPolicy,
-  readOpenCodeProjectTools?: () => readonly string[],
 ): Promise<AcpMcpLease | undefined> {
   return openToolLease(
     ctx,
@@ -87,7 +85,6 @@ export async function createDshToolBridge(
     wireProfile,
     schemas,
     acpBridgeAccess(readAdmission, readSupplementPolicy),
-    readOpenCodeProjectTools,
   )
 }
 
@@ -99,7 +96,6 @@ export async function openToolLease(
   wireProfile: string | undefined,
   schemas: readonly ToolSchema[] | undefined,
   access: BridgeAccess,
-  readOpenCodeProjectTools?: () => readonly string[],
 ): Promise<AcpMcpLease | undefined> {
   const { readAdmission, readRules } = access
   const trace = ctx.get('acpLiveDiagnostics', false)
@@ -109,7 +105,7 @@ export async function openToolLease(
   const collectLiveDiagnostic = <T>(factory: () => T): T | undefined => trace?.collect(factory)
   const emitLiveDiagnostic = (event: Parameters<LiveDiagnosticTrace['emit']>[0]) => trace?.emit(event)
   const agents = ctx.get('agents', false)
-  const bridge = resolveToolDirectory(ctx, sessionId, schemas, access, readOpenCodeProjectTools)
+  const bridge = resolveToolDirectory(ctx, sessionId, schemas, access)
   if (bridge === undefined || agents === undefined) return undefined
   const { tools, agent, teamContext, definitions, visible } = bridge
   const hasTeams = teamContext !== undefined && TEAM_TOOLS.some((name) => definitions.has(name))
@@ -119,20 +115,11 @@ export async function openToolLease(
     (NATIVE_MCP_HANDSHAKE_PROFILES.has(wireProfile ?? '') ||
       (wireProfile === undefined && initialPolicy?.nativeMcpHandshake === true))
   const lifetime = new AbortController()
-  // OpenCode grants the MCP action by name before DSH resolves the target for each call.
-  const localProjectTools = bridge.readProjectTools().filter((name) => {
-    const tool = definitions.get(name)
-    return tool && !hasDynamicToolHost(tool)
-  })
-  const projectGrants = uniqueOpenCodeProjectTools(localProjectTools, definitions)
   const directory = new ToolDirectoryOwner({
     agent,
     tools,
     definitions,
     lifetime: lifetime.signal,
-    ...(projectGrants.size > 0 && {
-      isProjectGrantWithdrawn: (name: string) => projectGrants.has(name) && !bridge.readProjectTools().includes(name),
-    }),
     readRules,
     ...(readAdmission === undefined ? {} : { readAdmission }),
     // Cordis service lookup proxies do not establish actual owner identity.
@@ -873,12 +860,6 @@ export async function openToolLease(
   const listeners: Array<() => unknown> = []
   const lease: AcpMcpLease = {
     signal: lifetime.signal,
-    ...(projectGrants.size > 0 && {
-      openCodeProjectToolNames: () => {
-        const rules = readRules()
-        return [...projectGrants].filter((name) => directory.isDefinitionLive(definitions.get(name)!, false, rules))
-      },
-    }),
     needsRefresh: () => {
       const rules = readRules()
       return rules.key !== bridge.policyKey || directory.needsRefresh(rules)
@@ -1106,14 +1087,7 @@ export async function openToolLease(
     cancelWithdrawnToolCalls()
   }
   listeners.push(ctx.on('tools/change', refreshDirectory))
-  if (projectGrants.size > 0)
-    listeners.push(
-      ctx.on('session/event', (session, event) => {
-        if (session === agent.session && event.type === 'workspace-root/change') refreshDirectory()
-      }),
-    )
-  if (initialPolicy !== undefined || projectGrants.size > 0)
-    listeners.push(ctx.on('loader/volatile-update', refreshDirectory))
+  if (initialPolicy !== undefined) listeners.push(ctx.on('loader/volatile-update', refreshDirectory))
   listeners.push(
     ctx.on('agent/disposed', ({ agent: disposed }) => {
       if (disposed === agent) void lease.close()

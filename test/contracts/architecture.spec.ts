@@ -189,8 +189,6 @@ const ALLOWED_CROSS_FILE_EDGES = new Set([
   // Replay proofs and persisted identities use the same canonical JSON encoding.
   'runtime/session/codex-fork-replay.ts->contract/json-values.ts',
   'persistence/sidecar-values.ts->contract/json-values.ts',
-  // Only protocol facts cross these boundaries; approval ownership stays with the common runtime.
-  'runtime/session/session-runtime.ts->agents/opencode.ts',
   // Decode the peer’s own correlated MCP request or elicitation; the runtime still owns the prompt and lease.
   'runtime/session/session-runtime.ts->agents/codex.ts',
   'runtime/session/prompt-permission.ts->agents/devin.ts',

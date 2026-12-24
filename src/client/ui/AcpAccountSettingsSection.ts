@@ -249,7 +249,6 @@ function normalizeRawAgentConfig(raw: Partial<AcpAgentConfig> | undefined): AcpA
     ...(typeof raw.loginHint === 'string' ? { loginHint: raw.loginHint } : {}),
     ...(raw.runtime !== undefined ? { runtime: raw.runtime } : {}),
     ...(typeof raw.catalogId === 'string' ? { catalogId: raw.catalogId } : {}),
-    ...(Array.isArray(raw.openCodeProjectTools) ? { openCodeProjectTools: raw.openCodeProjectTools } : {}),
   }
 }
 

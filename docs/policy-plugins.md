@@ -2,7 +2,7 @@
 
 [English](policy-plugins.en.md)
 
-配置 Agent 模式和项目授权，见[会话权限指南](permission-policy.md)。
+配置 Agent 模式，见[会话权限指南](permission-policy.md)。
 
 先按请求类型选用 Host 本地事件。每条 `session/request_permission` 最多进入前两条链中的一条。同一规则可以同时监听两者。
 

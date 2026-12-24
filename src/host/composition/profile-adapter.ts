@@ -408,10 +408,6 @@ export class AcpProfileAdapter extends LlmAdapter {
           lifetime.signal,
         ).finally(lifetime.dispose)
       },
-      mcpKey:
-        mcpKey === undefined
-          ? undefined
-          : (id, schemas) => mcpKey(id, schemas, this.runtimeForSession(id)?.agentCapabilities),
       log,
       execute: (options, generation, handoff, offset, confirmedSwitch) =>
         this.executionStream(options, generation, handoff, offset, confirmedSwitch),
@@ -2940,6 +2936,9 @@ export class AcpProfileAdapter extends LlmAdapter {
           if (!remoteSettled && !promptSignal.aborted)
             directoryAbort.abort(new Error('ACP interrupted for a working-directory handoff'))
         })
+        // Skill discovery and capability negotiation determine which tools were exposed.
+        // Keep this identity across steers so a same-name replacement retires the prompt.
+        const toolDirectoryKey = self.mcpKey?.(sessionKey, options.tools, runtime.agentCapabilities)
         handoff.resume = async (nextOptions) => {
           let nextProof: CurrentStepProof | undefined
           let nextMessages: readonly UserMessage[]
@@ -2954,6 +2953,8 @@ export class AcpProfileAdapter extends LlmAdapter {
             steeringReferences = admitAcpInput(self.hostRoot, sessionKey, nextMessages)
             const modelContextSnapshots = session?.currentModelContextSnapshots?.()
             await self.probeSessionSkills(sessionKey, profile, runtimeCwd, promptSignal)
+            if (toolDirectoryKey !== self.mcpKey?.(sessionKey, nextOptions.tools, runtime.agentCapabilities))
+              return false
             const nextFilters = self.resolveHostPromptFilters(
               sessionKey,
               profile,
@@ -4645,7 +4646,6 @@ export class AcpProfileAdapter extends LlmAdapter {
           resolveQuestions: this.resolveQuestions,
           createMcpLease: this.createMcpLease,
           mcpKey: this.mcpKey,
-          readConfig: () => this.readConfig(),
           sessionOf: (id) => this.sessionOf(id),
           probeSnapshot: (routeId) => this.probeSnapshot(routeId),
           admittedToolSchemas: (id) => this.admittedToolSchemas.get(id),
@@ -4654,7 +4654,6 @@ export class AcpProfileAdapter extends LlmAdapter {
           sessionModeId: (id, live) =>
             effectiveAcpPermissionModeId(live ?? this.runtimeForSession(id)) ??
             this.sessionControls.fallbackPermissionModeId(id),
-          launchIdentity: (cfg) => this.launchIdentity(cfg),
           persistRuntimeSnapshot: (id, live) => this.persistRuntimeSnapshot(id, live),
           onCapabilityDegraded: (message) => {
             if (this.claudeDraftDegradationReported) return

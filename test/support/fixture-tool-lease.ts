@@ -17,19 +17,11 @@ export function createFixtureToolBridge(
   profile?: string,
   schemas?: readonly ToolSchema[],
   admission?: ReadStepToolAdmission,
-  _policy?: undefined,
-  project?: () => readonly string[],
 ) {
-  return openToolLease(ctx, id, capabilities, profile, schemas, fixtureAccess(admission), project)
+  return openToolLease(ctx, id, capabilities, profile, schemas, fixtureAccess(admission))
 }
 
 export function createFixtureToolBridgeKey(admission?: ReadStepToolAdmission) {
   const key = createToolDirectoryKey()
-  return (
-    ctx: Context,
-    id: string,
-    schemas?: readonly ToolSchema[],
-    _policy?: undefined,
-    project?: () => readonly string[],
-  ) => key(ctx, id, schemas, fixtureAccess(admission), project)
+  return (ctx: Context, id: string, schemas?: readonly ToolSchema[]) => key(ctx, id, schemas, fixtureAccess(admission))
 }

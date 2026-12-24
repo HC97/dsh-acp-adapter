@@ -13,7 +13,6 @@ interface ToolDirectoryOptions {
   readonly lifetime: AbortSignal
   readonly isConnectionAvailable: () => boolean
   readonly readRules?: () => { allows(name: string): boolean }
-  readonly isProjectGrantWithdrawn?: (name: string) => boolean
   readonly readAdmission?: ReadStepToolAdmission
 }
 
@@ -105,7 +104,6 @@ export class ToolDirectoryOwner {
     const registered = definitions.get(name)
     return (
       registered === definition &&
-      !this.options.isProjectGrantWithdrawn?.(name) &&
       (rules === undefined || rules.allows(name)) &&
       currentTool(tools, name, agent) === registered &&
       (admission === undefined || admission.toolStep.declares(registered))

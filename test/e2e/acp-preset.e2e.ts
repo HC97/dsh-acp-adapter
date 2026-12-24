@@ -42,7 +42,7 @@ it.each(isolationModes)('keeps Agent controls scoped to native DSH presets with 
       '@deepseek-ai/dsh-compaction-basic',
     )
     expect((await host.ctx.agentPresets.readDocument('cordis')).content).toContain('@deepseek-ai/dsh-tool-cordis')
-    const skill = join(host.workspaceCwd, '.agents/skills/acp-preset-fixture')
+    const skill = join(host.workspaceCwd, '.dsh/skills/acp-preset-fixture')
     // Give the fixture its own project root rather than inheriting the scaffold checkout's skill root.
     execFileSync('git', ['init', '-q', host.workspaceCwd])
     mkdirSync(skill, { recursive: true })
@@ -117,24 +117,20 @@ it.each(isolationModes)('keeps Agent controls scoped to native DSH presets with 
           .evaluateAll((styles) => styles.some((style) => style.textContent?.startsWith('@scope'))),
       ).toBe(true)
     }
-    await expect.poll(() => agentMode.textContent()).toBe('Code · Brief')
+    await expect.poll(() => agentMode.textContent()).toBe('Accept edits')
     expect(await nativePermission.isVisible()).toBe(false)
-    const extra = card.locator('[data-acp-expanded-setting]')
-    expect(await extra.count()).toBe(0)
-    await host.ctx.settings.update('dsh-acp-adapter', { expandAgentSettings: true })
-    await extra.waitFor()
-    await extra.click()
-    await page.getByRole('menuitem', { name: 'Detailed', exact: true }).waitFor()
-    await page.screenshot({ path: join(evidence, 'expanded-agent-settings.png') })
-    await page.keyboard.press('Escape')
-    await page.setViewportSize({ width: 390, height: 844 })
-    await extra.waitFor({ state: 'hidden' })
-    await agentMode.click()
-    await page.getByRole('menuitem', { name: /^Verbosity/ }).waitFor()
-    await page.keyboard.press('Escape')
-    await page.setViewportSize({ width: 1440, height: 1000 })
-    await host.ctx.settings.update('dsh-acp-adapter', { expandAgentSettings: false })
-    await extra.waitFor({ state: 'hidden' })
+    for (const width of [390, 1440]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 })
+      await agentMode.click()
+      const menu = page.getByRole('menu')
+      await menu.getByText('Verbosity', { exact: true }).waitFor()
+      await menu.getByRole('menuitem', { name: 'Detailed', exact: true }).waitFor()
+      expect(
+        await menu.getByRole('menuitem', { name: 'Brief', exact: true }).locator('[data-acp-choice-current]').count(),
+      ).toBe(1)
+      await page.keyboard.press('Escape')
+      await menu.waitFor({ state: 'hidden' })
+    }
     // Mount a second real, independently bound composer in this document. A global
     // CSS rule or a global priority override would remove its DSH permission entry.
     for (const preset of ['ptc', 'minimal', 'cordis', 'standard']) {
@@ -150,7 +146,7 @@ it.each(isolationModes)('keeps Agent controls scoped to native DSH presets with 
     await page.evaluate(() => globalThis.__DSH_ACP_COMPOSER_PROBE__!.shadowPermission(false))
     // Wait for the external permission control to disappear in both composers.
     await expect.poll(() => page.getByRole('button', { name: 'External permission control' }).count()).toBe(0)
-    await expect.poll(() => agentMode.textContent()).toBe('Code · Brief')
+    await expect.poll(() => agentMode.textContent()).toBe('Accept edits')
     await agentMode.click()
     await expect.poll(() => agentMode.getAttribute('aria-expanded')).toBe('true')
     await page.getByRole('menuitem', { name: /^Plan\b/ }).waitFor()
@@ -160,12 +156,6 @@ it.each(isolationModes)('keeps Agent controls scoped to native DSH presets with 
     await page.screenshot({ path: join(evidence, 'agent-options-before-first-message.png') })
     expect(await page.getByRole('menuitem', { name: 'DSH tool permissions', exact: true }).count()).toBe(0)
     await page.keyboard.press('Escape')
-    const mainDraft = card.locator('[data-composer-input]')
-    await writeComposerDraft(page, mainDraft, '/permission')
-    await mainDraft.press('Enter')
-    await page.getByText(/Agent menu\..*DSH tool permissions.*\/permission <preset>/).waitFor()
-    expect(await card.getByRole('option', { name: /Full access/i }).count()).toBe(0)
-    await writeComposerDraft(page, mainDraft, '')
     const companionId = SessionId(
       (await companion.locator('[data-conversation-session]').getAttribute('data-conversation-session'))!,
     )
@@ -192,7 +182,7 @@ it.each(isolationModes)('keeps Agent controls scoped to native DSH presets with 
     expect(await risk.getByRole('button', { name: 'Enable Full access', exact: true }).isDisabled()).toBe(true)
     await risk.getByRole('button', { name: 'Cancel', exact: true }).click()
     expect(await otherPermission.getAttribute('aria-label')).not.toMatch(/Full access/i)
-    expect(await agentMode.textContent()).toBe('Code · Brief')
+    expect(await agentMode.textContent()).toBe('Accept edits')
     expect(await nativePermission.count()).toBe(0)
     await host.ctx.sessionController.selectModel({
       sessionId: companionId,
@@ -268,7 +258,7 @@ it.each(isolationModes)('keeps Agent controls scoped to native DSH presets with 
     } finally {
       await stored.close()
     }
-    await expect.poll(() => agentMode.textContent()).toBe('Plan · Brief')
+    await expect.poll(() => agentMode.textContent()).toBe('Plan mode')
     restoreWrite()
     restoreWrite = undefined
     await page.evaluate(() => globalThis.__DSH_ACP_COMPOSER_PROBE__!.closeCompanion())
@@ -286,12 +276,12 @@ it.each(isolationModes)('keeps Agent controls scoped to native DSH presets with 
     expect(sessionId).toBe(mainId)
     const log = readFileSync(join(host.workspaceCwd, 'agent.log'), 'utf8')
     expect(log).toContain('preset prompt mode=plan')
-    // Standard owns delegation and conditionally exposes profile management.
-    // The peer must see these capabilities only when the native step declared them.
+    // The peer only receives the intersection of native declarations and ACP supplements.
     const wireTools: string[] = JSON.parse(/preset session=\S+ tools=(\[.*\])/.exec(log)![1]!)
     expect(declaredTools).toContain('subagent')
-    for (const name of ['subagent', 'plugin_manager'])
-      expect(wireTools.includes(name)).toBe(declaredTools!.includes(name))
+    expect(wireTools.every((name) => declaredTools!.includes(name))).toBe(true)
+    for (const name of ['subagent', 'plugin_manager', 'read', 'edit', 'bash', 'pwsh'])
+      expect(wireTools).not.toContain(name)
     expect(host.ctx.agentPresets.presetForSession(agent.session)).toBe('standard')
     expect(host.ctx.agentPresets.serviceFor(agent, 'compaction')).toBeDefined()
     await page.reload()
@@ -332,6 +322,19 @@ it.each(isolationModes)('keeps Agent controls scoped to native DSH presets with 
     expect(await switched).toBe(sessionId)
     await expect.poll(() => page.getByText('E2E_ACP_PRESET_OK', { exact: true }).count()).toBe(2)
     expect(agent.session.requestHeader()?.config.model).toBe('mock-model-b')
+
+    // Submit only after checking the initial turn and the switch on the same session.
+    const preset = host.ctx.permissionPresets.current(agent.session)
+    const beforeCommand = promptCount()
+    await writeComposerDraft(page, draft, '/permission')
+    await expect.poll(() => draft.textContent()).toBe('/permission')
+    expect(await card.getByRole('option', { name: /Full access/i }).count()).toBe(0)
+    const commandTurn = host.whenTurnSettled()
+    await draft.press('Enter')
+    expect(await commandTurn).toBe(sessionId)
+    expect(promptCount()).toBe(beforeCommand + 1)
+    expect(readFileSync(join(host.workspaceCwd, 'agent.log'), 'utf8')).toMatch(/regression prompt=.*\/permission"/)
+    expect(host.ctx.permissionPresets.current(agent.session)).toBe(preset)
     await expect.poll(() => nativePermission.count()).toBe(0)
     expect(host.ctx.agentPresets.defaultId).toBe('standard')
     expect(errors).toEqual([])

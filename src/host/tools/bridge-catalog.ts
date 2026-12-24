@@ -1,7 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolSchema } from '@deepseek-ai/dsh-llm'
 import { RUN_CODE_NAME, type ToolDefinition } from '@deepseek-ai/dsh-tools'
-import { hasLocalToolHost } from '../handoff/execution-host.ts'
 import { currentTool } from './current-tool.ts'
 import type { ReadStepToolAdmission } from './step-tool-admissions.ts'
 import {
@@ -77,15 +76,8 @@ export function bridgeDefinitions(
   schemas: readonly ToolSchema[] | undefined,
   readAdmission: ReadStepToolAdmission,
   readPolicy: ReadAcpSupplementPolicy,
-  readOpenCodeProjectTools?: () => readonly string[],
 ) {
-  return resolveToolDirectory(
-    ctx,
-    sessionId,
-    schemas,
-    acpBridgeAccess(readAdmission, readPolicy),
-    readOpenCodeProjectTools,
-  )
+  return resolveToolDirectory(ctx, sessionId, schemas, acpBridgeAccess(readAdmission, readPolicy))
 }
 
 export function resolveToolDirectory(
@@ -93,7 +85,6 @@ export function resolveToolDirectory(
   sessionId: string,
   schemas: readonly ToolSchema[] | undefined,
   access: BridgeAccess,
-  readOpenCodeProjectTools?: () => readonly string[],
 ) {
   if (schemas === undefined) return undefined
   const agent = ctx.get('agents', false)?.get(sessionId as never)
@@ -119,12 +110,6 @@ export function resolveToolDirectory(
     }
   }
   if (definitions.size === 0) return undefined
-  // SSH retains the local workspace path, including for host-independent tools.
-  // Consult the current selection both for the cache key and on every lease check.
-  const readProjectTools = () => {
-    const selected = readOpenCodeProjectTools?.()
-    return selected?.length && hasLocalToolHost(ctx, agent.session) ? selected : []
-  }
   return {
     agent,
     tools,
@@ -133,7 +118,6 @@ export function resolveToolDirectory(
     visible,
     policyKey: rules.key,
     supplements: rules.supplements,
-    readProjectTools,
   }
 }
 
@@ -145,8 +129,7 @@ export function createDshToolBridgeKey(readAdmission: ReadStepToolAdmission) {
     sessionId: string,
     schemas: readonly ToolSchema[] | undefined,
     readPolicy: ReadAcpSupplementPolicy,
-    readOpenCodeProjectTools?: () => readonly string[],
-  ) => key(ctx, sessionId, schemas, acpBridgeAccess(readAdmission, readPolicy), readOpenCodeProjectTools)
+  ) => key(ctx, sessionId, schemas, acpBridgeAccess(readAdmission, readPolicy))
 }
 
 export function createToolDirectoryKey() {
@@ -165,15 +148,13 @@ export function createToolDirectoryKey() {
     sessionId: string,
     schemas: readonly ToolSchema[] | undefined,
     access: BridgeAccess,
-    readOpenCodeProjectTools?: () => readonly string[],
   ): unknown => {
-    const bridge = resolveToolDirectory(ctx, sessionId, schemas, access, readOpenCodeProjectTools)
+    const bridge = resolveToolDirectory(ctx, sessionId, schemas, access)
     return bridge === undefined
       ? undefined
       : JSON.stringify([
           identity(bridge.agent),
           bridge.policyKey,
-          ...(readOpenCodeProjectTools ? [bridge.readProjectTools()] : []),
           schemaValueKey([...bridge.definitions.keys()].map((name) => bridge.visible.get(name)!)),
           ...[...bridge.definitions].map(([name, definition]) => [name, identity(definition)]),
         ])

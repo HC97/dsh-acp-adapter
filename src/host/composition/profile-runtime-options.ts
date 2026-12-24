@@ -20,12 +20,10 @@ import { isAgyPreToolUseCandidate } from '../../runtime/process/agy-pre-tool-use
 import type { SubprocessSeamResolution } from '../../runtime/process/subprocess.ts'
 import type { AcpMcpLease } from '../../runtime/session/mcp-lease.ts'
 import type { AcpSessionRuntime } from '../../runtime/session/session-runtime.ts'
-import { hasLocalToolHost } from '../handoff/execution-host.ts'
 import { prepareAgentLaunch } from './agent-launch.ts'
 import { agyPreToolPolicy } from './agy-pre-tool-policy.ts'
 import { createCodeBuddyReviewRecorder } from './codebuddy-review.ts'
 import type { AcpProbeCacheEntry } from './llm-stub.ts'
-import { openCodeProjectToolSelection } from './opencode-project-selection.ts'
 import type { AcpProfileRuntime } from './profile-runtime.ts'
 import { profilePermissionHandlers, type AcpNativeQuestionBinding } from './profile-permissions.ts'
 import type { HostTerminalOutcomes } from './terminal-outcomes.ts'
@@ -52,14 +50,12 @@ export interface ProfileRuntimeOptionsHost {
     | undefined
   readonly mcpKey:
     ((sessionId: string, schemas?: readonly ToolSchema[], capabilities?: acp.AgentCapabilities) => unknown) | undefined
-  readConfig(): AcpStubAgentConfig | undefined
   sessionOf(sessionId: string): SessionLike | undefined
   probeSnapshot(routeId: string): AcpProbeCacheEntry | undefined
   admittedToolSchemas(sessionId: string): readonly ToolSchema[] | undefined
   ownsEvents?(sessionId: string, live: AcpProfileRuntime): boolean
   runtimeForSession(sessionId: string): AcpProfileRuntime | undefined
   sessionModeId(sessionId: string, runtime?: AcpProfileRuntime): string | undefined
-  launchIdentity(profile: AcpStubAgentConfig): string
   persistRuntimeSnapshot(sessionId: string, runtime: AcpProfileRuntime): Promise<void>
   onCapabilityDegraded(message: string): void
 }
@@ -188,14 +184,8 @@ export function buildProfileRuntimeOptions(
         )
       : {}),
     cwd,
-    prepareLaunch: (config, launchCwd, preToolUse) => {
-      const current = host.readConfig()
-      const selected =
-        openCodeProjectToolSelection(host.profileId, current, host.subprocess, launchCwd).length > 0 &&
-        (!host.hostRoot || hasLocalToolHost(host.hostRoot, sessionId)) &&
-        current !== undefined &&
-        host.launchIdentity(current) === host.launchIdentity(profile)
-      return prepareAgentLaunch(
+    prepareLaunch: (config, launchCwd, preToolUse) =>
+      prepareAgentLaunch(
         runtime,
         config as AcpStubAgentConfig,
         preToolUse === undefined
@@ -206,12 +196,10 @@ export function buildProfileRuntimeOptions(
               resolveExecutable: (command, env) => processSeam.resolveExecutable(command, env),
             },
         {
-          ...(selected && { projectDirectory: launchCwd }),
           subprocess: processSeam,
           signal: host.settlementCloseSignal,
         },
-      )
-    },
+      ),
     createFileSystemHandlers: () =>
       createAcpFileSystemHandlers({
         profileId: host.profileId,

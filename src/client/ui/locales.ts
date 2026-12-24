@@ -179,18 +179,6 @@ const zh = {
   supplementCordisInspect: 'DSH 宿主运行时自省',
   supplementCordisInspectHint:
     '向 ACP 会话暴露 cordis_inspect，并联动解锁 dsh-doc 宿主技能，用于排查当前 DSH 宿主插件与服务状态。',
-  openCodeProjectPermissions: 'OpenCode 项目工具授权',
-  openCodeProjectPermissionsHint:
-    '每行填写一个项目绝对路径和一个 DSH 工具原名，例如 todo_write。插件会检查本机 OpenCode 的权限行为。通过后才在 Build 模式应用这些授权，无法验证时沿用原生权限。OpenCode 已有规则优先，DSH 仍会检查每次调用。',
-  chooseProjectDirectory: '选择项目目录',
-  projectDirectoryPickerFailed: '无法打开目录选择器，可直接输入项目目录。',
-  openCodeProjectDirectory: '项目目录（第 {row} 条）',
-  openCodeProjectTool: 'DSH MCP 工具名（第 {row} 条）',
-  addOpenCodeProjectTool: '添加项目工具授权',
-  removeOpenCodeProjectTool: '移除第 {row} 条授权',
-  errorOpenCodeProjectDirectory: '请输入项目的绝对目录。',
-  errorOpenCodeProjectTool: '请输入 1 至 128 个英文字母、数字、连字符或下划线组成的工具名。',
-  errorOpenCodeProjectLauncher: '项目工具授权需要直接运行 opencode acp。请恢复启动命令或移除这些授权。',
   sessionTools: '会话工具',
   createAgentSessionTool: '允许模型新建 Agent 会话',
   createAgentSessionToolHint: '向 ACP 会话暴露 create_agent_session，允许模型按需发起新的独立顶层会话。',
@@ -969,19 +957,6 @@ const en: Record<AcpLocaleKey, string> = {
   supplementCordisInspect: 'DSH host runtime inspection',
   supplementCordisInspectHint:
     'Exposes cordis_inspect and unlocks the dsh-doc host skill to inspect DSH host plugins and service state.',
-  openCodeProjectPermissions: 'OpenCode project tool permissions',
-  openCodeProjectPermissionsHint:
-    'Enter an absolute project path and a DSH tool name such as todo_write for each rule. The adapter checks how local OpenCode handles permissions. Build mode uses these rules only if the check passes. Otherwise, OpenCode keeps its native permissions. Existing OpenCode rules take precedence, and DSH checks each call.',
-  chooseProjectDirectory: 'Choose project directory',
-  projectDirectoryPickerFailed: 'Could not open the directory chooser. You can enter the project directory.',
-  openCodeProjectDirectory: 'Project directory (rule {row})',
-  openCodeProjectTool: 'DSH MCP tool name (rule {row})',
-  addOpenCodeProjectTool: 'Add project tool permission',
-  removeOpenCodeProjectTool: 'Remove rule {row}',
-  errorOpenCodeProjectDirectory: 'Enter the absolute path to the project directory.',
-  errorOpenCodeProjectTool: 'Enter a tool name of 1 to 128 letters (A–Z, a–z), digits, hyphens, or underscores.',
-  errorOpenCodeProjectLauncher:
-    'Project tool permissions require a direct opencode acp launch. Restore the command or remove these permissions.',
   sessionTools: 'Session tools',
   createAgentSessionTool: 'Allow models to start Agent chats',
   createAgentSessionToolHint:

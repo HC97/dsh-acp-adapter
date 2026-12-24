@@ -1,6 +1,6 @@
 # Permissions in an ACP session
 
-[中文](permission-policy.md) · [Teams](#team-scoped-rules-and-background-runs) · [Handoffs](#session-tools) · [Project grants](#opencode-project-tool-permissions) · [Organization policies](policy-plugins.en.md)
+[中文](permission-policy.md) · [Teams](#team-scoped-rules-and-background-runs) · [Handoffs](#session-tools) · [Organization policies](policy-plugins.en.md)
 
 **Need a person to answer every request?** Check the Agent’s own rules and DSH approval settings. An Agent can run its own tools without sending an approval request to DSH.
 
@@ -45,20 +45,6 @@ A handoff sends the summary and selected material. The bridge does not expose `r
 ## Local files and DSH tools
 
 Local file routing changes the DSH MCP directory. Native Agent operations use the Agent’s permissions. DSH tool middleware observes calls made through DSH. Projects requiring DSH auditing or snapshots for all file operations should retain the corresponding DSH tools and configure the required restrictions on the Agent. Enabling routing leaves native permission files untouched.
-
-## OpenCode project tool permissions
-
-On Windows with `@opencode/cli`, specify the npm launcher `opencode.cmd` and argument `acp`, or the full path to `bin/opencode.exe`.
-
-1. Edit the local OpenCode profile in plugin details and open **OpenCode project tool permissions**.
-2. Select the absolute local project directory, enter an exact DSH MCP tool name such as `todo_write` and save. The grant applies only to this directory and tool. Remove the row and save to revoke it.
-3. Use a direct `opencode acp` launch in Build mode. The adapter checks CLI behavior with private temporary settings and synthetic permission requests without calling a model. The running process verifies the same distribution before generating a rule for this connection.
-
-Existing Ask and Deny rules take precedence. Build may already allow some actions. A project grant saves a prompt only when the tool would otherwise ask and no other rule matches. DSH still checks arguments and execution rights.
-
-File tools that accept an explicit host or resolve one dynamically stay on DSH. They are ineligible for name-based grants and local file routing. Host selection has its own approval rules.
-
-DSH stores grants in the Agent profile. OpenCode reads them through process-private configuration, leaving existing files intact. Use a per-user temporary directory on Windows. Project grants exclude SSH, other directories or modes, incompatible inline settings and unverifiable CLIs, connections, services or tools.
 
 ## Antigravity project command grants
 

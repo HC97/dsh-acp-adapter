@@ -93,7 +93,7 @@ const PINNED_REMOTE_METHODS: readonly string[] = [
 ]
 
 describe(' 旁路 API 消除门', () => {
-  it('limits transport primitives to the MCP bridge, the private agy callbacks the local OpenCode generation client and the fixed Devin account client', () => {
+  it('limits transport primitives to the MCP bridge, agy callbacks and the fixed Devin account client', () => {
     const violations: string[] = []
     for (const abs of walkTsFiles(SRC_DIR)) {
       const rel = path.relative(SRC_DIR, abs).split(path.sep).join('/')
@@ -103,7 +103,6 @@ describe(' 旁路 API 消除门', () => {
       }
     }
     expect(violations, `旁路 API 回归：\n  ${violations.join('\n  ')}`).toEqual([
-      'host/composition/opencode-project-probe.ts: node:http(s)/node:net import',
       'host/tools/bridge-transport.ts: createServer',
       'host/tools/bridge-transport.ts: .listen(',
       'host/tools/bridge-transport.ts: node:http(s)/node:net import',

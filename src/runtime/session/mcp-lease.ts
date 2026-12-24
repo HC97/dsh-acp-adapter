@@ -49,8 +49,6 @@ export interface AcpMcpLease {
   /** True when the peer reads MCP initialize.instructions natively and should not receive duplicate prompt-stream instructions. */
   readonly omitPromptInstructions?: boolean
   readonly servers: readonly acp.McpServer[]
-  /** Current, unambiguous Host definitions covered by this project's explicit OpenCode choices. */
-  openCodeProjectToolNames?(): readonly string[]
   /** A withdrawn directory must be rebuilt between prompts, even if the same names return. */
   needsRefresh?(): boolean
   /** Host-only evidence callback for a successful native teammate report in this prompt. */

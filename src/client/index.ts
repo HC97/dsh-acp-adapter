@@ -351,15 +351,7 @@ async function registerUi(ctx: ClientContext): Promise<void> {
         store: createAcpPanelStore,
         inject: (actions: AcpPanelStoreActions) => {
           panelController.attach(actions)
-          return {
-            panel: panelWire,
-            hooks: {
-              projectDirectoryFlow: {
-                getSnapshot: () => ctx.slots.entries('workspace.picker.directoryFlow').length > 0,
-                subscribe: (changed: () => void) => ctx.slots.subscribe('workspace.picker.directoryFlow', changed),
-              },
-            },
-          }
+          return { panel: panelWire }
         },
       },
       AcpSection,

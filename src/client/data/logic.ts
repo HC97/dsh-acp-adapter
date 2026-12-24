@@ -8,14 +8,8 @@
  */
 
 import { hasPlainPrototype } from '@deepseek-ai/dsh-util-values'
-import { isNativeFileWorkspace } from '../../contract/delegation.ts'
 import type { AcpSupplementsConfig } from '../../contract/supplements.ts'
 import { antigravityCliLoginHint, catalogEntryOf } from './catalog.ts'
-import {
-  isOpenCodeProjectToolName,
-  supportsOpenCodeProjectTools,
-  type OpenCodeProjectTool,
-} from '../../contract/opencode-project-tools.ts'
 
 // Shared profile shape and runtime binding rules; no imports of host implementations.
 
@@ -61,7 +55,6 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 /** The agent editor's staged text: what is on screen is exactly what a save parses. */
 export interface AgentDraft {
-  openCodeProjectTools?: OpenCodeProjectTool[]
   id: string
   name: string
   command: string
@@ -141,9 +134,6 @@ export function draftFromAgent(id: string, config: AcpAgentConfig): AgentDraft {
     (effectiveRuntimeOf(id, config) !== undefined || catalogEntryOf(id) === undefined)
       ? {}
       : { catalogId: catalogIdOf(id, config) }),
-    ...(config.openCodeProjectTools?.length && {
-      openCodeProjectTools: config.openCodeProjectTools.map((row) => ({ ...row })),
-    }),
     command: config.command,
     argsText: formatArgsText(config.args),
     envText: formatEnvText(visibleEnv),
@@ -228,9 +218,6 @@ export type DraftErrorKey =
   | 'errorCommandFormat'
   | 'errorEnvKey'
   | 'errorEnvDuplicate'
-  | 'errorOpenCodeProjectDirectory'
-  | 'errorOpenCodeProjectTool'
-  | 'errorOpenCodeProjectLauncher'
   | 'errorRuntimeTaken'
 
 /** One validation failure: locale key plus template params (e.g. the env line number). */
@@ -241,7 +228,6 @@ export interface DraftError {
 
 /** Per-field validation outcome; `config` is present exactly when nothing failed. */
 export interface DraftValidation {
-  readonly openCodeProjectTools?: DraftError
   readonly id?: DraftError
   readonly name?: DraftError
   readonly command?: DraftError
@@ -282,7 +268,6 @@ export function validateAgentDraft(
     name?: DraftError
     command?: DraftError
     env?: DraftError
-    openCodeProjectTools?: DraftError
     runtime?: DraftError
   } = {}
   if (id === '') validation.id = { key: 'errorIdRequired' }
@@ -292,22 +277,6 @@ export function validateAgentDraft(
   if (command === '') validation.command = { key: 'errorCommandRequired' }
   else if (!validExecutableCommand(command)) validation.command = { key: 'errorCommandFormat' }
   const parsedEnv = parseEnvText(draft.envText)
-  const projectTools = draft.openCodeProjectTools ?? []
-  if (projectTools.length && !supportsOpenCodeProjectTools(id, { ...draft, command, args })) {
-    validation.openCodeProjectTools = { key: 'errorOpenCodeProjectLauncher' }
-  } else {
-    for (const [index, row] of projectTools.entries()) {
-      const key = !isNativeFileWorkspace(row.directory)
-        ? 'errorOpenCodeProjectDirectory'
-        : !isOpenCodeProjectToolName(row.tool)
-          ? 'errorOpenCodeProjectTool'
-          : undefined
-      if (key) {
-        validation.openCodeProjectTools = { key, params: { row: index + 1 } }
-        break
-      }
-    }
-  }
   if (!parsedEnv.ok) {
     const key: DraftErrorKey = parsedEnv.failure.reason === 'key' ? 'errorEnvKey' : 'errorEnvDuplicate'
     validation.env = { key, params: { line: parsedEnv.failure.line } }
@@ -332,7 +301,6 @@ export function validateAgentDraft(
     validation.command !== undefined ||
     validation.env !== undefined ||
     validation.runtime !== undefined ||
-    validation.openCodeProjectTools !== undefined ||
     !parsedEnv.ok
   ) {
     return validation
@@ -343,9 +311,6 @@ export function validateAgentDraft(
       name,
       command,
       args,
-      ...(projectTools.length && {
-        openCodeProjectTools: projectTools.map(({ directory, tool }) => ({ directory, tool })),
-      }),
       // 掩码键原样合回（用户同名重填的显式行优先 = 轮换值）
       env: { ...draft.maskedEnv, ...parsedEnv.env },
       ...(loginHint === '' ? {} : { loginHint }),

@@ -123,7 +123,11 @@ export async function launchAdapterWorld({
     patches.push(...extraPatches)
     const extraOverlayPath = join(directory, 'test.patch.yml')
     writeFileSync(extraOverlayPath, patches.length === 0 ? '[]\n' : patches.join('\n'))
+    // A fixture under the adapter checkout must not self-resolve the checkout's
+    // package during a bundle reload. Keep the profile in its own package scope.
+    writeFileSync(join(directory, 'package.json'), JSON.stringify({ private: true }))
     const host = await launchWebScaffold({
+      harnessHome: join(directory, 'home'),
       ...(remoteAuthority && { remoteAuthority }),
       ...(actionCards !== undefined && { actionCards }),
       ...(computerUse !== undefined && { computerUse }),

@@ -909,28 +909,3 @@ it('validates and preserves supplement options while silently stripping retired 
   expect(parsed.acpSupplements?.get()).toEqual({ schedule: false })
   expect(() => Config({ ...raw, acpSupplements: { schedule: 'yes' } })).toThrow()
 })
-
-it('stores exact project tool grants only for direct OpenCode profiles', () => {
-  const profile = { name: 'OpenCode', command: '/opt/bin/opencode', args: ['acp'], env: {} }
-  const rows = [
-    { directory: '/tmp/a b', tool: 'todo_write' },
-    { directory: 'C:\\work', tool: 'my-tool' },
-  ]
-  const settings = (patch: object) => Config({ agents: { oc: { ...profile, ...patch } } }).agents.get().oc
-  expect(settings({})).not.toHaveProperty('openCodeProjectTools')
-  expect(settings({ openCodeProjectTools: rows })).toMatchObject({ openCodeProjectTools: rows })
-  expect(settings({ openCodeProjectTools: [] })).not.toHaveProperty('openCodeProjectTools')
-  for (const row of [
-    null,
-    { directory: 'relative', tool: 'todo_write' },
-    ...['*', 'foo/bar', 'a'.repeat(129)].map((tool) => ({ directory: '/tmp', tool })),
-  ])
-    expect(() => settings({ openCodeProjectTools: [row] })).toThrow()
-  for (const patch of [
-    { command: 'wrapper' },
-    { command: './tools/opencode' },
-    { args: ['run'] },
-    { runtime: 'devin' },
-  ])
-    expect(() => settings({ ...patch, openCodeProjectTools: rows })).toThrow()
-})

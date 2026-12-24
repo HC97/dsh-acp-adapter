@@ -34,7 +34,7 @@ export function AgentCatalogMenu({
   useLayoutEffect(() => {
     if (!addMenuOpen) return
     const owner = addTrigger.current?.closest('[data-plugin]')?.getAttribute('data-plugin')
-    const card = addFooter.current?.closest('[data-menu-popup]')
+    const card = addFooter.current?.closest('[role="menu"]')
     if (owner !== adapterPackage || !card || card.closest('[data-plugin]')) return
     card.setAttribute('data-plugin', owner)
     return () => {

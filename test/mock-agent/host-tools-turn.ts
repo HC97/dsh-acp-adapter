@@ -16,8 +16,8 @@ export async function hostToolsTurn(
     .map((block) => block.text)
     .join('\n')
   const present = prompt.includes('E2E_PRESENT')
-  const shell = prompt.includes('E2E_HOST_BASH')
-  if (!present && !shell && !prompt.includes('E2E_HOST_TOOLS')) return false
+  const directory = prompt.includes('E2E_HOST_DIRECTORY')
+  if (!present && !directory && !prompt.includes('E2E_HOST_TOOLS_LATE')) return false
   const client = new Client({ name: 'host-tool-fixture', version: '1' })
   try {
     const server = session.mcpServers?.[0]
@@ -33,20 +33,20 @@ export async function hostToolsTurn(
           }),
     )
     const tools = (await client.listTools()).tools
-    const tool = tools.find(
-      (tool) =>
-        tool.name ===
-        (shell
-          ? 'bash'
-          : present
-            ? 'present'
-            : prompt.includes('E2E_HOST_TOOLS_LATE')
-              ? 'e2e_late_fixture'
-              : 'e2e_fixture'),
-    )
+    if (directory) {
+      const names = new Set(tools.map((tool) => tool.name))
+      if (!names.has('present') || names.has('bash') || names.has('pwsh'))
+        throw new Error('Unexpected DSH tool directory on an ACP route')
+      sendUpdate(session.id, {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'E2E_HOST_DIRECTORY_OK' },
+      })
+      respond(msg.id, { stopReason: 'end_turn' })
+      return true
+    }
+    const tool = tools.find((entry) => entry.name === (present ? 'present' : 'mcp__fixture__late'))
     if (!tool) throw new Error('Native DSH tool was not discovered automatically')
     const codex = process.env.MOCK_PROFILE === 'codex'
-    const shellArgs = { command: 'printf E2E_DSH_BASH_OK', description: 'Verify native command approval' }
     const toolCall = {
       toolCallId: 'host-plugin',
       name: `mcp__${server.name}__${tool.name}`,
@@ -54,7 +54,6 @@ export async function hostToolsTurn(
       kind: 'other',
       status: 'pending',
       rawInput: {},
-      ...(shell ? { name: null, title: `Calling ${tool.name} from ${server.name}`, rawInput: shellArgs } : {}),
       ...(codex
         ? { _meta: { is_mcp_tool_call: true }, rawInput: { server: server.name, tool: tool.name, arguments: {} } }
         : {}),
@@ -83,7 +82,7 @@ export async function hostToolsTurn(
           required: ['persist'],
         },
       })
-      if (answer.action !== 'accept' || answer.content?.persist !== (present ? 'always' : 'session'))
+      if (answer.action !== 'accept' || answer.content?.persist !== 'session')
         throw new Error('Incorrect Codex approval scope')
     } else {
       const answer = await sendAgentRequest('session/request_permission', {
@@ -103,7 +102,7 @@ export async function hostToolsTurn(
     const result = CallToolResultSchema.parse(
       await client.callTool({
         name: tool.name,
-        ...(shell ? { arguments: shellArgs } : present ? { arguments: { files } } : {}),
+        ...(present ? { arguments: { files } } : {}),
       }),
     )
     if (result.isError) throw new Error(`Native tool failed: ${JSON.stringify(result)}`)
@@ -119,7 +118,7 @@ export async function hostToolsTurn(
         readFileSync(expectedPath, 'utf8') !== 'NATIVE_ACP_DELIVERY_CONTENT\n'
       )
         throw new Error(`Unexpected native delivery result: ${JSON.stringify(result)}`)
-    } else if (!JSON.stringify(result).includes(shell ? 'E2E_DSH_BASH_OK' : 'E2E_HOST_POST'))
+    } else if (!JSON.stringify(result).includes('E2E_HOST_POST'))
       throw new Error(`Native hook output missing: ${JSON.stringify(result)}`)
     sendUpdate(session.id, {
       sessionUpdate: 'tool_call_update',
