@@ -3,14 +3,9 @@ import { createHash } from 'node:crypto'
 import artwork from '../assets/agent-icons/icons.json' with { type: 'json' }
 import sources from '../assets/agent-icons/sources.json' with { type: 'json' }
 
-type Source = {
-  registrySha256: string
-  reference?: string
-  review?: string
-} & ({ aliasOf: string } | { source: string; sha256: string })
+type Source = { registrySha256: string; reference: string; source: string; sha256: string }
 
 const digest = /^[a-f0-9]{64}$/
-const png = 'data:image/png;base64,'
 
 export function validateIconSources(
   icons: Record<string, string> = artwork,
@@ -18,18 +13,11 @@ export function validateIconSources(
 ) {
   const marks = new Map(Object.entries(icons))
   for (const [id, entry] of Object.entries(entries)) {
-    if (!digest.test(entry.registrySha256) || (entry.review !== 'retained' && !entry.reference?.startsWith('https://')))
+    if (!digest.test(entry.registrySha256) || !entry.reference?.startsWith('https://'))
       throw new Error(`Missing icon reference or Registry hash for ${id}`)
-    if ('aliasOf' in entry) {
-      if (!Object.hasOwn(icons, entry.aliasOf)) throw new Error(`Unknown icon alias target for ${id}`)
-      continue
-    }
     const mark = marks.get(id)
     if (!mark || !entry.source.startsWith('https://')) throw new Error(`Missing icon or source for ${id}`)
-    const bytes = mark.startsWith(png) ? Buffer.from(mark.slice(png.length), 'base64') : mark
-    if (Buffer.isBuffer(bytes) && png + bytes.toString('base64') !== mark)
-      throw new Error(`Invalid PNG encoding for ${id}`)
-    if (createHash('sha256').update(bytes).digest('hex') !== entry.sha256)
+    if (createHash('sha256').update(mark).digest('hex') !== entry.sha256)
       throw new Error(`Unreviewed icon change for ${id}`)
     marks.delete(id)
   }
@@ -62,18 +50,16 @@ export async function auditRegistryIcons(
   const known = new Map<string, Source>(Object.entries(sources))
   const review: Record<string, string> = {}
   const hashes: Record<string, string> = {}
-  const unconfirmed: string[] = []
   const queue: string[] = []
   const base = 'https://cdn.agentclientprotocol.com/registry/v1/latest/'
   for (const { id, icon } of agents) {
     const entry = known.get(id)
     known.delete(id)
-    if (entry?.review === 'unconfirmed') unconfirmed.push(id)
-    if (!entry) review[id] = 'no reviewed icon'
+    if (!entry) continue
     else if (icon !== base + id + '.svg') review[id] = 'unexpected icon URL'
     else if (online) queue.push(id)
   }
-  for (const [id, entry] of known) if (entry.review !== 'retained') review[id] = 'absent from catalog'
+  for (const id of known.keys()) review[id] = 'absent from catalog'
   const deadline = AbortSignal.timeout(20000)
   async function worker() {
     for (let id; (id = queue.shift());) {
@@ -86,5 +72,5 @@ export async function auditRegistryIcons(
     }
   }
   await Promise.all(Array.from({ length: 6 }, worker))
-  return { online, hashes, review, unconfirmed }
+  return { online, hashes, review }
 }

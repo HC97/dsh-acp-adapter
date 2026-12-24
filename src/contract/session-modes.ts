@@ -1,7 +1,7 @@
 import type { AcpAgentSessionSnapshotView, AcpAgentSessionOptionWrite } from './remote.ts'
 import { acpConfigOptionKind, acpSelectOption, normalizeAcpConfigOptionKey } from './config-options.ts'
 
-/** Preferred default permission modes for brand-new ACP sessions when offered by the Agent (`auto` on Antigravity/CodeBuddy, `agent` on Codex). */
+/** Preferred default permission modes for brand-new ACP sessions when offered by the Agent (`auto` on Antigravity, `agent` on Codex). */
 export const PREFERRED_DEFAULT_ACP_MODE_IDS = ['auto', 'agent'] as const
 
 const EXPLICIT_PERMISSION_OPTION_KEYS: ReadonlySet<string> = new Set([

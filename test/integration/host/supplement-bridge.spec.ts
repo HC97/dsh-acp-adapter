@@ -377,31 +377,31 @@ describe('ACP supplement MCP bridge enforcement', () => {
     codexZero.lease.endPrompt()
     await codexZero.lease.drainPrompt?.()
 
-    // 3. Devin retains lease.instructions for mcp_list_tools discovery, WITHOUT residual subagent-tree copy
+    // Generic ACP retains the same Host skill checks and MCP discovery.
     policy = {
       ...policy,
-      runtime: 'devin',
+      runtime: undefined,
       supplements: resolveAcpSupplements(undefined),
       hasHostSkills: true,
     }
-    const devin = await openFor('devin')
-    expect(devin.lease.instructions).toContain('Current DSH tools connection: MCP server dsh_host.')
-    expect(devin.lease.instructions).not.toContain('Agent names resolve within the caller’s subagent tree')
-    expect(devin.client.getInstructions()).toContain('Load listed DSH host skills with the "skill" tool')
+    const generic = await openFor('generic')
+    expect(generic.lease.instructions).toContain('Current DSH tools connection: MCP server dsh_host.')
+    expect(generic.lease.instructions).not.toContain('Agent names resolve within the caller’s subagent tree')
+    expect(generic.client.getInstructions()).toContain('Load listed DSH host skills with the "skill" tool')
 
     // Guard blocks dsh-upgrade-plugin and dsh-doc (while cordisInspect is off)
-    const blockedUpgrade = await devin.client.callTool({ name: 'skill', arguments: { name: 'dsh-upgrade-plugin' } })
+    const blockedUpgrade = await generic.client.callTool({ name: 'skill', arguments: { name: 'dsh-upgrade-plugin' } })
     expect(blockedUpgrade.isError).toBe(true)
-    const blockedDoc = await devin.client.callTool({ name: 'skill', arguments: { name: 'dsh-doc' } })
+    const blockedDoc = await generic.client.callTool({ name: 'skill', arguments: { name: 'dsh-doc' } })
     expect(blockedDoc.isError).toBe(true)
     expect(skillExecute).not.toHaveBeenCalled()
 
     // Enabling cordisInspect unlocks dsh-doc while still blocking dsh-upgrade-plugin
     policy = { ...policy, supplements: resolveAcpSupplements({ cordisInspect: true }), hasHostSkills: true }
-    const okDoc = await devin.client.callTool({ name: 'skill', arguments: { name: 'dsh-doc' } })
+    const okDoc = await generic.client.callTool({ name: 'skill', arguments: { name: 'dsh-doc' } })
     expect(okDoc.isError).not.toBe(true)
     expect(skillExecute).toHaveBeenCalledWith({ name: 'dsh-doc' })
-    const stillBlockedUpgrade = await devin.client.callTool({
+    const stillBlockedUpgrade = await generic.client.callTool({
       name: 'skill',
       arguments: { name: 'dsh-upgrade-plugin' },
     })

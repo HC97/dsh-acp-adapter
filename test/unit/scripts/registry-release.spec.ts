@@ -94,7 +94,7 @@ describe('optional Registry refresh for releases', () => {
     expect(f.report()).toMatchObject({
       status: 'updated',
       agentCount: 2,
-      icons: { online: true, review: { added: 'no reviewed icon' } },
+      icons: { online: true, review: { 'codex-acp': 'absent from catalog', 'antigravity-acp': 'absent from catalog' } },
       changes: {
         added: ['added'],
         removed: ['removed'],

@@ -8,11 +8,11 @@
 
 ## 会话中的 Agent 模式与 DSH 工具权限
 
-选择 ACP 模型后，可在输入框预选连接检查返回的设置；若未手动预选，新会话在 Agent 提供 `auto`（如 Antigravity、CodeBuddy）或 `agent`（如 Codex 的 Auto review）模式时默认启用该模式，并将已确认的模式持久化保存在本地 Sidecar 中，在 MCP 工具桥刷新、空闲进程重连或 DSH 重启恢复原会话时自动还原，避免模式静默降级。部分空闲会话允许在断线时预选下次模式，其他设置需重连后修改。运行中或仅有查看权限时只读。
+选择 ACP 模型后，可在输入框预选连接检查返回的设置；若未手动预选，新会话在 Agent 提供 `auto`（如 Antigravity）或 `agent`（如 Codex 的 Auto review）模式时默认启用该模式，并将已确认的模式持久化保存在本地 Sidecar 中，在 MCP 工具桥刷新、空闲进程重连或 DSH 重启恢复原会话时自动还原，避免模式静默降级。部分空闲会话允许在断线时预选下次模式，其他设置需重连后修改。运行中或仅有查看权限时只读。
 
 选择 ACP 模型后，通过输入区的 Agent 菜单切换模式。适配器只对当前 `dsh_host` 桥上身份核实的内置工具按下列规则答复 ACP 授权请求。宿主权限和组织策略仍然生效。
 
-- **全模式常驻放行**：第一层核心交互与技能加载工具（`present`、`ask_user_question`、`todo_write`、`skill`）与只读内置补充工具（`web_fetch`、`cordis_inspect`、`list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource`、`schedule_list`、`schedule_view`）在所有模式（含 `plan` / `read-only`）下自动放行，避免 `ask_user_question` 先弹权限卡再弹提问卡的双重交互。
+- **所有模式**均可自动答复已核实的 DSH 核心交互、技能和只读补充工具请求。通用 ACP 连接必须提供唯一的 allow_once 选项才能自动同意。工具标题和选项 ID 不能作为持续授权的依据。
 - **`auto` / `agent` 及更高自动执行模式联动放行**：当外部 Agent 处于 `auto`、`agent`、`agent-full-access` 等自动执行模式时，有状态内置宿主补充工具（`cua_run_code`、`schedule_create`、`schedule_edit`、`create_agent_session`、`enter_worktree`、`exit_worktree`、`forge_*`）按单次授权自动放行，交由 DSH 自身权限体系（如 CUA 按目标应用与系统键鼠的独立授权、宿主补充开关及执行守卫）单点把关；一旦在会话中切换为 `default`、`accept-edits`、`workspace-write`、`plan`、`read-only` 等更低模式，下一次调用立即恢复 ACP 授权询问。
 - **第三方外部连接器始终保留审批**：宿主转发的外部 MCP 连接器工具（`mcp__*`）在任何模式下均不自动代批。
 
@@ -49,7 +49,3 @@ DSH 默认使用 `ask`。`never` 会直接拒绝需要原生审批的请求。`d
 ## Antigravity 的项目命令授权
 
 命令和 MCP 工具分别授权。即使 CLI 保存了 Global Allow 或 Project 规则，ACP 在新会话或重连时仍可能询问。插件不提供按项目记住命令的选项。若需人工确认，请保留 Agent 的询问规则。
-
-## CodeBuddy 的人工规则
-
-CodeBuddy 的 `auto` 模式可能直接写入，即使配置了 `permissions.ask`，DSH 也未必收到请求。需要人工确认时，请在隔离项目中先验证 `default` 模式及实际使用的规则。

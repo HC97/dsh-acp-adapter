@@ -1,5 +1,4 @@
 /** Browser-safe profile contract and identity rules. */
-import { ACP_CONFIG_IDENTIFIER_MAX } from './config-options.ts'
 /**
  * Settings namespace storing the ACP agent list.
  * 当前设置区段与包名一致。旧 `dsh-acp` settings 由
@@ -98,17 +97,11 @@ function shortSecretHash(value: string): string {
 
 // Runtime identities are shared; their trusted execution behavior stays host-side.
 
-/** Explicitly supported ACP backend identity bindings. */
-export type AcpAgentId = 'devin' | 'codex' | 'claude' | 'codebuddy' | 'antigravity'
-
-/** Read compatibility only: a retired binding remains unavailable until explicitly removed. */
-export type AcpConfiguredRuntime = AcpAgentId | 'kimi'
-
-/** 所有可显式绑定的合法 runtime（settings schema 使用）。 */
-export const ACP_AGENT_IDS: readonly AcpAgentId[] = ['devin', 'codex', 'claude', 'codebuddy', 'antigravity']
-
-/** 当前版本完成端到端适配与实测的内置 runtime（添加目录与批量检查范围）。 */
-export const SUPPORTED_ACP_AGENT_IDS: readonly AcpAgentId[] = ['codex', 'antigravity']
+export const ACP_AGENT_IDS = ['codex', 'antigravity'] as const
+export type AcpAgentId = (typeof ACP_AGENT_IDS)[number]
+// Recognize previously stored settings without routing them to a dedicated implementation.
+export const ACP_CONFIGURED_RUNTIMES = [...ACP_AGENT_IDS, 'devin', 'claude', 'codebuddy', 'kimi'] as const
+export type AcpConfiguredRuntime = (typeof ACP_CONFIGURED_RUNTIMES)[number]
 
 type LaunchIdentity = {
   readonly runtime?: AcpConfiguredRuntime | undefined
@@ -126,10 +119,7 @@ export function isSupportedAcpAgent(id: string, config?: LaunchIdentity): boolea
 }
 
 const RUNTIME_REGISTRY_IDS: Readonly<Record<AcpAgentId, string>> = {
-  devin: 'devin',
   codex: 'codex-acp',
-  claude: 'claude-acp',
-  codebuddy: 'codebuddy-code',
   antigravity: 'antigravity-acp',
 }
 
@@ -159,11 +149,6 @@ export function catalogIdOf(
 ): string {
   const runtime = effectiveRuntimeOf(id, config)
   return config.catalogId ?? (runtime === undefined ? id : RUNTIME_REGISTRY_IDS[runtime])
-}
-
-/** Used only when creating a catalog preset; never infer runtime from saved catalogId. */
-export function runtimeForCatalogId(id: string): AcpAgentId | undefined {
-  return ACP_AGENT_IDS.find((runtime) => RUNTIME_REGISTRY_IDS[runtime] === id)
 }
 
 export function absoluteLaunchPath(value: string, platform?: string): boolean {
@@ -196,65 +181,4 @@ export function isDirectAntigravityLaunch(
     args[0] === 'acp' &&
     (args.length === 1 || (args.length === 2 && args[1] === '--stdio'))
   )
-}
-
-export function isLocalOpenCodeProfile(
-  profile: { readonly command: string; readonly args?: readonly string[] | undefined },
-  includeNpmShim = false,
-): boolean {
-  const args = Array.isArray(profile.args) ? profile.args : []
-  const executable = profile.command.split(/[\\/]/).at(-1)?.toLowerCase()
-  return (
-    (executable === 'opencode' || executable === 'opencode.exe' || (includeNpmShim && executable === 'opencode.cmd')) &&
-    args.length === 1 &&
-    args[0] === 'acp'
-  )
-}
-
-const devinStartupModes = new Set([
-  'normal',
-  'auto',
-  'accept-edits',
-  'smart',
-  'dangerous',
-  'yolo',
-  'bypass',
-  'autonomous',
-])
-
-function isDevinModelFlagValue(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.length > 0 &&
-    value.length <= ACP_CONFIG_IDENTIFIER_MAX &&
-    value.trim() === value &&
-    !value.startsWith('-') &&
-    !/[\u0000-\u001f\u007f]/.test(value)
-  )
-}
-
-/** Recognize a direct local Devin ACP invocation. */
-export function isLocalDevinProfile(config: {
-  readonly command: string
-  readonly args?: readonly string[] | undefined
-}): boolean {
-  if (!/^devin(?:\.exe)?$/i.test(config.command.split(/[\\/]/).at(-1) ?? '')) return false
-  const args = Array.isArray(config.args) ? config.args : []
-  let acp = false
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i]!
-    if (arg === 'acp' && !acp) {
-      acp = true
-      continue
-    }
-    if (arg === '--sandbox' && !acp) continue
-    const separator = arg.indexOf('=')
-    const flag = separator < 0 ? arg : arg.slice(0, separator)
-    const value = separator < 0 ? args[++i] : arg.slice(separator + 1)
-    if (flag === '--model' && isDevinModelFlagValue(value)) continue
-    if (flag === '--process-model' && (value === 'daemon' || value === 'in-process')) continue
-    if (flag === '--permission-mode' && !acp && value && devinStartupModes.has(value)) continue
-    return false
-  }
-  return acp
 }

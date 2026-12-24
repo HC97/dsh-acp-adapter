@@ -39,7 +39,7 @@ vi.mock('react', async () => {
 })
 
 import { AcpPanelController, type AcpSettingsOp } from '../../../src/client/data/controller.ts'
-import { supportedCatalogEntries } from '../../../src/client/data/catalog.ts'
+import { catalogEntries } from '../../../src/client/data/catalog.ts'
 import {
   decodeHostLinkedCapabilities,
   draftFromAgent,
@@ -300,7 +300,7 @@ describe('ACP host supplements controller and UI', () => {
   })
 
   it('narrows AgentCatalogMenu strictly to Codex + Google Antigravity + Manual Add and opens editor when already added', () => {
-    expect(supportedCatalogEntries().map((entry) => entry.id)).toEqual(['codex-acp', 'antigravity-acp'])
+    expect(catalogEntries().map((entry) => entry.id)).toEqual(['codex-acp', 'antigravity-acp'])
     const t = (key: keyof typeof zh, params?: Record<string, string | number>) =>
       zh[key].replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name] ?? ''))
     const openAdd = vi.fn()

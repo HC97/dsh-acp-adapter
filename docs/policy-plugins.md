@@ -13,7 +13,7 @@
 | `dsh-acp/elicitation-permission-policy` | [经过核实的 Codex MCP 单次授权表单](#codex-的-mcp-审批表单)。                          |
 | `dsh-acp/pre-tool-policy`               | [Antigravity 的原生命令](#让-antigravity-在同一轮读到命令拒绝理由)，只支持拒绝或交回。 |
 
-Agent 直接执行自带工具或直接调用 MCP 时，插件收不到对应的 ACP 审批请求。Devin 仅对工具桥已核实的 DSH 工具开放前两条策略链。DSH 执行端仍独立检查权限。
+Agent 直接执行自带工具或直接调用 MCP 时，插件收不到对应的 ACP 审批请求。DSH 执行端仍独立检查权限。
 
 ## 安装与公开入口
 
@@ -64,7 +64,7 @@ export async function apply(ctx: Context): Promise<void> {
 
 ## DSH 补丁预检
 
-收到 `session/request_permission` 时，适配器先确认当前 MCP 连接中的 `apply_patch` 来自 DSH 官方文件工具，并加载该工具实际使用的解析器。参数必须由这条请求直接提供，位于 `rawInput` 或经严格核实的 MCP 包装内（CodeBuddy 的 `rawInput.params`、Codex 的 `rawInput.arguments`）。参数只能包含一个非空字符串字段 `input`，上限为 262,144 个 UTF-16 代码单元。策略和审批卡可能看到此前工具更新补充的参数。由于这些内容可能还没传完，适配器不会仅凭它们判定语法错误。预检不读写目标文件，也不判断补丁能否应用到当前文件。
+收到 `session/request_permission` 时，适配器先确认当前 MCP 连接中的 `apply_patch` 来自 DSH 官方文件工具，并加载该工具实际使用的解析器。参数必须由这条请求直接提供，位于 `rawInput` 或经严格核实的 MCP 包装内（Codex 的 `rawInput.arguments`）。参数只能包含一个非空字符串字段 `input`，上限为 262,144 个 UTF-16 代码单元。策略和审批卡可能看到此前工具更新补充的参数。由于这些内容可能还没传完，适配器不会仅凭它们判定语法错误。预检不读写目标文件，也不判断补丁能否应用到当前文件。
 
 启用「执行主机」后，插件仍可预检由 DSH 官方 `switch` 模式包装的工具，前提是能核实原工具、参数定义和执行函数均未被替换。预检不会选择主机、建立 SSH 连接或放宽授权。自定义路由、显式主机参数或无法核实的包装沿用正常审批。
 
@@ -131,7 +131,7 @@ Cordis 按顺序调用处理者。前面的允许可能使后面的拒绝没有�
 
 普通交互问题、合成的内部审批、ACP 客户端文件与终端操作有独立处理路径。父会话只代呈请求，回复、执行身份和审计仍归实际执行的子会话。取消或实例替换会使迟到决定失效。
 
-仅凭工具显示名无法确定 MCP 服务和工具身份。Antigravity 报告合成名称，或 OpenCode 只标识外层 `execute` 时，`dshTool` 可能为空。依赖 DSH 工具清单的规则不能据此允许调用。请按部署需求委托下一条规则或明确拒绝。
+仅凭工具显示名无法确定 MCP 服务和工具身份。Antigravity 报告合成名称，或 只标识外层 `execute` 时，`dshTool` 可能为空。依赖 DSH 工具清单的规则不能据此允许调用。请按部署需求委托下一条规则或明确拒绝。
 
 ## Codex 的 MCP 审批表单
 

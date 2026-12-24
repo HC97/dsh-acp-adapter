@@ -24,7 +24,7 @@ export const codexModelProbeOptions = {
   probeModelConfigConcurrency: 1,
 } as const
 
-/** Codex and CodeBuddy may corroborate an MCP call with structured input. */
+/** Codex may corroborate an MCP call with structured input. */
 export function codexMcpInput(call: ToolCallUpdate, serverName: string): { tool?: string } | undefined {
   if (call._meta?.is_mcp_tool_call !== true) return undefined
   const input = plainToolRecord(call.rawInput)

@@ -5,7 +5,7 @@ import { acpRemoteFailure, badRequest } from './errors.ts'
 import { probeRow, sharedProviderStatus } from './provider-health.ts'
 import type { Principal } from '@deepseek-ai/dsh-typert-protocol'
 import { acpRouteId, ACP_AGENT_ID_PATTERN, retiredAgentReason } from '../domain/session/agent-config.ts'
-import { acpProbeConfigKey, catalogIdOf } from '../domain/session/agent-config.ts'
+import { acpProbeConfigKey, catalogIdOf, isDirectAntigravityLaunch } from '../domain/session/agent-config.ts'
 import { registryVersionOf } from '../domain/session/registry-versions.ts'
 import { deriveAcpAgentState } from '../domain/session/agent-state.ts'
 import type {
@@ -153,9 +153,10 @@ export class AgentHealth {
           (recheck && executable ? await this.readExecutableVersion(config.command, searchEnv, signal) : null)
         // Readiness is the last completed outcome for this exact configuration.
         // Runtime consumers independently re-probe after their bounded TTL.
-        // 版本参考共用同一绑定事实：runtime 绑定 → catalogIdOf → 快照
-        // version；普通 profile 按 agent id 直查。
-        const referenceVersion = registryVersionOf(catalogIdOf(id, config))
+        // The local agy CLI and standalone Registry server have unrelated releases.
+        const referenceVersion = isDirectAntigravityLaunch(id, config)
+          ? undefined
+          : registryVersionOf(catalogIdOf(id, config))
         return {
           id,
           name: config.name,

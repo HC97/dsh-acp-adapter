@@ -12,7 +12,7 @@
 
 [中文](README.md) · [Install and update](#install-and-update) · [Connect an Agent](#connect-an-agent) · [Troubleshooting](docs/native-reuse.en.md#troubleshooting-and-feedback)
 
-Choose Devin, Codex, Claude Agent, OpenCode, Antigravity or CodeBuddy in the **DeepSeek Harness** model menu. Use the Agent you already signed in to on your computer.
+Use Codex or Google Antigravity in **DeepSeek Harness** with the built-in presets. Add other ACP Agents manually with their executable and arguments.
 
 ![A DSH conversation showing reasoning, a code diff, test results and remaining quota](docs/images/conversation-en.png)
 
@@ -42,10 +42,8 @@ dsh plugin --profile web add ./zaimokuza-dsh-acp-adapter-0.4.0-rc.1.tgz --save-e
 ## Connect an Agent
 
 1. [Install the Agent CLI and sign in](docs/agent-compatibility.en.md#launch-and-sign-in) on the computer running DSH.
-2. Open **Plugins → ACP adapter → Add Agent**. Search by name or command, select the Agent, save and wait for the connection check.
+2. Open **Plugins → ACP adapter → Add Agent**. Choose a preset or add a manual connection. Save and wait for the connection check.
 3. Open the model menu at the bottom right of a new conversation. Choose an Agent by its icon and name. If the connected Agent lists no models, use **Agent current configuration**.
-
-![Six Agents, connection status and the Add Agent button in plugin details](docs/images/agents-en.png)
 
 ## Start working
 

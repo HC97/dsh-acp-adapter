@@ -91,7 +91,7 @@ describe('public documentation contract', () => {
     const commands = (guide: string) => guide.match(/^(?:npx @deepseek-ai\/dsh@\S+|dsh) plugin --profile .+$/gm)
     expect(commands(zh)).toEqual(commands(en))
     for (const guide of [zh, en]) {
-      for (const agent of ['Devin', 'Codex', 'Claude']) expect(guide).toContain(agent)
+      for (const agent of ['Codex', 'Google Antigravity']) expect(guide).toContain(agent)
       expect(guide).toContain(name)
       expect(guide).toContain('`latest`')
       expect(guide).not.toMatch(/\badd\s+@zaimokuza\/dsh-acp-adapter(?:\s|$)/m)
@@ -106,9 +106,11 @@ describe('public documentation contract', () => {
       expect(metadata.meta.detail).not.toMatch(/^README/)
       expect(packed.has(metadata.meta.detail), `${language} detail must ship with the plugin`).toBe(true)
       const readme = language === 'zh' ? 'README.md' : 'README.en.md'
-      for (const scene of ['conversation', 'agents']) {
-        expect(documentationLinks(readme)).toContain(`docs/images/${scene}-${language}.png`)
-      }
+      const screenshot = 'docs/images/conversation-' + language + '.png'
+      expect(documentationLinks(readme)).toContain(screenshot)
+      expect(packed.has(screenshot)).toBe(true)
+      expect(packed.has('assets/registry/registry.json')).toBe(false)
+      expect(packed.has('lib/registry-versions.json')).toBe(true)
       const anchor = language === 'zh' ? '连接-agent' : 'connect-an-agent'
       const packageSpec = `${pkg.name}@${pkg.version}`
       for (const guide of [read(metadata.meta.detail), read(readme)]) expect(guide).toContain(packageSpec)

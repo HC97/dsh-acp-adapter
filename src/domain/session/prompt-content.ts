@@ -367,7 +367,7 @@ export interface PromptContentOptions {
   readonly modelContextSnapshots?: readonly ModelContextSnapshot[]
   /** Effective frozen request history, supplied only for an explicit blank rebind. */
   readonly reboundAgentInstructions?: readonly RequestMessage[]
-  /** Skip host-injected AGENTS.md / CLAUDE.md messages when the ACP CLI natively loads workspace instructions. */
+  /** Skip host-injected workspace instructions when the ACP CLI natively loads workspace instructions. */
   readonly omitAgentInstructions?: boolean
   /** Strip DSH self-development checkout/Web-GUI lines from runtime-context snapshots and messages. */
   readonly stripHarnessDevContext?: boolean

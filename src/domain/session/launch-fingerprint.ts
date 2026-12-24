@@ -1,3 +1,4 @@
+import { ACP_CONFIG_IDENTIFIER_MAX } from '../../contract/config-options.ts'
 /**
  * The complete fingerprint identifies a launch for process reuse and authority.
  * Ordinary session continuation compares the destination separately.
@@ -14,7 +15,7 @@
  * 显式**不进** blocking 指纹的分量（保持既有语义）：
  * - canonical cwd：由 binding.canonicalCwd 与预检①（'cwd-changed'）覆盖。
  * - capability/config hash：保持 advisory（capabilityHash/configHash 字段
- *   只记录不阻断），保住热切换与 devin 既有行为。
+ *   只记录不阻断），保留已有会话的配置切换行为。
  *
  * @module @zaimokuza/dsh-acp-adapter/domain/session/launch-fingerprint
  */
@@ -23,7 +24,7 @@
 import { createHash } from 'node:crypto'
 import { basename } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { effectiveRuntimeOf, isLocalDevinProfile, type AcpStubAgentConfig } from './agent-config.ts'
+import { effectiveRuntimeOf, type AcpStubAgentConfig } from './agent-config.ts'
 import { windowsPathForComparison } from '../../contract/windows-path.ts'
 import { executableOverrideEnvFor } from '../../agents/compatibility.ts'
 import { ACP_NATIVE_XDG_ENV_KEYS } from '../policy/sandbox.ts'
@@ -150,11 +151,13 @@ export function acpLaunchFingerprint(input: AcpLaunchFingerprintInput): AcpLaunc
   if (windows) {
     // Local native CLIs use the Windows user home. Devin also stores native account and
     // session data under AppData. For other Agents, track AppData selected by the profile.
-    const devin = runtime === 'devin' || isLocalDevinProfile(input.config)
+    const devin = runtime === 'devin' || usedAppDataInSavedFingerprint(input.config)
     stateKeys.push('USERPROFILE', ...WINDOWS_DATA_KEYS.filter((key) => devin || Object.hasOwn(explicit, key)))
   }
   const overrideEnv =
-    runtime === 'claude' ? 'CLAUDE_CODE_EXECUTABLE' : executableOverrideEnvFor(runtime === 'kimi' ? undefined : runtime)
+    runtime === 'claude'
+      ? 'CLAUDE_CODE_EXECUTABLE'
+      : executableOverrideEnvFor(runtime === 'antigravity' ? runtime : undefined)
   // Credential/environment references are intentionally not modeled by the
   // adapter. Native Agent Access inherits the process snapshot; old bindings
   // may still carry the nullable field for migration compatibility.
@@ -292,4 +295,52 @@ export function acpSessionLaunchCanContinue(saved: AcpLaunchFingerprint, current
     saved.explicitEnv &&
     isDeepStrictEqual(launchDestination(saved, migrateWindows), launchDestination(current, migrateWindows)),
   )
+}
+
+const devinStartupModes = new Set([
+  'normal',
+  'auto',
+  'accept-edits',
+  'smart',
+  'dangerous',
+  'yolo',
+  'bypass',
+  'autonomous',
+])
+
+function isDevinModelFlagValue(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= ACP_CONFIG_IDENTIFIER_MAX &&
+    value.trim() === value &&
+    !value.startsWith('-') &&
+    !/[\u0000-\u001f\u007f]/.test(value)
+  )
+}
+
+/** Reproduce the Windows state keys already used by saved launch fingerprints. */
+function usedAppDataInSavedFingerprint(config: {
+  readonly command: string
+  readonly args?: readonly string[] | undefined
+}): boolean {
+  if (!/^devin(?:\.exe)?$/i.test(config.command.split(/[\\/]/).at(-1) ?? '')) return false
+  const args = Array.isArray(config.args) ? config.args : []
+  let acp = false
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!
+    if (arg === 'acp' && !acp) {
+      acp = true
+      continue
+    }
+    if (arg === '--sandbox' && !acp) continue
+    const separator = arg.indexOf('=')
+    const flag = separator < 0 ? arg : arg.slice(0, separator)
+    const value = separator < 0 ? args[++i] : arg.slice(separator + 1)
+    if (flag === '--model' && isDevinModelFlagValue(value)) continue
+    if (flag === '--process-model' && (value === 'daemon' || value === 'in-process')) continue
+    if (flag === '--permission-mode' && !acp && value && devinStartupModes.has(value)) continue
+    return false
+  }
+  return acp
 }

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AcpAgentId, AcpStubAgentConfig } from '../../../src/contract/agent-config.ts'
 import { prepareAgentLaunch } from '../../../src/host/composition/agent-launch.ts'
+import { effectiveRuntimeOf } from '../../../src/contract/agent-config.ts'
 import { acpLaunchFingerprint, profileLaunchIdentityHash } from '../../../src/domain/session/launch-fingerprint.ts'
 
 let originalEnvironment = process.env
@@ -133,8 +134,9 @@ describe('session HTTP MCP loopback routing', () => {
   })
 
   it.each(['claude', 'codebuddy', 'devin', undefined] as const)(
-    'leaves runtime %s environment unchanged',
-    async (runtime) => {
+    'leaves saved profile %s environment unchanged',
+    async (stored) => {
+      const runtime = effectiveRuntimeOf('custom', stored ? { runtime: stored } : undefined)
       vi.stubEnv('NO_PROXY', 'parent.internal')
       const profile = config({ NO_PROXY: 'profile.internal', no_proxy: 'profile-lower.internal', KEEP: 'yes' })
       const launch = await prepareAgentLaunch(runtime, profile)

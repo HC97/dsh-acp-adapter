@@ -13,7 +13,7 @@ Select a Host-local event by request type. Each `session/request_permission` ent
 | `dsh-acp/elicitation-permission-policy` | [Verified Codex MCP approval forms](#codex-mcp-approval-forms) with a one-time choice.       |
 | `dsh-acp/pre-tool-policy`               | [Antigravity native commands](#same-turn-command-denial-in-antigravity). Deny or defer only. |
 
-When the Agent runs a built-in tool or calls MCP directly, there is no corresponding ACP permission request. For Devin, the first two events apply only to verified DSH bridge tools. DSH enforces its own checks at execution.
+When the Agent runs a built-in tool or calls MCP directly, there is no corresponding ACP permission request. DSH enforces its own checks at execution.
 
 ## Installation and public entry
 
@@ -64,7 +64,7 @@ Pass `request.signal` to your rule service and release resources on cancellation
 
 ## DSH patch syntax check
 
-On `session/request_permission`, the adapter verifies that the current MCP connection exposes the official DSH `apply_patch` tool and loads that tool’s own parser. The request itself must supply the arguments in `rawInput` or in an exact, verified MCP wrapper (CodeBuddy `rawInput.params` or Codex `rawInput.arguments`). The arguments must contain only a non-blank `input` string of at most 262,144 UTF-16 code units. Earlier tool updates can supply context to a policy or a card. They may be incomplete, so they cannot trigger a syntax rejection on their own. The check never reads or writes target files or tests whether the patch applies to their contents.
+On `session/request_permission`, the adapter verifies that the current MCP connection exposes the official DSH `apply_patch` tool and loads that tool’s own parser. The request itself must supply the arguments in `rawInput` or in an exact, verified MCP wrapper (Codex `rawInput.arguments`). The arguments must contain only a non-blank `input` string of at most 262,144 UTF-16 code units. Earlier tool updates can supply context to a policy or a card. They may be incomplete, so they cannot trigger a syntax rejection on their own. The check never reads or writes target files or tests whether the patch applies to their contents.
 
 With Host enabled, preflight also recognizes the official DSH `switch` wrapper after verifying the original tool, parameter definition and execution function. It never selects a host, connects over SSH or grants access. Custom routes, explicit host arguments and unverified wrappers follow normal approval.
 
@@ -131,7 +131,7 @@ Unregistering a rule stops new requests. The provider still owns cleanup of acce
 
 Interactive questions, synthetic internal approvals, ACP client file operations and terminal operations follow separate paths. The parent only displays the request. Replies, execution and audit stay with the child. Cancellation or instance replacement invalidates late decisions.
 
-A display name alone cannot identify an MCP server and tool. A combined name from Antigravity or an outer `execute` operation from OpenCode can leave `dshTool` absent. An allowlist for DSH tools cannot grant access on this evidence. Delegate or explicitly deny according to your deployment rules.
+A display name alone cannot identify an MCP server and tool. A combined name from Antigravity or an outer `execute` operation can leave `dshTool` absent. An allowlist for DSH tools cannot grant access on this evidence. Delegate or explicitly deny according to your deployment rules.
 
 ## Codex MCP approval forms
 

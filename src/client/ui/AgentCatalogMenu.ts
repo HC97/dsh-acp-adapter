@@ -2,7 +2,7 @@ import { createElement as h, useEffect, useLayoutEffect, useRef, useState, type 
 import { IconPlusOutlineMedium, Menu } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { draftFromCatalogEntry, emptyDraft, type AcpAgentConfig, type AgentDraft } from '../data/logic.ts'
 import { presetRuntime } from '../../contract/agent-config.ts'
-import { supportedCatalogEntries, type AcpCatalogEntry } from '../data/catalog.ts'
+import { catalogEntries, type AcpCatalogEntry } from '../data/catalog.ts'
 import type { AcpTranslate } from './agent-settings-types.ts'
 import { adapterPackage } from './portal-scope.ts'
 import { AgentIcon } from './AgentIcon.ts'
@@ -63,11 +63,9 @@ export function AgentCatalogMenu({
     }
   }, [addMenuOpen, addTrigger])
   const customAgentItemId = 'custom'
-  const entries = supportedCatalogEntries()
+  const entries = catalogEntries()
   const existingProfileFor = (entry: AcpCatalogEntry): string | undefined =>
-    entry.runtime === undefined
-      ? undefined
-      : Object.keys(agents).find((id) => presetRuntime(agents[id]) === entry.runtime)
+    Object.keys(agents).find((id) => presetRuntime(agents[id]) === entry.runtime)
   const catalogItem = (entry: AcpCatalogEntry) => {
     const existingId = existingProfileFor(entry)
     const badge = existingId !== undefined ? t('catalogConfigured') : entry.version
@@ -111,7 +109,7 @@ export function AgentCatalogMenu({
         openAdd(emptyDraft())
         return
       }
-      const selected = supportedCatalogEntries().find((entry) => entry.id === id)
+      const selected = entries.find((entry) => entry.id === id)
       const existingId = selected === undefined ? undefined : existingProfileFor(selected)
       if (existingId !== undefined && openEdit !== undefined) {
         openEdit(existingId)

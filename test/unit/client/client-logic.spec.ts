@@ -168,44 +168,21 @@ describe('settings identifiers and catalog defaults', () => {
 
   it('lists verified Agents first and builds valid drafts from the bundled registry', () => {
     const testedIds = ['codex-acp', 'antigravity-acp']
-    const tested = catalogEntries().slice(0, testedIds.length)
-    const other = catalogEntries().slice(testedIds.length)
-    expect(tested.map((entry) => entry.id)).toEqual(testedIds)
-    expect(tested.every((entry) => entry.verification === 'adapter-tested')).toBe(true)
-    expect(other.every((entry) => entry.verification === 'unverified')).toBe(true)
-    const otherIds = registrySnapshot.agents
-      .map((agent) => agent.id)
-      .filter((id) => id !== 'kimi' && id !== 'kimi-code' && !testedIds.includes(id))
-    expect(other.map((entry) => entry.id)).toEqual(otherIds)
+    expect(catalogEntries().map((entry) => entry.id)).toEqual(testedIds)
     for (const entry of catalogEntries()) {
       expect(ACP_AGENT_ID_PATTERN.test(entry.id), entry.id).toBe(true)
       const draft = draftFromCatalogEntry(entry.id)
       expect(draft, entry.id).toBeDefined()
       if (draft === undefined) continue
-      if (entry.requiresCommand) {
-        expect(draft.command).toBe('')
-        expect(validateAgentDraft(draft, {}, undefined).config).toBeUndefined()
-        continue
-      }
       const { config } = validateAgentDraft(draft, {}, undefined)
       expect(config, entry.id).toBeDefined()
       expect(config, entry.id).toMatchObject({ name: expect.any(String), command: expect.any(String) })
     }
   })
 
-  it('seeds distribution args/env only for new profiles and leaves platform commands manual', () => {
-    const openCode = draftFromCatalogEntry('opencode')
-    expect(openCode).toMatchObject({ command: 'opencode', argsText: 'acp' })
-    expect(openCode?.runtime).toBeUndefined()
-    expect(draftFromCatalogEntry('minion-code')?.argsText).toBe('acp')
-    expect(draftFromCatalogEntry('fast-agent')).toMatchObject({ argsText: '-x', envText: 'FAST_AGENT_MODEL=codexplan' })
-    expect(draftFromCatalogEntry('vtcode')).toMatchObject({
-      command: '',
-      argsText: 'acp',
-      envText: 'VT_ACP_ENABLED=1\nVT_ACP_ZED_ENABLED=1',
-    })
-    expect(catalogEntryOf('poolside')).toMatchObject({ command: '', requiresCommand: true })
-    expect(catalogEntryOf('vtcode')?.installHint).toMatch(/^https:/)
+  it('preserves manual launch arguments without third-party executable prefills', () => {
+    for (const id of ['opencode', 'claude-acp', 'codebuddy-code', 'fast-agent', 'devin'])
+      expect(catalogEntryOf(id)).toBeUndefined()
     const custom = {
       name: 'My fast agent',
       command: '/opt/my-agent',
@@ -486,7 +463,8 @@ describe('草稿种子：emptyDraft / draftFromCatalogEntry / draftFromAgent', (
   })
 
   it('derives display-only login guidance without changing saved custom hints or runtime identity', () => {
-    expect(agentLoginHint('custom-codex', { catalogId: 'codex-acp' })).toBe('codex login')
+    expect(agentLoginHint('custom-codex', { catalogId: 'codex-acp' })).toBeUndefined()
+    expect(agentLoginHint('manual', { command: 'codex-acp' })).toBe('codex login')
     expect(agentLoginHint('claude', {})).toBeUndefined()
     expect(agentLoginHint('custom', { runtime: 'codebuddy', loginHint: 'company-login' })).toBe('company-login')
     expect(agentLoginHint('unknown', {})).toBeUndefined()
@@ -497,12 +475,7 @@ describe('草稿种子：emptyDraft / draftFromCatalogEntry / draftFromAgent', (
     expect(emptyDraft()).toEqual({ id: '', name: '', command: '', argsText: '', envText: '', loginHint: '' })
   })
 
-  it.each([
-    ['devin', 'devin', 'devin', ['acp'], 'devin auth login'],
-    ['claude-acp', 'claude', 'claude-agent-acp', [], 'claude'],
-    ['codex-acp', 'codex', 'codex-acp', [], 'codex login'],
-    ['codebuddy-code', 'codebuddy', 'codebuddy-code', ['--acp'], 'codebuddy'],
-  ] as const)(
+  it.each([['codex-acp', 'codex', 'codex-acp', [], 'codex login']] as const)(
     'preserves %s launch settings from the catalog through saving the draft',
     (id, runtime, command, args, loginHint) => {
       const draft = draftFromCatalogEntry(id)!
@@ -528,23 +501,6 @@ describe('草稿种子：emptyDraft / draftFromCatalogEntry / draftFromAgent', (
       })
     },
   )
-
-  it('draftFromCatalogEntry 普通条目：sidecar 预填 command/args、无 runtime、无 loginHint', () => {
-    const entry = catalogEntries().find((candidate) => candidate.runtime === undefined)
-    expect(entry).toBeDefined()
-    if (entry === undefined) return
-    const draft = draftFromCatalogEntry(entry.id)
-    expect(draft).toEqual({
-      id: entry.id,
-      catalogId: entry.id,
-      name: entry.name,
-      command: entry.command,
-      argsText: entry.args.join('\n'),
-      envText: '',
-      loginHint: '',
-    })
-    expect('runtime' in (draft ?? {})).toBe(false)
-  })
 
   it('saves the official Antigravity launch and derives sign-in from the current command', () => {
     const draft = draftFromCatalogEntry('antigravity-acp')!
@@ -986,7 +942,13 @@ describe('错误文本整形：errorMessageOf', () => {
 
 describe('catalog identity survives profile customization', () => {
   it('preserves generic catalog identity through changing ID and editing', () => {
-    const draft = draftFromCatalogEntry('fast-agent')!
+    const draft = draftFromAgent('fast-agent', {
+      name: 'Manual',
+      command: 'manual',
+      args: [],
+      env: {},
+      catalogId: 'fast-agent',
+    })
     const config = validateAgentDraft({ ...draft, id: 'my-fast', name: 'My fast' }, {}, undefined).config!
     expect(config.catalogId).toBe('fast-agent')
     expect(config.runtime).toBeUndefined()

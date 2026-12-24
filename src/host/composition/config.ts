@@ -1,7 +1,12 @@
 /** Validated Agent configuration shared by Loader and the ACP settings editor. */
 import z from '@deepseek-ai/schemastery'
 import type { Volatile } from '@deepseek-ai/cordis'
-import { ACP_AGENT_IDS, ACP_AGENT_ID_PATTERN, acpRouteId, presetRuntime } from '../../domain/session/agent-config.ts'
+import {
+  ACP_CONFIGURED_RUNTIMES,
+  ACP_AGENT_ID_PATTERN,
+  acpRouteId,
+  presetRuntime,
+} from '../../domain/session/agent-config.ts'
 import type { AcpAgentConfig, AcpAgentId, AcpConfiguredRuntime } from '../../domain/session/agent-config.ts'
 import { validExecutableCommand } from '../../contract/agent-config.ts'
 import { ACP_SUPPLEMENT_KEYS, type AcpSupplementsConfig } from '../../contract/supplements.ts'
@@ -65,9 +70,9 @@ function agentConfigOf(id: string, raw: unknown): AcpAgentConfig {
     throw new TypeError(`dsh-acp settings: agents.${id}.catalogId must be a registry identifier`)
   }
   const runtime = raw['runtime']
-  if (runtime !== undefined && runtime !== 'kimi' && !ACP_AGENT_IDS.includes(runtime as AcpAgentId)) {
+  if (runtime !== undefined && !ACP_CONFIGURED_RUNTIMES.includes(runtime as AcpConfiguredRuntime)) {
     throw new TypeError(
-      `dsh-acp settings: agents.${id}.runtime must be one of ${ACP_AGENT_IDS.map((value) => JSON.stringify(value)).join(', ')} (it binds the profile to a specialized runtime)`,
+      `dsh-acp settings: agents.${id}.runtime must be one of ${ACP_CONFIGURED_RUNTIMES.map((value) => JSON.stringify(value)).join(', ')}`,
     )
   }
   return {

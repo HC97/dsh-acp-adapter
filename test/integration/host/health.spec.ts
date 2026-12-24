@@ -660,3 +660,23 @@ it('looks up reference versions by catalog identity after customizing the profil
   }).instance
   expect((await changed.health()).providers[0]?.probe).toMatchObject({ versionCompatibility: null })
 })
+
+it.each([true, false])('keeps agy CLI versions separate from the standalone server (direct %s)', async (direct) => {
+  const { registryVersionOf } = await import('../../../src/domain/session/registry-versions.ts')
+  const config: AcpAgentConfig = {
+    name: 'Example',
+    command: direct ? 'agy' : 'standalone',
+    args: direct ? ['acp'] : [],
+    env: {},
+    catalogId: 'antigravity-acp',
+  }
+  const probe: AcpProbeSnapshotLike = {
+    key: acpProbeConfigKey(config),
+    at: Date.now(),
+    result: { kind: 'ok', models: [], agentInfo: { name: 'custom', version: registryVersionOf('antigravity-acp')! } },
+  }
+  const { instance } = service({ registry: registry({ custom: config }, { 'acp-custom': probe }) })
+  expect((await instance.health()).providers[0]?.probe).toMatchObject({
+    versionCompatibility: direct ? null : 'current',
+  })
+})

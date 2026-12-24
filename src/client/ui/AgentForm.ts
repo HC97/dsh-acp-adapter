@@ -89,7 +89,8 @@ export function AgentForm(props: {
     error !== undefined && (invalidSubmissions > 0 || value.trim() !== '') ? error : undefined
 
   // catalog 播种条目的安装指引（来自 registry 分发事实；纯展示，不自动安装）
-  const seededEntry = props.editingId === undefined ? catalogEntryOf(draft.catalogId ?? draft.id) : undefined
+  const seededEntry =
+    props.editingId === undefined && draft.runtime && draft.catalogId ? catalogEntryOf(draft.catalogId) : undefined
   const installUrl = seededEntry && catalogInstallUrl(seededEntry.installHint)
   const loginHint = agentLoginHint(draft.id, { ...draft, args: parseArgsText(draft.argsText) })
   const envCount =
@@ -128,7 +129,6 @@ export function AgentForm(props: {
             : t('catalogInstallHint', { hint: seededEntry.installHint }),
         )
       : null,
-    seededEntry?.requiresCommand ? h('p', { className: css.hint }, t('catalogManualCommand')) : null,
     textField({
       t,
       id: `dsh-acp-${scope}-name`,

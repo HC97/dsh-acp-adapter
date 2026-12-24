@@ -59,9 +59,8 @@ import { confirmedToolFiles } from './tool-files.ts'
 export { createDshToolBridgeKey } from './bridge-catalog.ts'
 
 /**
- * Stable host MCP server identity (`dsh_host`) so external ACP peers (Antigravity, Codex,
- * OpenCode, Claude, CodeBuddy) retain "Always allow" MCP tool grants across bridge refreshes,
- * reconnects, and new sessions while keeping the 256-bit random loopback URL path secret per lease.
+ * Keep the advertised server name stable across lease renewals. Each
+ * connection still owns a new, random loopback endpoint.
  */
 export const DSH_HOST_MCP_SERVER_NAME = 'dsh_host'
 

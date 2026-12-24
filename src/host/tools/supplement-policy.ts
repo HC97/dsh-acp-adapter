@@ -34,7 +34,7 @@ export interface AcpSupplementPolicyState {
   /** Whether at least one non-masked DSH host skill is available (defaults to true when omitted). */
   readonly nativeAgentsSkills?: ReadonlySet<string>
   readonly hasHostSkills?: boolean
-  /** Whether the peer natively consumes MCP initialize.instructions (e.g. antigravity/codex/claude/opencode). */
+  /** Whether the peer natively consumes MCP initialize.instructions. */
   readonly nativeMcpHandshake?: boolean
 }
 

@@ -16,7 +16,7 @@ import { antigravityCliLoginHint, catalogEntryOf } from './catalog.ts'
 import {
   ACP_AGENT_ID_PATTERN,
   presetRuntime,
-  catalogIdOf,
+  effectiveRuntimeOf,
   validExecutableCommand,
 } from '../../contract/agent-config.ts'
 import type { AcpAgentConfig, AcpConfiguredRuntime } from '../../contract/agent-config.ts'
@@ -91,10 +91,14 @@ export function agentLoginHint(
   config: Pick<AcpAgentConfig, 'runtime' | 'catalogId' | 'loginHint'> &
     Partial<Pick<AcpAgentConfig, 'command' | 'args'>>,
 ): string | undefined {
+  const runtime = effectiveRuntimeOf(id, config)
   return (
     config.loginHint?.trim() ||
-    antigravityCliLoginHint(config.command, config.args) ||
-    catalogEntryOf(catalogIdOf(id, config))?.loginHint
+    (runtime === 'antigravity'
+      ? antigravityCliLoginHint(config.command, config.args)
+      : runtime === 'codex'
+        ? catalogEntryOf('codex-acp')?.loginHint
+        : undefined)
   )
 }
 
@@ -114,7 +118,7 @@ export function draftFromCatalogEntry(entryId: string): AgentDraft | undefined {
     envText: formatEnvText(entry.env),
     loginHint: entry.loginHint ?? '',
     catalogId: entry.id,
-    ...(entry.runtime === undefined ? {} : { runtime: entry.runtime }),
+    runtime: entry.runtime,
   }
 }
 

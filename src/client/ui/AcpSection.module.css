@@ -107,13 +107,6 @@
   gap: 4px;
   min-width: 0;
 }
-.reviewModelValue {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
 .notice {
   margin: 0;
   font-size: 12px;
@@ -217,41 +210,6 @@
 .addButton:focus-visible {
   outline: none;
   box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-}
-.approvalButton {
-  display: inline-flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  box-sizing: border-box;
-  width: 100%;
-  min-height: 40px;
-  padding: 8px 12px;
-  border: 0.5px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-md);
-  background: var(--dsw-alias-bg-layer-1);
-  color: var(--dsw-alias-label-primary);
-  font: inherit;
-  font-size: 14px;
-  line-height: 22px;
-  text-align: left;
-  cursor: pointer;
-}
-@media (hover: hover) {
-  .approvalButton:hover:not(:disabled) {
-    background: var(--dsw-alias-interactive-bg-hover);
-  }
-}
-.approvalButton:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
-}
-.approvalButton:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-.reviewModelMenu[data-match-anchor-width] {
-  max-width: min(anchor-size(width), calc(100vw - 24px));
 }
 .chevron {
   display: inline-flex;
@@ -682,7 +640,6 @@
 /* Forced colors suppress box shadows, including the usual keyboard focus ring. */
 @media (forced-colors: active) {
   .addButton:focus-visible,
-  .approvalButton:focus-visible,
   .preferenceDetails summary:focus-visible,
   .advancedToggle:focus-visible {
     outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));

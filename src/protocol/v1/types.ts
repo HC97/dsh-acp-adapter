@@ -191,7 +191,7 @@ export interface AcpProbeResult {
   /**
    * 模型/模式/思考强度等配置项快照。`undefined` = agent 未提供（优雅降级矩阵：
    * 选择器 ACP 区块隐藏）。取自 `session/new` 响应，缺字段时以响应前的
-   * `config_option_update` 推送兜底（devin 实测流量顺序）。
+   * `config_option_update` 推送兜底。
    */
   configOptions: acp.SessionConfigOption[] | undefined
   /** Detached per-model configuration, excluding the repeated model catalog.
@@ -208,7 +208,7 @@ export interface AcpProbeOptions extends AcpConnectionOptions {
   resolveModel?: string | null
   /** probe 会话的 cwd；缺省建 `os.tmpdir()` 下临时目录并在结束后清理。 */
   cwd?: string
-  /** initialize 与 session/new 各自的超时预算（默认 15s，devin 冷启动实测约 3s）。 */
+  /** initialize 与 session/new 各自的超时预算（默认 15s）。 */
   timeoutMs?: number
   /** Bounded wait window (ms) after session setup for an asynchronous `available_commands_update` push; resolves immediately on arrival. */
   commandDiscoverySettleMs?: number

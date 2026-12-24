@@ -106,7 +106,7 @@ function changes(before: ReturnType<typeof snapshot>, after: ReturnType<typeof s
 
 function summary(report: RegistrySyncReport) {
   const delta = report.changes
-  const { online, hashes, review, unconfirmed } = report.icons
+  const { online, hashes, review } = report.icons
   return [
     '## ACP Registry',
     '',
@@ -130,7 +130,6 @@ function summary(report: RegistrySyncReport) {
     ...Object.entries(review)
       .sort()
       .map(([id, reason]) => `- Review ${escape(id)} — ${escape(reason)}`),
-    ...(unconfirmed.length ? [`- Brand identity still unconfirmed for ${unconfirmed.map(escape).join(', ')}.`] : []),
     '',
     'Frozen release inputs (SHA-256):',
     '',

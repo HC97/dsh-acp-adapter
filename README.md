@@ -12,7 +12,7 @@
 
 [English](README.en.md) · [安装与更新](#安装与更新) · [连接 Agent](#连接-agent) · [排障](docs/native-reuse.md#排障与反馈)
 
-在 **DeepSeek Harness** 的模型菜单里选择 Devin、Codex、Claude Agent、OpenCode、Antigravity 或 CodeBuddy，使用本机已登录的 Agent 完成任务。
+在 **DeepSeek Harness** 中通过预设连接 Codex 或 Google Antigravity。其他支持 ACP 的 Agent 可手动填写启动命令和参数。
 
 ![DSH 会话展示 Agent 的思考、代码差异、测试结果和剩余额度](docs/images/conversation-zh.png)
 
@@ -42,10 +42,8 @@ dsh plugin --profile web add ./zaimokuza-dsh-acp-adapter-0.4.0-rc.1.tgz --save-e
 ## 连接 Agent
 
 1. 在运行 DSH 的电脑上[安装并登录 Agent CLI](docs/agent-compatibility.md#启动与登录)。
-2. 打开 **插件 → ACP 适配器 → 添加 Agent**。搜索名称或启动命令，选中后保存，等待连接检查完成。
+2. 打开 **插件 → ACP 适配器 → 添加 Agent**，选择预设或手动添加。保存后等待连接检查完成。
 3. 在新会话右下角打开模型菜单，按图标和名称选择 Agent。若连接成功但没有列出模型，选择 **Agent 当前配置**。
-
-![ACP 适配器中的六个 Agent、连接状态和添加入口](docs/images/agents-zh.png)
 
 ## 开始工作
 
