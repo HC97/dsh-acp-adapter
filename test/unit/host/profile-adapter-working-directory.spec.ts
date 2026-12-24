@@ -55,12 +55,12 @@ async function fixture(
   let runtimeNumber = 0
   let stoppedDuringFork = false
   let command = 'agent'
-  const adapter = new AcpProfileAdapter(
-    'test',
-    () => ({ name: 'Test', command, args: [], env: {} }),
-    { ok: true, seam: undefined as never },
-    () => session,
-    {
+  const adapter = new AcpProfileAdapter({
+    profileId: 'test',
+    readConfig: () => ({ name: 'Test', command, args: [], env: {} }),
+    subprocess: { ok: true, seam: undefined as never },
+    sessionOf: () => session,
+    ledgerStore: {
       begin: (record) => sidecar.beginDispatch(record),
       settle: async (id, key) => {
         if (options.late) {
@@ -71,8 +71,7 @@ async function fixture(
       },
       read: (id, key) => sidecar.readDispatch(id as never, key),
     },
-    undefined,
-    (launch) => {
+    runtimeFactory: (launch) => {
       const ordinal = ++runtimeNumber
       let id = ordinal === 1 ? 'original-agent' : undefined
       const runtime: AcpProfileRuntime = {
@@ -113,7 +112,7 @@ async function fixture(
           if (options.afterFork === 'change-cwd') cwd = original
           return { sessionId: id }
         },
-        prompt: async (_content, onUpdate, signal, _report, _concluded, _success, promptOptions) => {
+        prompt: async (_content, onUpdate, signal, _concluded, _success, promptOptions) => {
           calls.push({ kind: 'prompt', cwd: launch.cwd })
           if (ordinal > 1) {
             onUpdate({
@@ -147,15 +146,8 @@ async function fixture(
       return runtime
     },
     sidecar,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    options.controlsChanged,
-  )
+    controlsChanged: options.controlsChanged,
+  })
   const request: GenerateOptions = markAgentLoopRequest({
     provider: 'acp-test',
     model: 'model-a',

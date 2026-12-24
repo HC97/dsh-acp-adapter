@@ -1,5 +1,12 @@
 import type { ToolCallUpdate } from '@agentclientprotocol/sdk'
-import { plainToolRecord, qualifiedMcpTool } from './mcp-tool.ts'
+import {
+  isOuterRouterNameConflicting,
+  mcpDispatcherEnvelope,
+  plainToolRecord,
+  qualifiedMcpTool,
+  serverQualifiedTitleTool,
+  type KnownToolLookup,
+} from './mcp-tool.ts'
 
 /** Refined Antigravity wrapper's documented executable override. */
 export const antigravityCompatibility = {
@@ -29,20 +36,9 @@ export function isAntigravityInteractionCall(value: unknown): boolean {
   const meta = call._meta
   if (meta != null) {
     if (typeof meta !== 'object' || Array.isArray(meta)) return false
-    const metadata = meta as Record<string, unknown>
-    if (
-      [
-        'mcp',
-        'is_mcp_tool_call',
-        'server',
-        'serverName',
-        'tool',
-        'toolName',
-        'claudeCode',
-        'cognition.ai/toolName',
-      ].some((key) => key in metadata)
-    )
-      return false
+    // This private interaction shape carries no tool metadata. Unknown
+    // envelopes remain ordinary ACP calls, irrespective of their namespace.
+    if (Reflect.ownKeys(meta).length !== 0) return false
   }
   return !['server', 'serverName', 'tool', 'toolName', 'mcp', 'is_mcp_tool_call'].some((key) => key in call)
 }
@@ -74,21 +70,17 @@ export function antigravityToolIdentity(
   if (typeof tool !== 'string' || tool.length === 0) return { source: 'antigravity-meta' }
   const metaMatches = (record: Record<string, unknown>, key: string, expected: string): boolean =>
     !Object.hasOwn(record, key) || record[key] === expected
+  const envelope = mcpDispatcherEnvelope(call.rawInput, serverName, undefined, undefined, {
+    allowMissingArguments: metadata.is_mcp_tool_call === true,
+  })
+  const routerMatches = envelope !== undefined && !envelope.conflict && envelope.tool === tool
   const nameMatches =
     call.name == null ||
     call.name === tool ||
     call.name === `mcp__${serverName}__${tool}` ||
-    call.name === `${serverName}_${tool}`
-  const claudeCode = plainToolRecord(metadata.claudeCode)
-  const claudeIdentityValid =
-    !Object.hasOwn(metadata, 'claudeCode') ||
-    (claudeCode !== undefined &&
-      Object.hasOwn(claudeCode, 'toolName') &&
-      qualifiedMcpTool(serverName, claudeCode.toolName) === tool)
-  const devinIdentityValid =
-    !Object.hasOwn(metadata, 'cognition.ai/toolName') ||
-    qualifiedMcpTool(serverName, metadata['cognition.ai/toolName']) === tool
-
+    call.name === `${serverName}_${tool}` ||
+    call.name === `mcp:${serverName}:${tool}` ||
+    (routerMatches && !isOuterRouterNameConflicting(call.name, tool, serverName))
   if (
     !nameMatches ||
     (Object.hasOwn(metadata, 'is_mcp_tool_call') && metadata.is_mcp_tool_call !== true) ||
@@ -98,25 +90,38 @@ export function antigravityToolIdentity(
     !metaMatches(metadata, 'toolName', tool) ||
     !metaMatches(mcp, 'serverName', server) ||
     !metaMatches(mcp, 'toolName', tool) ||
-    !claudeIdentityValid ||
-    !devinIdentityValid
+    (envelope !== undefined && !routerMatches)
   )
     return { source: 'antigravity-meta' }
   return { tool, source: 'antigravity-meta' }
 }
 
 /** An unqualified title may identify a presentation row, never a permission. */
-export function antigravityTitledTool(title: unknown, serverName: string): string | undefined {
+export function antigravityTitledTool(
+  title: unknown,
+  serverName: string,
+  knownTools?: KnownToolLookup,
+): string | undefined {
+  if (typeof title !== 'string') return undefined
+  const qualified = serverQualifiedTitleTool(title, serverName, knownTools)
+  if (qualified !== undefined) return qualified
   const prefix = `${serverName}_`
-  return typeof title === 'string' && title.startsWith(prefix) ? title.slice(prefix.length) : undefined
+  if (title.startsWith(prefix)) return title.slice(prefix.length)
+  const colonPrefix = `mcp:${serverName}:`
+  if (title.startsWith(colonPrefix)) return title.slice(colonPrefix.length)
+  return undefined
 }
 
-export function antigravityPresentationTool(call: ToolCallUpdate, serverName: string): string | undefined {
-  const name = antigravityTitledTool(call.title, serverName)
+export function antigravityPresentationTool(
+  call: ToolCallUpdate,
+  serverName: string,
+  knownTools?: KnownToolLookup,
+): string | undefined {
+  const name = antigravityTitledTool(call.title, serverName, knownTools)
   return name !== undefined &&
     (call.name == null ||
       call.name === name ||
-      call.name === `mcp__${serverName}__${name}` ||
+      qualifiedMcpTool(serverName, call.name, knownTools) === name ||
       call.name === `${serverName}_${name}`)
     ? name
     : undefined

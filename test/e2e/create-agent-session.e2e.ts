@@ -46,6 +46,7 @@ it('lets an owner request an independent Agent chat and navigate to its first re
     const log = join(host.workspaceCwd, 'independent-target.log')
     host.ctx.effect(() => host.ctx.llm.registerAdapter([provider], new SessionCreator()))
     await host.ctx.settings.replace('dsh-acp-adapter', {
+      createAgentSessionTool: true,
       agents: {
         codex: {
           name: 'Codex fixture',

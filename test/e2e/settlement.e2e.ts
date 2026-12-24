@@ -87,23 +87,23 @@ async function runSettlementCase(mode: 'natural' | 'stop', storageFollowup?: 'co
     })
     await host.ctx.settings.replace('dsh-acp-adapter', {
       agents: {
-        devin: {
+        generic: {
           name: 'Settlement fixture',
           command: process.execPath,
           args: [join(root, 'test/mock-agent/mock-agent.ts')],
           env: {
             HOME: host.workspaceCwd,
             MOCK_SCENARIO: 'regression',
-            MOCK_PROFILE: 'devin',
+            MOCK_PROFILE: 'generic',
             MOCK_LOG: agentLog,
           },
         },
       },
     })
-    await expect.poll(() => host.ctx.llm.listProviders().some((item) => item.id === 'acp-devin')).toBe(true)
-    await host.ctx.agentDefaultModel.saveSelection({ provider: 'acp-devin', model: 'mock-model-a' })
+    await expect.poll(() => host.ctx.llm.listProviders().some((item) => item.id === 'acp-generic')).toBe(true)
+    await host.ctx.agentDefaultModel.saveSelection({ provider: 'acp-generic', model: 'mock-model-a' })
     disposeTool = host.ctx.tools.register({
-      name: 'e2e_settlement_fixture',
+      name: 'mcp__isolated__settlement_fixture',
       description: 'Hold a real Host tool body until the settlement test releases it.',
       parameters: {
         type: 'object',
@@ -155,7 +155,7 @@ async function runSettlementCase(mode: 'natural' | 'stop', storageFollowup?: 'co
       },
     })
     host.ctx.on('llm/stream', (request, next) => {
-      if (request.provider === 'acp-devin') modelStreams += 1
+      if (request.provider === 'acp-generic') modelStreams += 1
       return next()
     })
     browser = await launchBrowser({
@@ -180,7 +180,7 @@ async function runSettlementCase(mode: 'natural' | 'stop', storageFollowup?: 'co
 
     const approval = page.locator('[data-question-key], [data-approval-key]')
     await approval.waitFor()
-    expect(await approval.innerText()).toContain('e2e_settlement_fixture')
+    expect(await approval.innerText()).toContain('settlement_fixture')
     await approval.getByRole('button', { name: 'Allow once', exact: true }).click()
 
     // The file is written only when the registered Host execute body begins.

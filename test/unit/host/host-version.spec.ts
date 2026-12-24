@@ -19,7 +19,7 @@ const installedHostVersion = JSON.parse(
 const manifest = { version: '0.2.2-rc.1.1', engines: { dsh: '0.2.2-rc.1' } }
 
 describe('Host version check', () => {
-  it('reports only a positively read version that differs from an exact pin', () => {
+  it('reports mismatches only for valid metadata', () => {
     expect(hostVersionMismatch(manifest, '0.2.2-rc.1')).toBeUndefined()
     expect(hostVersionMismatch(manifest, '0.2.2-rc.2')).toEqual({
       adapter: '0.2.2-rc.1.1',
@@ -27,7 +27,9 @@ describe('Host version check', () => {
       running: '0.2.2-rc.2',
     })
     expect(hostVersionMismatch(manifest, undefined)).toBeUndefined()
-    expect(hostVersionMismatch({ engines: { dsh: '^0.2.2' } }, '0.3.0')).toBeUndefined()
+    expect(hostVersionMismatch({ engines: { dsh: '^0.2.2' } }, '0.3.0')).toMatchObject({ required: '^0.2.2' })
+    expect(hostVersionMismatch({ engines: { dsh: 'broken' } }, '0.3.0')).toBeUndefined()
+    expect(hostVersionMismatch(manifest, 'unknown')).toBeUndefined()
     expect(hostVersionMismatch({}, '0.3.0')).toBeUndefined()
   })
 

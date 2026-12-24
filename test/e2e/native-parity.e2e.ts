@@ -103,27 +103,14 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
 
   beforeAll(async () => {
     host = await launchAdapterWorld()
-    // The old release persisted a raw profile field which is no longer
-    // writable through settings. Remount from that same on-disk shape.
-    const manager = host.ctx.pluginManager
-    const installed = required(
-      (await manager.listPlugins()).find((row) => row.moduleName === '@zaimokuza/dsh-acp-adapter'),
-    )
-    const editor = host.ctx.configEditor
-    const entry = required(editor.entries().find((row) => row.options.id === 'dsh-acp-adapter'))
-    await editor.edit(entry, (raw) => ({ ...raw, toolApprovalDefault: 'auto' }))
-    expect(readFileSync(editor.documentPath, 'utf8')).toContain('toolApprovalDefault: auto')
-    expect(await manager.setPluginEnabled(installed.entryId, false)).toMatchObject({ application: 'applied' })
-    expect(await manager.setPluginEnabled(installed.entryId, true)).toMatchObject({ application: 'applied' })
     agentLog = join(host.workspaceCwd, 'fixture-agent.log')
-    const settings = () => host.ctx.settings.describe().find((entry) => entry.ns === 'dsh-acp-adapter')?.value
-    expect((settings() as { aiApproval?: boolean })?.aiApproval ?? false).toBe(false)
     await host.ctx.settings.mutate('dsh-acp-adapter', [
       {
         op: 'set',
         path: ['agents', profile],
         value: {
-          name: `Fixture ${profile}`,
+          ...(profile === 'generic' ? {} : { runtime: profile }),
+          name: 'Fixture ' + profile,
           command: process.execPath,
           args: [join(root, 'test/mock-agent/mock-agent.ts')],
           env: {
@@ -137,10 +124,7 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
           },
         },
       },
-      { op: 'set', path: ['aiApproval'], value: true },
     ])
-    expect(settings()).toMatchObject({ aiApproval: true, agents: { [profile]: { name: `Fixture ${profile}` } } })
-    await host.ctx.settings.mutate('dsh-acp-adapter', [{ op: 'set', path: ['aiApproval'], value: false }])
     await vi.waitFor(() => expect(host.ctx.llm.listProviders().some((item) => item.id === provider)).toBe(true))
     host.ctx.effect(() => host.ctx.llm.registerAdapter(['native-control'], new NativeControl(() => nativeQuestionMode)))
     host.ctx.effect(() =>
@@ -452,102 +436,25 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
     }
   })
 
-  it('reopens one native disclosure per AI reply and keeps withdrawn choices out of the allowed count', async () => {
-    const reason = 'Changing access exceeds the document review.'
-    const alternative = 'Read the document with the existing permissions.'
-    const { settled } = await send('E2E_RICH')
+  it('keeps a native approval pending across reload and consumes its rejection only once', async () => {
+    const { settled } = await send('E2E_PERMISSION')
+    const panel = page.locator('[data-approval-key]')
+    await panel.waitFor()
+    const key = required(await panel.getAttribute('data-approval-key'))
+    const before = regressionPrompts()
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.reload()
+    await panel.waitFor()
+    expect(await panel.count()).toBe(1)
+    expect(await panel.getAttribute('data-approval-key')).toBe(key)
+    expect(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    expect(regressionPrompts()).toEqual(before)
+    await decide(false)
     const id = await settled
-    const sidecar = createAcpSidecar({ root: required(host.ctx.dshHomePath)('dsh-acp') })
-    try {
-      const latest = required((await sidecar.activitySnapshot(id, 200)).at(-1))
-      const anchor = latest.promptAnchorMessageId
-      const record = (requestId: string, reply: 'allow_once' | 'reject_once' | 'withdrawn') =>
-        sidecar.upsertActivity({
-          dshSessionId: id,
-          ownerDshSessionId: id,
-          promptAnchorMessageId: anchor,
-          activityId: `${anchor}:review-decision:${requestId}`,
-          kind: 'review-decision',
-          time: Date.now(),
-          status: reply === 'withdrawn' ? 'cancelled' : 'completed',
-          presentation: reply,
-          rawDetail: JSON.stringify({
-            judgment: 'not_high',
-            scope: reply === 'reject_once' ? 'conflicts' : 'within_scope',
-            ...(reply === 'reject_once' && {
-              operation: 'execute',
-              detail: { argv: ['chmod', '+x', 'docs/review guide.md'] },
-              reason,
-              alternative,
-            }),
-          }),
-        })
-      await record('accepted', 'allow_once')
-      await record('declined', 'reject_once')
-      await record('revoked', 'allow_once')
-      await record('revoked', 'withdrawn')
-      await sidecar.flush()
-    } finally {
-      await sidecar.dispose()
-    }
-    const originalScheme = await page.evaluate(() => document.documentElement.style.colorScheme)
-    try {
-      for (let read = 0; read < 2; read++) {
-        const theme = read === 0 ? 'light' : 'dark'
-        await host.ctx.settings.replace('ui-theme', { preference: theme })
-        await page.reload()
-        await expect.poll(() => page.evaluate(() => document.documentElement.style.colorScheme)).toBe(theme)
-        const allowed = page.locator('[data-acp-review-reply="allow_once"]')
-        const refused = page.locator('[data-acp-review-reply="reject_once"]')
-        const revoked = page.locator('[data-acp-review-reply="withdrawn"]')
-        await revoked.getByText('AI approval withdrawn', { exact: true }).waitFor()
-        expect(await page.locator('[data-acp-review-reply]').count()).toBe(3)
-        expect(await allowed.count()).toBe(1)
-        const command = 'chmod +x "docs/review guide.md"'
-        if (read === 1) await page.setViewportSize({ width: 390, height: 844 })
-        const header = refused.getByRole('button')
-        await refused.getByText(command, { exact: true }).waitFor()
-        expect(await refused.getByText(reason).count()).toBe(0)
-        if (process.env.DSH_E2E_SCREENSHOTS) {
-          mkdirSync(process.env.DSH_E2E_SCREENSHOTS, { recursive: true })
-          await refused.screenshot({
-            path: join(process.env.DSH_E2E_SCREENSHOTS, `${profile}-approval-summary-${theme}.png`),
-          })
-        }
-        await header.focus()
-        await header.press('Enter')
-        await refused.getByText(command, { exact: true }).waitFor()
-        await refused.getByText(reason, { exact: true }).waitFor()
-        await refused.getByText(alternative, { exact: true }).waitFor()
-        expect(await header.getAttribute('aria-expanded')).toBe('true')
-        expect(
-          await header.evaluate(
-            (node) => document.activeElement === node && getComputedStyle(node).outlineStyle !== 'none',
-          ),
-        ).toBe(true)
-        const details = refused.locator('dl')
-        const geometry = await details.evaluate((node) => {
-          const groups = [...node.children].map((element) => element.getBoundingClientRect())
-          return {
-            right: node.getBoundingClientRect().right,
-            viewport: document.documentElement.clientWidth,
-            gaps: groups.slice(1).map((box, i) => box.top - groups[i]!.bottom),
-          }
-        })
-        expect(geometry.right).toBeLessThanOrEqual(geometry.viewport)
-        expect(geometry.gaps.every((gap) => gap >= 0 && gap <= 8)).toBe(true)
-        if (process.env.DSH_E2E_SCREENSHOTS) {
-          mkdirSync(process.env.DSH_E2E_SCREENSHOTS, { recursive: true })
-          await refused.screenshot({
-            path: join(process.env.DSH_E2E_SCREENSHOTS, `${profile}-approval-receipt-${theme}.png`),
-          })
-        }
-        await header.press('Space')
-        await refused.getByText(reason, { exact: true }).waitFor({ state: 'hidden' })
-      }
-    } finally {
-      await host.ctx.settings.replace('ui-theme', { preference: originalScheme })
-    }
+    await page.getByText('E2E_DENIED', { exact: true }).waitFor()
+    await reloadWithoutDispatchOrReplay(id, ['E2E_DENIED'])
+    expect(await panel.count()).toBe(0)
+    expect(existsSync(join(workspace, 'approval-marker.txt'))).toBe(false)
   })
 
   it('keeps the audit ledger and wrapped details accessible inside the native troubleshooting dialog', async () => {
@@ -1074,7 +981,9 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
     const activity = page.locator('[data-chat-call-id^="acp:"]')
     await activity.first().waitFor()
     await activity.getByText('echo E2E_TOOL_OUTPUT', { exact: true }).first().click()
-    await activity.locator('[data-terminal]').getByText('E2E_TOOL_OUTPUT', { exact: true }).first().waitFor()
+    await expect
+      .poll(async () => (await activity.allInnerTexts()).join(' '))
+      .toMatch(/OUT\s+E2E_TOOL_OUTPUT\s+\[exit code: 0\]/)
     expect(await page.locator('[data-composer-input][contenteditable="true"]').count()).toBe(1)
   })
 
@@ -1257,7 +1166,7 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
     const first = await send('E2E_MESSAGE')
     await first.settled
     const disposeTool = host.ctx.tools.register({
-      name: 'e2e_late_fixture',
+      name: 'mcp__fixture__late',
       description: 'Newly installed tool',
       parameters: { type: 'object', properties: {} },
       output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] },
@@ -1265,12 +1174,12 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
     })
     const calls: string[] = []
     const disposePre = host.ctx.on('tools/pre-execute', async (exec, next) => {
-      if (exec.name === 'e2e_late_fixture') calls.push('pre')
+      if (exec.name === 'mcp__fixture__late') calls.push('pre')
       return await next()
     })
     const disposePost = host.ctx.on('tools/post-execute', async (exec, result, next) => {
       const decision = await next()
-      if (exec.name !== 'e2e_late_fixture') return decision
+      if (exec.name !== 'mcp__fixture__late') return decision
       calls.push('post')
       expect(JSON.stringify(result)).toContain('E2E_NATIVE_BODY')
       return { kind: 'accept', content: [{ type: 'text', text: 'E2E_HOST_POST' }] }
@@ -1283,8 +1192,32 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
       if ((await panel.getAttribute('data-question-key')) !== null) {
         if (profile === 'codex') {
           const text = await panel.innerText()
-          expect(text).toContain('DSH tool "e2e_late_fixture"')
-          expect(text).not.toMatch(/dshteam_|persist/)
+          expect(text).toContain('DSH tool "mcp__fixture__late"')
+          mkdirSync(join(root, '.local/ui-review'), { recursive: true })
+          const originalViewport = page.viewportSize()
+          for (const theme of ['light', 'dark']) {
+            await host.ctx.settings.replace('ui-theme', { preference: theme })
+            await expect.poll(() => page.evaluate(() => document.documentElement.style.colorScheme)).toBe(theme)
+            for (const width of [1680, 680]) {
+              await page.setViewportSize({ width, height: 1000 })
+              const card = panel.locator('section')
+              // DSH collapses the side panels after the viewport resize event.
+              await expect
+                .poll(() => card.evaluate((el) => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth))
+                .toBe(true)
+              expect(await panel.getByRole('radio').count()).toBeGreaterThan(0)
+              expect(await panel.getByRole('button', { name: /Submit|Send/ }).isVisible()).toBe(true)
+              await panel.screenshot({
+                path: join(root, `.local/ui-review/codex-approval-${theme}-${width}.png`),
+                animations: 'disabled',
+              })
+            }
+          }
+          await page.setViewportSize(required(originalViewport))
+          await host.ctx.settings.replace('ui-theme', { preference: 'light' })
+          await expect.poll(() => page.evaluate(() => document.documentElement.style.colorScheme)).toBe('light')
+          await panel.screenshot({ path: join(root, '.local/ui-review/codex-approval.png') })
+          expect(text).not.toMatch(/dshteam_|dsh_host|persist/)
         }
         await panel
           .getByRole('radio', {
@@ -1311,47 +1244,9 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
     const workbookPath = join(workspace, 'sales.xlsx')
     if (workbook) writeFileSync(workbookPath, workbook)
     const { settled } = await send('E2E_PRESENT')
-    const approval = page.locator('[data-question-key], [data-approval-key]')
-    await approval.waitFor()
-    if ((await approval.getAttribute('data-question-key')) !== null) {
-      if (profile === 'codex') {
-        const text = await approval.innerText()
-        expect(text).toContain('DSH tool "present"')
-        mkdirSync(join(root, '.local/ui-review'), { recursive: true })
-        const originalViewport = page.viewportSize()
-        for (const theme of ['light', 'dark']) {
-          await host.ctx.settings.replace('ui-theme', { preference: theme })
-          await expect.poll(() => page.evaluate(() => document.documentElement.style.colorScheme)).toBe(theme)
-          for (const width of [1680, 680]) {
-            await page.setViewportSize({ width, height: 1000 })
-            const card = approval.locator('section')
-            // DSH collapses the side panels after the viewport resize event.
-            await expect
-              .poll(() => card.evaluate((el) => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth))
-              .toBe(true)
-            expect(await approval.getByRole('radio').count()).toBeGreaterThan(0)
-            expect(await approval.getByRole('button', { name: /Submit|Send/ }).isVisible()).toBe(true)
-            await approval.screenshot({
-              path: join(root, `.local/ui-review/codex-approval-${theme}-${width}.png`),
-              animations: 'disabled',
-            })
-          }
-        }
-        await page.setViewportSize(required(originalViewport))
-        await host.ctx.settings.replace('ui-theme', { preference: 'light' })
-        await expect.poll(() => page.evaluate(() => document.documentElement.style.colorScheme)).toBe('light')
-        await approval.screenshot({ path: join(root, '.local/ui-review/codex-approval.png') })
-        expect(text).not.toMatch(/dshteam_|persist/)
-      }
-      await approval
-        .getByRole('radio', {
-          name: profile === 'codex' ? "Always allow, don't ask again" : 'Allow this operation',
-          exact: true,
-        })
-        .click()
-      await approval.getByRole('button', { name: /Submit|Send/ }).click()
-    } else await approval.getByRole('button', { name: 'Allow once', exact: true }).click()
+    // The verified present tool reaches DSH directly, with no second approval.
     const id = await settled
+    expect(await page.locator('[data-question-key], [data-approval-key]').count()).toBe(0)
     const deliveries = events
       .filter((event) => event.type === 'deliverables/presented')
       .filter((event) => event.sessionId === id)
@@ -1388,7 +1283,7 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
     }
   })
 
-  it.skipIf(profile !== 'devin')(
+  it.skipIf(profile !== 'generic')(
     'keeps the native question layout unchanged when the ACP plugin is toggled',
     async () => {
       const manager = host.ctx.pluginManager
@@ -1461,22 +1356,14 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
     },
   )
 
-  it.skipIf(profile !== 'devin')(
-    'shows the full Bash command for a Devin MCP label and still requires approval',
-    async () => {
-      const { settled } = await send('E2E_HOST_BASH')
-      const approval = page.locator('[data-approval-key]')
-      await approval.waitFor()
-      const text = await approval.innerText()
-      expect(text).toContain('printf E2E_DSH_BASH_OK')
-      expect(text).toContain('bash')
-      expect(text).not.toMatch(/Calling |[a-f0-9]{16}_bash|"description"/)
-      expect(events.filter((event) => event.type === 'approval/asked').at(-1)?.data.toolName).toBe('bash')
-      await approval.getByRole('button', { name: 'Allow once', exact: true }).click()
-      await settled
-      await page.getByText('E2E_HOST_TOOLS_DONE', { exact: true }).waitFor()
-    },
-  )
+  it('keeps host shells out of the negotiated ACP tool directory', async () => {
+    const before = events.length
+    const { settled } = await send('E2E_HOST_DIRECTORY')
+    const id = await settled
+    await page.getByText('E2E_HOST_DIRECTORY_OK', { exact: true }).waitFor()
+    const turn = events.slice(before).filter((event) => event.sessionId === id)
+    expect(turn.filter((event) => event.type === 'approval/asked' || event.type === 'tool/call')).toEqual([])
+  })
 
   it.each(['generic', 'diff', 'reasoning-first', 'reasoning-cancel', 'progress-reasoning'] as const)(
     'retains mixed %s tool content and native disclosure state across completion and history at 390px',
@@ -1798,7 +1685,7 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
     }
   })
 
-  it.skipIf(profile !== 'devin')(
+  it.skipIf(profile !== 'generic')(
     'automatically reconnects after a crash and two transport failures before sending the new input once',
     async () => {
       const offset = existsSync(agentLog) ? readFileSync(agentLog, 'utf8').length : 0
@@ -1862,7 +1749,7 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
     },
   )
 
-  it.skipIf(profile !== 'devin')(
+  it.skipIf(profile !== 'generic')(
     'accepts a new input after a crash exhausts the automatic reconnect budget',
     async () => {
       const offset = existsSync(agentLog) ? readFileSync(agentLog, 'utf8').length : 0
@@ -1898,7 +1785,7 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
     },
   )
 
-  it.skipIf(profile !== 'devin')(
+  it.skipIf(profile !== 'generic')(
     'lets the user reconnect the same missing session again after a crash without replacing its context',
     async () => {
       const offset = existsSync(agentLog) ? readFileSync(agentLog, 'utf8').length : 0
@@ -2384,7 +2271,7 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
     expect(readFileSync(agentLog, 'utf8').split('regression prompt=').at(-1)).not.toContain('E2E_CRASH')
   })
 
-  it.skipIf(profile !== 'devin')('keeps recovery focus and scrolling usable at 200% layout zoom', async () => {
+  it.skipIf(profile !== 'generic')('keeps recovery focus and scrolling usable at 200% layout zoom', async () => {
     const failed = await send('E2E_CRASH', { expectError: true })
     await failed.settled
     await failAutomaticRecovery(page, host.workspaceCwd)
@@ -2527,7 +2414,7 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
     }
   })
 
-  it.skipIf(profile !== 'devin')(
+  it.skipIf(profile !== 'generic')(
     'releases a matching recovery action after a same-session lifecycle refresh',
     async () => {
       const failed = await send('E2E_CRASH', { expectError: true })
@@ -2619,7 +2506,7 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
     },
   )
 
-  it.skipIf(profile !== 'devin')('ignores an old recovery response after switching to a native session', async () => {
+  it.skipIf(profile !== 'generic')('ignores an old recovery response after switching to a native session', async () => {
     const failed = await send('E2E_CRASH', { expectError: true })
     await failed.settled
     await failAutomaticRecovery(page, host.workspaceCwd)
@@ -3072,7 +2959,7 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
     const { settled } = await send('E2E_CHILD')
     await settled
     await page.getByText('E2E_PARENT_DONE', { exact: true }).waitFor()
-    const supported = profile === 'claude' || profile === 'devin'
+    const supported = profile === 'antigravity' || profile === 'generic'
     await expect
       .poll(
         async () =>
@@ -3122,17 +3009,19 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
     await record.locator(':scope > button').click()
     const transcript = page.locator(`[data-conversation-session="${child.header.id}"]:visible`)
     await transcript.getByText('External Agent record', { exact: true }).waitFor()
-    await transcript.getByText('E2E_CHILD_RESULT', { exact: profile === 'claude' }).waitFor()
+    await transcript.getByText('E2E_CHILD_RESULT', { exact: false }).waitFor()
     expect(await page.locator('[data-composer-input][contenteditable="true"]:visible').count()).toBe(0)
     await page.locator(`[data-row-key="session:${parent.id}"]`).click()
     await page.locator(`[data-conversation-session="${parent.id}"]:visible`).waitFor()
     await closeSessionPanel(page)
     await expandProcess()
-    await page.getByRole('button', { name: 'Open read-only record', exact: true }).first().click()
+    const openRecord = page.getByRole('button', { name: 'Open read-only record', exact: true })
+    await page.getByText('Research', { exact: true }).last().click()
+    await openRecord.click()
     const sidebar = page.locator('[data-sidebar-chat]')
     for (let round = 0; round < 2; round++) {
       if (round) await page.reload()
-      await sidebar.getByText('E2E_CHILD_RESULT', { exact: profile === 'claude' }).waitFor()
+      await sidebar.getByText('E2E_CHILD_RESULT', { exact: false }).waitFor()
       await sidebar.getByText('External Agent record', { exact: true }).waitFor()
       expect(await sidebar.locator('[data-composer-input][contenteditable="true"]:visible').count()).toBe(0)
       expect(await page.locator('[data-composer-input][contenteditable="true"]:visible').count()).toBe(1)
@@ -3168,22 +3057,10 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
       expect(await panel.locator('[data-acp-team-management]').count()).toBe(0)
       await closeSessionPanel(page)
 
-      // The model menu owns delegation. For a native lead it must read both
-      // policy and existing members before deciding whether to offer the pane.
-      const [preference, members] = await Promise.all([
-        page.waitForResponse((reply) => new URL(reply.url()).pathname === '/api/dshAcp/teamInteraction'),
-        page.waitForResponse((reply) => new URL(reply.url()).pathname === '/api/dshAcp/teamMembers'),
-        page
-          .getByRole('button', { name: /^Select model/ })
-          .first()
-          .click(),
-      ])
-      expect(preference.ok()).toBe(true)
-      expect(await preference.json()).toMatchObject({
-        result: { ok: true, value: { availableBeforeMembers: false } },
-      })
-      expect(members.ok()).toBe(true)
-      expect(await members.json()).toMatchObject({ result: { ok: true, value: [] } })
+      await page
+        .getByRole('button', { name: /^Select model/ })
+        .first()
+        .click()
       const menu = page.locator('[data-model-menu]')
       await menu.waitFor({ state: 'visible' })
       expect(await menu.locator('[data-model-menu-pane="acp-delegation"]').count()).toBe(0)

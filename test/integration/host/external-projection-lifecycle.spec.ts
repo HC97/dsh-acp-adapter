@@ -216,8 +216,6 @@ async function fixture(repair = false, catalogBarrier = false) {
     async apply(scope: Context) {
       await installInstalledProfileRegistry(scope, {
         agents: { get: () => ({ claude: { name: 'Claude fixture', command: 'unused', args: [], env: {} } }) },
-        aiApproval: { get: () => false },
-        devinReviewModel: { get: () => 'swe-2-high' },
       })
     },
   })
@@ -225,7 +223,7 @@ async function fixture(repair = false, catalogBarrier = false) {
   await vi.waitFor(() => expect(adapters).toHaveLength(1))
   await vi.waitFor(() => expect(repairStarted).toHaveBeenCalled())
   const projectorMethod = Reflect.get(adapters[0]!, 'projectExternalDelegation') as NonNullable<
-    ConstructorParameters<typeof import('../../../src/host/composition/profile-adapter.ts').AcpProfileAdapter>[10]
+    import('../../../src/host/composition/profile-adapter.ts').AcpProfileDependencies['projectExternalDelegation']
   >
   const start = async (count = 1) => {
     let child: string | undefined

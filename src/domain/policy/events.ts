@@ -18,14 +18,7 @@
  * @module @zaimokuza/dsh-acp-adapter/domain/policy/events
  */
 
-import {
-  readReviewOperationDetail,
-  safeReviewExplanation,
-  type AcpReviewOperationDetail,
-} from '../../contract/review-operation-detail.ts'
-import type { AcpReviewHistoryEntry } from '../../contract/review-history.ts'
 import { createHash } from 'node:crypto'
-import type { ApprovalReviewDecision, ApprovalReviewFailureCode } from '../../contract/approval-review.ts'
 import type { AcpPermissionCheck } from './permission-check.ts'
 import { createSensitiveFieldMatcher, redactSecretText as redactCommonSecretText } from '../observability/redaction.ts'
 import type { PermissionOption, ToolCallLocation, ToolCallUpdate } from '@agentclientprotocol/sdk'
@@ -290,6 +283,15 @@ const reviewFactStrings = [
   'failureCode',
 ] as const
 
+function safeLegacyReviewText(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const clean = redactSecretText(value)
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    .trim()
+    .slice(0, 512)
+  return clean || undefined
+}
+
 /** Old snapshots may contain a full input, a clipped JSON prefix or credentials in a display label. */
 export function redactLegacyPermissionInput(payload: Record<string, unknown>): Record<string, unknown> {
   if (payload.phase === 'ai-review-started' || payload.phase === 'ai-review-result') {
@@ -298,10 +300,9 @@ export function redactLegacyPermissionInput(payload: Record<string, unknown>): R
     for (const key of ['operationHashVersion', 'durationMs'])
       if (typeof payload[key] === 'number' && Number.isSafeInteger(payload[key]) && payload[key] >= 0)
         facts[key] = payload[key]
-    const detail = readReviewOperationDetail(payload.detail)
-    const reason = safeReviewExplanation(payload.reason)
-    const alternative = safeReviewExplanation(payload.alternative)
-    return { ...facts, ...(detail && { detail }), ...(reason && { reason }), ...(alternative && { alternative }) }
+    const reason = safeLegacyReviewText(payload.reason)
+    const alternative = safeLegacyReviewText(payload.alternative)
+    return { ...facts, ...(reason && { reason }), ...(alternative && { alternative }) }
   }
   if (payload.phase !== 'asked' || !isPlainObjectValue(payload.toolCall)) return payload
   const { rawInput, rawInputSummary, rawInputSummaryVersion, ...snapshot } = payload.toolCall
@@ -330,32 +331,6 @@ export function redactLegacyPermissionInput(payload: Record<string, unknown>): R
       options: payload.options.map((option) => redactStoredField(option, 'name')),
     }),
   }
-}
-
-/** The operation fields shared by the review prompt and its audit fingerprint. */
-export function permissionOperationEvidence(call: ToolCallUpdate) {
-  return {
-    name: call.name,
-    title: call.title,
-    kind: call.kind,
-    rawInput: call.rawInput,
-    locations: call.locations,
-    content: call.content?.map((item) => {
-      if (item.type === 'diff')
-        return { type: 'diff' as const, path: item.path, oldText: item.oldText, newText: item.newText }
-      if (item.type === 'content' && item.content.type === 'text')
-        return { type: 'text' as const, text: item.content.text }
-      // A reviewer cannot inspect unexpanded streams or non-text resources.
-      return { type: 'unavailable' as const }
-    }),
-    permissionRule: call._meta?.['cognition.ai/permissionRule'],
-  }
-}
-
-export function permissionOperationHash(call: ToolCallUpdate): string {
-  return createHash('sha256')
-    .update(canonicalJson(permissionOperationEvidence(call), true))
-    .digest('hex')
 }
 
 /** `asked` phase payload: the question exactly as the agent posed it. */
@@ -412,14 +387,7 @@ export interface AcpPermissionDecidedAuditData {
   readonly selectedOptionKind?: PermissionOption['kind']
   /** Which answerer produced the decision; the first two values are legacy. */
   readonly decisionVia?:
-    | 'acp-ui'
-    | 'native-fallback'
-    | 'native-question'
-    | 'native-approval'
-    | 'external-policy'
-    | 'unattended-delegation'
-    | 'devin-ai'
-    | 'opencode-ai'
+    'acp-ui' | 'native-fallback' | 'native-question' | 'native-approval' | 'external-policy' | 'unattended-delegation'
   readonly presentation?: AcpPermissionPresentation
   /**
    * Current vocabulary includes `cancelled`, `question-service-unavailable`,
@@ -452,61 +420,6 @@ export type AcpPermissionAuditData =
       /** The policy answer before the final prompt/lease delivery check. */
       readonly decision: import('../../contract/permission-policy.ts').AcpExternalPolicyOutcome
     }
-  | AcpCodeBuddyReviewAuditData
-  | AcpAiReviewAuditData
-
-/** Agent-reported security outcomes. These observations never answer a permission request. */
-export type AcpCodeBuddyReviewAuditData = {
-  readonly phase: 'codebuddy-review'
-  readonly agentSessionId: string
-  readonly toolCallId: string
-  readonly toolName?: string
-  readonly decidedBy: 'ai'
-} & (
-  | { readonly scope: 'sandbox' | 'tool_call' | 'tool_result'; readonly decision: 'deny' }
-  | { readonly scope: 'sensitive'; readonly decision: 'allow' }
-)
-
-export type AiReviewOutcome =
-  | {
-      readonly status: ApprovalReviewDecision['risk']
-      readonly reason: string
-      readonly effect?: ApprovalReviewDecision['effect']
-      /** Absent from older rows. Credential-shaped field names are redacted in audit exports. */
-      readonly taskScope?: ApprovalReviewDecision['authorization']
-      readonly alternative?: string
-    }
-  | { readonly status: 'cancelled' }
-  | { readonly status: 'timeout' }
-  | { readonly status: 'error'; readonly failureCode?: ApprovalReviewFailureCode }
-
-/** The independent review uses the original wire operation, even if the approval UI changes its presentation. */
-export type AcpAiReviewAuditData = {
-  readonly requestId: string
-  readonly attemptId: string
-  /** Older review records were produced exclusively by Devin. */
-  readonly reviewAgent?: 'devin' | 'opencode'
-  /** Present from the first release supporting cross-profile review. */
-  readonly actorAgent?: 'devin' | 'opencode'
-  readonly actorProfileId?: string
-  readonly actorIdentity?: string
-  readonly reviewProfileId?: string
-  readonly reviewIdentity?: string
-  readonly agentSessionId: string
-  readonly toolCallId: string
-  readonly model: string
-  readonly policyVersion: string
-  readonly highRiskAction?: 'ask' | 'deny'
-  readonly operation?: NonNullable<AcpReviewHistoryEntry['operation']>
-  readonly detail?: AcpReviewOperationDetail
-  /** Digest of the reviewed operation, including file deltas received without rawInput. */
-  readonly operationHash: string
-  /** Absent in the original fingerprint, which included diffs but omitted tool content text. */
-  readonly operationHashVersion?: 2
-} & (
-  | { readonly phase: 'ai-review-started' }
-  | ({ readonly phase: 'ai-review-result'; readonly durationMs: number } & AiReviewOutcome)
-)
 
 export interface AcpPreToolDenialAuditData {
   readonly phase: 'pre-tool'

@@ -1,10 +1,11 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SlotCore } from '@deepseek-ai/dsh-client-ui-slots'
 import { ManagedAcpRouteCatalog } from '../../../src/client/data/managed-routes.ts'
 import {
   installNativePermissionControl,
   NativeCommandPopup,
   NativePermissionControl,
+  openAcpModeMenuTrigger,
 } from '../../../src/client/ui/native-permission-control.ts'
 
 const testState = vi.hoisted(() => ({ fallback: undefined as string | null | undefined }))
@@ -19,13 +20,66 @@ vi.mock('../../../src/client/ui/composer-provider.ts', async (importOriginal) =>
   useComposerDefault: () => testState.fallback,
 }))
 
+type FakeButton = {
+  isConnected: boolean
+  disabled: boolean
+  hidden: boolean
+  attrs: Record<string, string>
+  visible: boolean
+  getAttribute: (name: string) => string | null
+  closest: (selector: string) => null | object
+  checkVisibility: () => boolean
+  focus: ReturnType<typeof vi.fn>
+  click: ReturnType<typeof vi.fn>
+}
+
+function fakeButton(options: Partial<FakeButton> = {}): FakeButton {
+  const attrs: Record<string, string> = { ...(options.attrs ?? {}) }
+  return {
+    isConnected: options.isConnected ?? true,
+    disabled: options.disabled ?? false,
+    hidden: options.hidden ?? false,
+    attrs,
+    visible: options.visible ?? true,
+    getAttribute: (name: string) => (name in attrs ? attrs[name]! : null),
+    closest: options.closest ?? (() => null),
+    checkVisibility: () => options.visible ?? true,
+    focus: vi.fn(),
+    click: vi.fn(),
+  }
+}
+
+function fakeDocument(sessions: Record<string, FakeButton[]>, globalTriggers: FakeButton[] = []): Document {
+  const sessionElements = Object.entries(sessions).map(([id, buttons]) => ({
+    dataset: { conversationSession: id },
+    querySelectorAll: (selector: string) => (selector === '[data-acp-agent-menu-trigger]' ? buttons : []),
+  }))
+  const allTriggers = [...Object.values(sessions).flat(), ...globalTriggers]
+  return {
+    querySelectorAll: (selector: string) => {
+      if (selector === '[data-conversation-session]') return sessionElements
+      if (selector === '[data-acp-agent-menu-trigger]') return allTriggers
+      return []
+    },
+  } as unknown as Document
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
 describe('DSH permission controls follow each composer’s selected model', () => {
   const Native = () => null
   const defaults = { getDefaultProvider: async () => undefined, watchDefaultProvider: () => () => {} }
   const fixture = async (providers?: readonly string[]) => {
     const routes = new ManagedAcpRouteCatalog(async () => providers && { providers, historicalProviders: [] })
     if (providers) await routes.refresh()
-    const props = (provider: string | undefined, command: string | null = 'permission', proven = false) => {
+    const props = (
+      provider: string | undefined,
+      command: string | null = 'permission',
+      proven = false,
+      sessionId = 'session-1',
+    ) => {
       const state = { command }
       const popup = {
         state: { getSnapshot: () => state },
@@ -37,12 +91,12 @@ describe('DSH permission controls follow each composer’s selected model', () =
         key === 'modelSelection'
           ? { lastUsed: provider && { provider } }
           : { ownModelRequest: proven ? 'acp' : undefined }
-      return { Native, nativeProps: { popup, useProjection }, routes, defaults, explain: vi.fn() }
+      return { Native, nativeProps: { popup, useProjection, sessionId }, routes, defaults, explain: vi.fn() }
     }
     return props
   }
 
-  it('keeps the native controls in a neighboring native session and respects the actual owner of a similarly named route', async () => {
+  it('keeps the native controls in a neighboring native session and falls back to explain when no trigger exists', async () => {
     const props = await fixture(['acp-managed'])
     testState.fallback = 'acp-managed'
     expect(NativePermissionControl(props(undefined))).toBeNull()
@@ -53,12 +107,47 @@ describe('DSH permission controls follow each composer’s selected model', () =
     const neighbor = props('deepseek')
     expect(NativeCommandPopup(active)).toBeNull()
     expect(active.nativeProps.popup.dismiss).toHaveBeenCalledWith({ focusComposer: true })
+    await Promise.resolve()
     expect(active.explain).toHaveBeenCalledOnce()
     expect(NativeCommandPopup(neighbor)).toMatchObject({ type: Native })
     expect(neighbor.nativeProps.popup.dismiss).not.toHaveBeenCalled()
     const otherCommand = props('acp-managed', 'model')
     expect(NativeCommandPopup(otherCommand)).toMatchObject({ type: Native })
     expect(otherCommand.nativeProps.popup.dismiss).not.toHaveBeenCalled()
+  })
+
+  it('opens the current session ACP mode menu trigger directly on /permission without showing fallback toast', async () => {
+    const otherTrigger = fakeButton()
+    const currentTrigger = fakeButton()
+    vi.stubGlobal('document', fakeDocument({ 'session-other': [otherTrigger], 'session-current': [currentTrigger] }))
+    const props = await fixture(['acp-codex'])
+    testState.fallback = 'acp-codex'
+    const active = props('acp-codex', 'permission', false, 'session-current')
+    expect(NativeCommandPopup(active)).toBeNull()
+    expect(active.nativeProps.popup.dismiss).toHaveBeenCalledWith({ focusComposer: true })
+    await Promise.resolve()
+    expect(currentTrigger.focus).toHaveBeenCalledOnce()
+    expect(currentTrigger.click).toHaveBeenCalledOnce()
+    expect(otherTrigger.click).not.toHaveBeenCalled()
+    expect(active.explain).not.toHaveBeenCalled()
+  })
+
+  it('handles already-expanded triggers, disabled/hidden triggers, and global fallback cleanly', () => {
+    const expanded = fakeButton({ attrs: { 'aria-expanded': 'true' } })
+    expect(openAcpModeMenuTrigger(fakeDocument({ s1: [expanded] }), 's1')).toBe(true)
+    expect(expanded.click).not.toHaveBeenCalled()
+
+    const disabled = fakeButton({ disabled: true })
+    const hidden = fakeButton({ visible: false })
+    const globalBtn = fakeButton()
+    expect(openAcpModeMenuTrigger(fakeDocument({ s1: [disabled, hidden] }, [globalBtn]), 's1')).toBe(true)
+    expect(disabled.click).not.toHaveBeenCalled()
+    expect(hidden.click).not.toHaveBeenCalled()
+    expect(globalBtn.focus).toHaveBeenCalledOnce()
+    expect(globalBtn.click).toHaveBeenCalledOnce()
+
+    expect(openAcpModeMenuTrigger(fakeDocument({ s1: [disabled, hidden] }), 's1')).toBe(false)
+    expect(openAcpModeMenuTrigger(undefined, 's1')).toBe(false)
   })
 
   it('withholds the preset until the default is known and supports restricted or reconnecting viewers', async () => {
@@ -71,6 +160,8 @@ describe('DSH permission controls follow each composer’s selected model', () =
     const restricted = props('acp-managed')
     expect(NativeCommandPopup(restricted)).toBeNull()
     expect(restricted.nativeProps.popup.dismiss).toHaveBeenCalledOnce()
+    await Promise.resolve()
+    expect(restricted.explain).toHaveBeenCalledOnce()
     testState.fallback = null
     expect(NativePermissionControl(props(undefined))).toMatchObject({ type: Native })
   })

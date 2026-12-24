@@ -1,6 +1,4 @@
 import { expect, it } from 'vitest'
-import { teamActionSummary } from '../../../src/client/ui/team-action-summary.ts'
-import { en, zh } from '../../../src/client/ui/locales.ts'
 import { teamModeLabel, teamModeChoices } from '../../../src/contract/session-modes.ts'
 import type { AcpAgentSessionSnapshotView } from '../../../src/client/data/acp-remote.ts'
 const snapshot = (patch: Partial<AcpAgentSessionSnapshotView> = {}): AcpAgentSessionSnapshotView => ({
@@ -77,22 +75,4 @@ it('labels pending modes first while preserving confirmed values outside the adv
       'Unknown',
     ),
   ).toBe('confirmed')
-})
-it.each([
-  [{ accepted: 1, skipped: 0, failed: 0 }, 'Interrupt requested for 1 member.', '已向 1 位成员发送中断请求。'],
-  [
-    { accepted: 1, skipped: 2, failed: 1 },
-    'Interrupt requested for 1 member. 2 skipped. 1 failed.',
-    '已向 1 位成员发送中断请求。 已跳过 2 位。 1 位操作失败。',
-  ],
-  [{ accepted: 0, skipped: 1, failed: 0 }, '1 skipped.', '已跳过 1 位。'],
-  [{ accepted: 0, skipped: 0, failed: 0 }, 'No members needed changes.', '没有需要处理的成员。'],
-] as const)('reports affected members without zero counts for %j', (result, english, chinese) => {
-  for (const [dictionary, expected] of [
-    [en, english],
-    [zh, chinese],
-  ] as const)
-    expect(teamActionSummary((key, args) => dictionary[key].replace('{count}', String(args?.count)), result)).toBe(
-      expected,
-    )
 })

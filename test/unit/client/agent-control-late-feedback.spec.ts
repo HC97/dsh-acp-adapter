@@ -94,6 +94,10 @@ const agentSnapshot = (sessionId: string): AcpAgentSessionSnapshotView => ({
     : {}),
   contextUsage: null,
   note: null,
+  nativeCommands: {
+    connectionId: 'conn-1',
+    commands: [{ name: 'review', description: 'Review diff' }],
+  },
 })
 
 vi.mock('../../../src/client/data/agent-session-stream.ts', () => ({
@@ -131,6 +135,7 @@ vi.mock('../../../src/client/data/agent-session-stream.ts', () => ({
 import { AcpAgentControl } from '../../../src/client/ui/AcpAgentControl.ts'
 import { AgentSessionMenu } from '../../../src/client/ui/AgentSessionMenu.ts'
 import { AcpOutcomeToast } from '../../../src/client/ui/AcpOutcomeToast.ts'
+import { AcpSessionCommandStore } from '../../../src/client/data/session-commands-store.ts'
 import { AcpUiFeedback } from '../../../src/client/data/feedback.ts'
 import { en, zh } from '../../../src/client/ui/locales.ts'
 
@@ -205,14 +210,13 @@ function setup(beforeFirstTurn = false) {
     remote,
     streamFactory: {},
     useAgentSettings: () => false,
-    publishReview: () => () => {},
     nativeStopLabel: () => 'Stop',
     useRouteOwnership: (select: (value: AcpOwnedRoutesView) => unknown) =>
       select({ providers: ['acp-codex'], historicalProviders: [] }),
     getDefaultSelection: async () => ({ provider: 'acp-codex', model: 'a' }),
     watchDefaultProvider: () => () => {},
     feedback,
-  } as Props
+  } as unknown as Props
   return {
     props,
     remote,
@@ -449,4 +453,22 @@ it('translates open control errors through a stable native translator without re
   expect(after.props.footer.map((entry) => entry.text)).toContain(zh.agentControlUnavailable)
   expect(after.props.footer.map((entry) => entry.text)).not.toContain(en.agentControlUnavailable)
   expect(runtime.streamEvents).toEqual(['agent:start:session-source'])
+})
+
+it('publishes discovered native Agent commands to the shared command store without rendering a secondary menu modal', () => {
+  const fixture = setup()
+  const commandStore = new AcpSessionCommandStore()
+  const menu = render({
+    ...fixture.props,
+    commandStore,
+  }) as Menu & { props: Record<string, unknown> }
+  expect(commandStore.get('session-source', 'acp-codex')).toEqual({
+    settled: true,
+    directory: {
+      connectionId: 'conn-1',
+      commands: [{ name: 'review', description: 'Review diff' }],
+    },
+  })
+  expect(menu.props.nativeCommands).toBeUndefined()
+  expect(menu.props.onSelectCommand).toBeUndefined()
 })

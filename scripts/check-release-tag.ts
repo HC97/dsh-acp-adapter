@@ -2,9 +2,9 @@
 /** Owner-side check only. No Git writes or ruleset credentials in Actions. */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { assertRemoteTagMatchesLocal } from './github-release.ts'
+import { assertRemoteTagMatchesLocal, repository, assertMainCi } from './github-release.ts'
 
-const branch = '0.3.0-alpha'
+const branch = 'main'
 type Read = <T>(path: string, jq?: string) => T
 type Rule = {
   id: number
@@ -82,22 +82,8 @@ export function checkReleaseTag(args: string[], read: Read = get) {
   const current = tags.find((t) => t.ref === ref)
   if (mode === 'preflight') {
     assert(!current, 'Release tag already exists. Do not recreate or move it.')
-    const runs = read<{
-      workflow_runs: { head_branch: string; head_sha: string; event: string; status: string; conclusion: string }[]
-    }>(`actions/workflows/ci.yml/runs?branch=${branch}&event=push&head_sha=${sha}&per_page=1`)
-    const run = runs.workflow_runs[0]
-    assert(
-      run?.head_sha === sha &&
-        run.head_branch === branch &&
-        run.event === 'push' &&
-        run.status === 'completed' &&
-        run.conclusion === 'success',
-      'No successful push CI for this development commit',
-    )
-    assert(
-      read<{ object: { sha: string } }>(`git/ref/heads/${branch}`).object.sha === sha,
-      'Remote development branch moved',
-    )
+    assertMainCi(sha, read)
+    assert(read<{ object: { sha: string } }>(`git/ref/heads/${branch}`).object.sha === sha, 'Remote main branch moved')
     return
   }
   assert(current && /^[a-f0-9]{40}$/.test(current.object.sha), 'Missing remote release tag')
@@ -138,7 +124,7 @@ export function checkReleaseTag(args: string[], read: Read = get) {
 }
 
 function get<T>(path: string, jq?: string): T {
-  const url = 'repos/zaimokuza-yoshiteru/dsh-acp-adapter' + (path ? '/' + path : '')
+  const url = 'repos/' + repository + (path ? '/' + path : '')
   const args = ['api', '--hostname', 'github.com', '--method', 'GET', url]
   if (jq) args.push('--jq', jq)
   try {

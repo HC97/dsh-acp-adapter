@@ -21,17 +21,17 @@ it('unloads and remounts ACP through the native plugin manager without restartin
   try {
     await host.ctx.settings.replace('dsh-acp-adapter', {
       agents: {
-        devin: {
+        generic: {
           name: 'Lifecycle fixture',
           command: process.execPath,
           args: [join(root, 'test/mock-agent/mock-agent.ts')],
-          env: { HOME: host.workspaceCwd, MOCK_SCENARIO: 'regression', MOCK_PROFILE: 'devin' },
+          env: { HOME: host.workspaceCwd, MOCK_SCENARIO: 'regression', MOCK_PROFILE: 'generic' },
         },
       },
     })
-    const routed = () => host.ctx.llm.listProviders().some((row) => row.id === 'acp-devin')
+    const routed = () => host.ctx.llm.listProviders().some((row) => row.id === 'acp-generic')
     await vi.waitFor(() => expect(routed()).toBe(true))
-    await host.ctx.agentDefaultModel.saveSelection({ provider: 'acp-devin', model: 'mock-model-a' })
+    await host.ctx.agentDefaultModel.saveSelection({ provider: 'acp-generic', model: 'mock-model-a' })
     browser = await launchBrowser({
       headless: true,
       ...(process.env.DSH_E2E_BROWSER_CHANNEL ? { channel: process.env.DSH_E2E_BROWSER_CHANNEL } : {}),

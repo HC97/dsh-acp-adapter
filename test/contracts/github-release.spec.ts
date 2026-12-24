@@ -1,38 +1,28 @@
+import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import {
   assertRemoteTagMatchesLocal,
-  assertNpmTarballFilename,
+  verifyTarget,
+  verifyPackage,
   changelogSection,
-  createRelease,
   ensureReleaseTarball,
   npmTarballFilename,
-  previousPublishedTag,
-  readRegistry,
-  NPM_PROPAGATION_TIMEOUT_MS,
   renderNotes,
-  validatePublished,
-  writeReleaseIfEnabled,
+  publishRelease,
+  repository,
 } from '../../scripts/github-release.ts'
-import type { Github, Manifest, Packument, ReleaseAssetIO } from '../../scripts/github-release.ts'
+import type { Github, ReleaseAssetIO } from '../../scripts/github-release.ts'
 
 const name = '@zaimokuza/dsh-acp-adapter'
 const version = '1.2.3-alpha.2'
 const tag = `v${version}`
 const sha = '1234567890abcdef'
 const tarball = Buffer.from('exact CI artifact')
-const manifest: Manifest = {
-  name,
-  version,
-  engines: { dsh: '1.2.3-alpha.1', node: '>=24' },
-  devDependencies: { '@deepseek-ai/dsh': '1.2.3-alpha.1' },
-  dist: { integrity: `sha512-${createHash('sha512').update(tarball).digest('base64')}` },
-}
-const registry: Packument = { versions: { [version]: manifest }, time: { [version]: '2026-09-18T01:00:00.000Z' } }
-
+const manifest = { name, version, engines: { dsh: '0.3.0-rc.3 || 0.3.0-rc.4' } }
 function assetFixture(initial: { id: number; name: string; bytes: Uint8Array }[] = []) {
   const files = [...initial]
   const io: ReleaseAssetIO = {
@@ -43,7 +33,7 @@ function assetFixture(initial: { id: number; name: string; bytes: Uint8Array }[]
       return found.bytes
     }),
     upload: vi.fn(async (_tag, path) => {
-      files.push({ id: 2, name: basename(path), bytes: readFileSync(path) })
+      files.push({ id: files.length + 1, name: basename(path), bytes: readFileSync(path) })
     }),
   }
   return { files, io }
@@ -62,46 +52,13 @@ describe('GitHub release publication', () => {
     )
   })
 
-  it('requires the exact npm package and tested tarball, not just a successful tag push', () => {
-    expect(validatePublished(tag, manifest, registry, sha, tarball).published).toEqual(manifest)
-    expect(() => validatePublished(tag, manifest, { ...registry, versions: {} }, sha)).toThrow('Not published on npm')
-    expect(() => validatePublished('v9.9.9', manifest, registry, sha)).toThrow('Tag/package version mismatch')
-    expect(() => validatePublished(tag, manifest, registry, sha, Buffer.from('rebuilt locally'))).toThrow('integrity')
-    expect(() =>
-      validatePublished(
-        tag,
-        manifest,
-        { ...registry, versions: { [version]: { ...manifest, gitHead: 'other' } } },
-        sha,
-      ),
-    ).toThrow('gitHead')
-    expect(() =>
-      validatePublished(
-        tag,
-        manifest,
-        { ...registry, versions: { [version]: { ...manifest, name: 'wrong-package' } } },
-        sha,
-      ),
-    ).toThrow('identity')
-    expect(() =>
-      validatePublished(tag, manifest, { ...registry, versions: { [version]: { ...manifest, dist: {} } } }, sha),
-    ).toThrow('integrity is missing')
-  })
-
-  it('requires the standard npm package/version filename for a Release asset', () => {
-    const expected = 'zaimokuza-dsh-acp-adapter-1.2.3-alpha.2.tgz'
-    expect(npmTarballFilename(name, version)).toBe(expected)
-    expect(assertNpmTarballFilename(`/tmp/${expected}`, manifest)).toBe(expected)
-    expect(() => assertNpmTarballFilename('/tmp/rebuilt.tgz', manifest)).toThrow(`filename must be ${expected}`)
-  })
-
   it('uploads a missing tarball without clobbering and verifies the uploaded bytes', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'release-asset-test-'))
     try {
       const path = join(directory, npmTarballFilename(name, version))
       writeFileSync(path, tarball)
       const { files, io } = assetFixture()
-      await expect(ensureReleaseTarball(tag, 9, path, basename(path), io)).resolves.toBe('uploaded')
+      await expect(ensureReleaseTarball(tag, 9, path, basename(path), io)).resolves.toBe(1)
       expect(files).toHaveLength(1)
       expect(files[0]?.bytes).toEqual(tarball)
       expect(io.upload).toHaveBeenCalledOnce()
@@ -118,7 +75,7 @@ describe('GitHub release publication', () => {
       const path = join(directory, npmTarballFilename(name, version))
       writeFileSync(path, tarball)
       const { io } = assetFixture([{ id: 1, name: basename(path), bytes: tarball }])
-      await expect(ensureReleaseTarball(tag, 9, path, basename(path), io)).resolves.toBe('already-present')
+      await expect(ensureReleaseTarball(tag, 9, path, basename(path), io)).resolves.toBe(1)
       expect(io.upload).not.toHaveBeenCalled()
       expect(io.download).toHaveBeenCalledOnce()
     } finally {
@@ -174,195 +131,109 @@ describe('GitHub release publication', () => {
     }
   })
 
-  it('keeps metadata-only backfill behavior when no tarball is supplied', async () => {
-    const api = vi.fn((endpoint: string) =>
-      endpoint.startsWith('git/')
-        ? [{ ref: `refs/tags/${tag}` }]
-        : endpoint.startsWith('releases/tags/')
-          ? null
-          : { id: 8 },
-    )
-    const { io } = assetFixture()
-    await expect(writeReleaseIfEnabled(true, tag, 'notes', api as Github, io)).resolves.toEqual({
-      created: true,
-      id: 8,
-      url: undefined,
-    })
-    expect(io.list).not.toHaveBeenCalled()
-    expect(io.upload).not.toHaveBeenCalled()
+  it('requires the exact repository, checked-out tag, main ancestry and passing push CI', () => {
+    const head = 'a'.repeat(40)
+    const ref = 'refs/tags/' + tag
+    const env = { GITHUB_REF_TYPE: 'tag', GITHUB_REF: ref, GITHUB_REPOSITORY: 'HC97/dsh-acp-adapter', GITHUB_SHA: head }
+    const git = vi.fn(() => head)
+    const run = { event: 'push', head_branch: 'main', head_sha: head, status: 'completed', conclusion: 'success' }
+    const api = vi.fn((url: string) =>
+      url.startsWith('commits/') ? { sha: head } : { workflow_runs: [run] },
+    ) as unknown as Github
+    expect(verifyTarget(env, tag, git, api)).toBe(head)
+    expect(git).toHaveBeenCalledWith('merge-base', '--is-ancestor', head, 'refs/remotes/origin/main')
+    expect(api).toHaveBeenCalledWith('commits/' + ref, undefined, '{sha: .sha}')
+    for (const wrong of [
+      { GITHUB_REF_TYPE: 'branch' },
+      { GITHUB_REF: tag },
+      { GITHUB_REPOSITORY: 'other/adapter' },
+      { GITHUB_SHA: '' },
+    ])
+      expect(() => verifyTarget({ ...env, ...wrong }, tag, git, api)).toThrow()
+    expect(() => verifyTarget(env, tag, () => sha, api)).toThrow('differ')
+    run.conclusion = 'failure'
+    expect(() => verifyTarget(env, tag, git, api)).toThrow('push CI')
   })
 
-  it('leaves GitHub and assets untouched in dry-run mode', async () => {
-    const github = vi.fn() as unknown as Github
-    const { io } = assetFixture()
-    await expect(writeReleaseIfEnabled(false, tag, 'notes', github, io)).resolves.toBeUndefined()
-    expect(github).not.toHaveBeenCalled()
-    expect(io.list).not.toHaveBeenCalled()
-    expect(io.upload).not.toHaveBeenCalled()
-  })
-
-  it('uses npm publication order across squash merges, skipping failed tags and later publications', () => {
-    const git = vi.fn(() => [tag, 'v1.2.3-alpha.3', 'v1.2.3-alpha.1', 'v1.2.2', 'v1.2.1'].join('\n'))
-    const history: Packument = {
-      versions: { ...registry.versions, '1.2.3-alpha.3': manifest, '1.2.2': manifest, '1.2.1': manifest },
-      time: {
-        ...registry.time,
-        '1.2.3-alpha.3': '2026-09-19',
-        '1.2.3-alpha.1': '2026-09-17',
-        '1.2.2': '2026-09-16',
-        '1.2.1': '2026-09-15',
-      },
+  it('verifies the exact version, DSH compatibility, artifact name and SHA-256 before use', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gh-release-'))
+    try {
+      const path = join(dir, npmTarballFilename(name, version))
+      mkdirSync(join(dir, 'package'))
+      writeFileSync(join(dir, 'package', 'package.json'), JSON.stringify(manifest))
+      execFileSync('tar', ['-czf', path, 'package/package.json'], { cwd: dir })
+      const hash = createHash('sha256').update(readFileSync(path)).digest('hex')
+      expect(verifyPackage(tag, manifest, path, hash).checksum).toBe(hash + '  ' + basename(path) + '\n')
+      expect(() => verifyPackage(tag, manifest, path, '')).toThrow('SHA-256')
+      expect(() => verifyPackage(tag, manifest, path, '0'.repeat(64))).toThrow('SHA-256')
+      expect(() => verifyPackage(tag, manifest, 'other.tgz', hash)).toThrow('filename')
+      expect(() => verifyPackage('v0.0.0', manifest, path, hash)).toThrow('version mismatch')
+      expect(() => verifyPackage(tag, { ...manifest, engines: { dsh: '1.0.0' } }, path, hash)).toThrow('manifest')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
     }
-    expect(previousPublishedTag(tag, history, git)).toBe('v1.2.2')
-    expect(git).toHaveBeenCalledWith('tag', '--list', 'v*')
-    expect(previousPublishedTag(tag, registry, () => tag)).toBeUndefined()
   })
-
-  it('selects only this version’s bilingual highlights and otherwise uses actual commit titles', () => {
-    const text =
-      '# Changes\r\n\r\n## 1.2.3-alpha.2\r\n\r\n### 中文\r\n修复\r\n### English\r\nFix\r\n\r\n## 1.2.3-alpha.1\r\nold'
-    const highlights = changelogSection(text, version)
-    expect(highlights).toBe('### 中文\n修复\n### English\nFix')
-    expect(changelogSection(text, '9.9.9')).toBeUndefined()
-    const input = {
-      tag,
-      source: manifest,
-      published: manifest,
-      publishedAt: registry.time[version]!,
-      sha,
-      previous: 'v1.2.2',
-      commits: '- real commit title',
+  it('selects the bilingual section and links to this fork with a local file installation', () => {
+    const section = changelogSection('# log\r\n## ' + version + '\r\n中文\nEnglish\n## 0.0.1\nOther', version)
+    expect(section).toBe('中文\nEnglish')
+    expect(() => changelogSection('', version)).toThrow()
+    const text = renderNotes(manifest, sha, 'c'.repeat(64), section)
+    expect(repository).toBe('HC97/dsh-acp-adapter')
+    expect(text).toContain('github.com/HC97/dsh-acp-adapter/commit/' + sha)
+    expect(text).toContain('dsh plugin --profile web add ./' + npmTarballFilename(name, version))
+    expect(text).toContain('.tgz.sha256')
+    expect(text).not.toContain('npmjs.org')
+  })
+  it('resumes only its own draft, verifies both files and never replaces published data', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gh-assets-'))
+    try {
+      const path = join(dir, npmTarballFilename(name, version))
+      writeFileSync(path, tarball)
+      writeFileSync(path + '.sha256', 'checksum')
+      const { files, io } = assetFixture()
+      let release: Record<string, unknown> | undefined
+      let published = 0
+      let changed = 'assets'
+      const github = ((endpoint: string, body?: Record<string, unknown>) => {
+        if (endpoint === 'commits/refs/tags/' + tag) return { sha }
+        if (endpoint.startsWith('releases?')) return release ? [release] : []
+        if (endpoint === 'releases' && body?.draft === true) return (release = { ...body, id: 3, html_url: 'ok' })
+        if (endpoint === 'releases/3' && !body)
+          return {
+            ...release,
+            tag_name: changed === 'tag' ? 'v0.0.0' : tag,
+            assets: changed === 'assets' ? files.slice(1) : files,
+          }
+        if (endpoint === 'releases/3' && body?.draft === false) {
+          expect(files).toHaveLength(2)
+          expect(io.download).toHaveBeenCalled()
+          published++
+          return (release = { ...release, ...body })
+        }
+        throw Error('Unexpected API operation ' + endpoint)
+      }) as Github
+      const run = (body = 'notes') => publishRelease(tag, body, path, sha, github, io)
+      vi.mocked(io.upload).mockRejectedValueOnce(Error('interrupted'))
+      await expect(run()).rejects.toThrow('interrupted')
+      expect(published).toBe(0)
+      await expect(run('other')).rejects.toThrow('draft differs')
+      await expect(run()).rejects.toThrow('Draft assets changed')
+      changed = 'tag'
+      await expect(run()).rejects.toThrow('Draft changed')
+      expect(published).toBe(0)
+      changed = ''
+      await expect(run()).resolves.toBe('ok')
+      expect(published).toBe(1)
+      vi.mocked(io.upload).mockClear()
+      await expect(run()).resolves.toBe('ok')
+      files[1]!.bytes = Buffer.from('bad checksum')
+      await expect(run()).rejects.toThrow('differs')
+      files.pop()
+      await expect(run()).rejects.toThrow('Missing published asset')
+      expect(io.upload).not.toHaveBeenCalled()
+      expect(published).toBe(1)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
     }
-    const notes = renderNotes({ ...input, highlights })
-    expect(notes).toContain('### 中文\n修复\n### English\nFix')
-    expect(notes).not.toContain('real commit title')
-    expect(notes).toContain(`@deepseek-ai/dsh@1.2.3-alpha.1 plugin --profile web add ${name}@${version}`)
-    expect(notes).toContain(`compare/v1.2.2...${tag}`)
-    expect(notes).toContain(registry.time[version])
-    expect(notes).toContain(manifest.dist!.integrity)
-    const packaged = renderNotes({ ...input, tarballAsset: npmTarballFilename(name, version) })
-    expect(packaged).toContain('Prebuilt plugin package')
-    expect(packaged).toContain('CI tarball verified against npm')
-    expect(packaged).toContain('source archives contain source code')
-    expect(renderNotes(input)).not.toContain('Prebuilt plugin package')
-    const generated = renderNotes(input)
-    expect(generated).toContain('real commit title')
-    expect(generated).toContain('original titles are preserved')
-  })
-
-  it('does not invent host compatibility or suggest installing a development path', () => {
-    const legacy = { name, version, devDependencies: { '@deepseek-ai/dsh': 'link:../source' } }
-    const notes = renderNotes({
-      tag,
-      source: legacy,
-      published: { ...legacy, dist: manifest.dist! },
-      publishedAt: '2026-09-18',
-      sha,
-      commits: '',
-    })
-    expect(notes).toContain('Not declared in this version')
-    expect(notes).toContain('installation guide')
-    expect(notes).not.toContain('npx')
-    expect(notes).toContain(`/commits/${tag}`)
-  })
-
-  it('creates a prerelease for an existing tag without promoting it to Latest', () => {
-    const api = vi.fn((endpoint: string) =>
-      endpoint.startsWith('git/')
-        ? [{ ref: `refs/tags/${tag}` }]
-        : endpoint.startsWith('releases/tags/')
-          ? null
-          : { id: 8, html_url: 'created-url' },
-    )
-    expect(createRelease(tag, '中英文 notes', api as Github)).toEqual({ created: true, id: 8, url: 'created-url' })
-    expect(api).toHaveBeenLastCalledWith('releases', {
-      tag_name: tag,
-      name: tag,
-      body: '中英文 notes',
-      draft: false,
-      prerelease: true,
-      make_latest: 'false',
-    })
-  })
-
-  it('preserves existing notes on a retry and never creates tags', () => {
-    const api = vi.fn((endpoint: string) =>
-      endpoint.startsWith('git/') ? [{ ref: `refs/tags/${tag}` }] : { id: 7, html_url: 'existing-url' },
-    )
-    expect(createRelease(tag, 'replacement', api as Github)).toEqual({
-      created: false,
-      id: 7,
-      url: 'existing-url',
-    })
-    expect(api).toHaveBeenCalledTimes(2)
-    expect(() => createRelease(tag, 'notes', (() => []) as Github)).toThrow('Remote tag is missing')
-    expect(() => createRelease(tag, 'notes', (() => [{ ref: `refs/tags/${tag}.1` }]) as Github)).toThrow(
-      'Remote tag is missing',
-    )
-  })
-
-  it('does not interpret a GitHub read failure as permission to create a duplicate', () => {
-    const api = vi.fn((endpoint: string) => {
-      if (endpoint.startsWith('git/')) return [{ ref: `refs/tags/${tag}` }]
-      throw new Error('HTTP 403')
-    })
-    expect(() => createRelease(tag, 'notes', api as Github)).toThrow('403')
-    expect(api).toHaveBeenCalledTimes(2)
-  })
-
-  it('allows bounded npm propagation delay but never publishes notes for an absent package', async () => {
-    const fetcher = vi
-      .fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json({ versions: {}, time: {} }))
-      .mockResolvedValue(Response.json(registry))
-    let elapsed = 0
-    const now = () => elapsed
-    const wait = vi.fn(async (ms: number) => {
-      elapsed += ms
-    })
-    expect(await readRegistry(version, fetcher, wait, now)).toEqual(registry)
-    expect(wait).toHaveBeenCalledOnce()
-    expect(wait).toHaveBeenCalledWith(5_000)
-    elapsed = 0
-    wait.mockClear()
-    const missing = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ versions: {}, time: {} }))
-    await expect(readRegistry(version, missing, wait, now)).rejects.toThrow('Not published on npm')
-    expect(elapsed).toBe(NPM_PROPAGATION_TIMEOUT_MS)
-    expect(wait.mock.calls.slice(0, 4).map(([ms]) => ms)).toEqual([5_000, 10_000, 20_000, 30_000])
-    expect(wait.mock.calls.every(([ms]) => ms <= 30_000)).toBe(true)
-    expect(missing.mock.calls.length).toBeGreaterThan(6)
-    await expect(
-      readRegistry(version, vi.fn<typeof fetch>().mockResolvedValue(new Response('', { status: 500 })), wait, now),
-    ).rejects.toThrow('HTTP 500')
-  })
-
-  it('waits through several minutes of accepted-publication processing without publishing npm again', async () => {
-    let elapsed = 0
-    const wait = async (ms: number) => {
-      elapsed += ms
-    }
-    const fetcher = vi
-      .fn<typeof fetch>()
-      .mockImplementation(async () => Response.json(elapsed < 4 * 60_000 ? { versions: {}, time: {} } : registry))
-    expect(await readRegistry(version, fetcher, wait, () => elapsed)).toEqual(registry)
-    expect(elapsed).toBeGreaterThanOrEqual(4 * 60_000)
-    expect(elapsed).toBeLessThan(NPM_PROPAGATION_TIMEOUT_MS)
-    expect(fetcher.mock.calls.every(([, options]) => options?.headers && 'cache-control' in options.headers)).toBe(true)
-  })
-
-  it('charges request time to the propagation deadline and preserves real network errors', async () => {
-    let elapsed = 0
-    const wait = vi.fn(async () => {})
-    const slow = vi.fn<typeof fetch>().mockImplementation(async () => {
-      elapsed += NPM_PROPAGATION_TIMEOUT_MS
-      return Response.json({ versions: {}, time: {} })
-    })
-    await expect(readRegistry(version, slow, wait, () => elapsed)).rejects.toThrow('Not published on npm')
-    expect(slow).toHaveBeenCalledOnce()
-    expect(wait).not.toHaveBeenCalled()
-    const network = vi.fn<typeof fetch>().mockRejectedValue(new Error('network unavailable'))
-    await expect(readRegistry(version, network, wait, () => elapsed)).rejects.toThrow('network unavailable')
-    expect(network).toHaveBeenCalledOnce()
-    expect(wait).not.toHaveBeenCalled()
   })
 })

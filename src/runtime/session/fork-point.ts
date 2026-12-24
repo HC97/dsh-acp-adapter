@@ -10,12 +10,14 @@ const isId = (value: unknown): value is string => typeof value === 'string' && v
 export class AcpSessionForkCursors {
   private readonly cursors = new Map<string, Cursor>()
   private readonly invalidCursors = new Set<string>()
+  private readonly sessionEntities = new Set<string>()
   private overflow = false
   private replayed = false
 
   /** A full load replaces the known catalog; a resume without replay does not. */
   resetForReplay(): void {
     this.cursors.clear()
+    this.sessionEntities.clear()
     this.invalidCursors.clear()
     this.overflow = false
     this.replayed = true
@@ -65,12 +67,36 @@ export class AcpSessionForkCursors {
     return cursor === undefined ? !this.replayed : cursor.writable
   }
 
+  /** Patches update the original transcript position, including after a full replay. */
+  observeEntity(update: AcpSessionNotification['update']): Entity | undefined {
+    const entity =
+      update.sessionUpdate === 'compaction_update' || update.sessionUpdate === 'compaction_summary_chunk'
+        ? { type: 'compaction', id: update.compactionId }
+        : update.sessionUpdate === 'session_message' || update.sessionUpdate === 'session_message_chunk'
+          ? { type: 'session_message', id: update.messageId }
+          : undefined
+    if (!entity) return
+    const key = entity.type + ':' + entity.id
+    if (this.sessionEntities.has(key)) return
+    if (!isId(entity.id) || this.sessionEntities.size >= 4096) {
+      this.overflow = true
+      return { type: 'unknown', id: '' }
+    }
+    this.sessionEntities.add(key)
+    return entity
+  }
+
   after(entity: Entity): AcpHistoryForkPoint | undefined {
     if (this.overflow) return undefined
     for (const [cursorId, cursor] of this.cursors) {
       const anchor = cursor.anchor
       if (anchor == null) continue
-      const id = entity.type === 'tool_call' ? anchor.toolCallId : anchor.messageId
+      const id =
+        entity.type === 'tool_call'
+          ? anchor.toolCallId
+          : entity.type === 'compaction'
+            ? anchor.compactionId
+            : anchor.messageId
       if (cursor.writable && anchor.position === 'after' && anchor.type === entity.type && id === entity.id)
         return { kind: 'cursor', cursorId }
     }
@@ -90,6 +116,8 @@ export class AcpPromptForkPoints {
       this.cursors.observe(update)
       return
     }
+    const next = this.cursors.observeEntity(update)
+    if (next) this.lastEntity = next
     const message = update as typeof update & { readonly messageId?: unknown }
     switch (update.sessionUpdate) {
       case 'agent_message_chunk':

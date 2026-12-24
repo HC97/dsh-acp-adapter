@@ -3,18 +3,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import type { SubprocessSeam } from './subprocess.ts'
 
 const npmHeader = '@ECHO off\nGOTO start\n:find_dp0\nSET dp0=%~dp0\nEXIT /b\n:start\nSETLOCAL\nCALL :find_dp0\n'
-const entry = 'bin/opencode.exe'
-
-// Official npm bin paths for the supported agents. CodeBuddy publishes three
-// names for the same CLI. Its separate low-memory launcher sets extra Node flags.
-const buddy = ['@tencent-ai/codebuddy-code', 'bin/codebuddy'] as const
 const nodeBins = new Map<string, readonly [string, string]>([
   ['codex-acp', ['@agentclientprotocol/codex-acp', 'dist/index.js']],
-  ['claude-agent-acp', ['@agentclientprotocol/claude-agent-acp', 'dist/index.js']],
-  ['copilot', ['@github/copilot', 'npm-loader.js']],
-  ['codebuddy', buddy],
-  ['codebuddy-code', buddy],
-  ['cbc', buddy],
 ])
 
 function npmPaths(shim: string, name: string, bin: string) {
@@ -46,33 +36,6 @@ async function matchesShim(shim: string, body: string): Promise<boolean> {
   return text === npmHeader + body
 }
 
-/** DSH launches Windows processes without a shell. Follow only npm's direct native OpenCode shim. */
-export async function windowsOpenCodeExecutable(
-  command: string,
-  env: Record<string, string>,
-  seam?: SubprocessSeam,
-  signal?: AbortSignal,
-  platform: NodeJS.Platform = process.platform,
-): Promise<string> {
-  if (platform !== 'win32' || !seam?.localExecution || !/^opencode(?:\.cmd)?$/i.test(basename(command))) return command
-  if (command !== basename(command) && !isAbsolute(command)) return command
-  const shim = await seam.resolveExecutable(command, env, signal)
-  if (basename(shim).toLowerCase() !== 'opencode.cmd') return command
-  const { root: packageRoot, target } = npmPaths(shim, '@opencode/cli', entry)
-  const unsupported = () =>
-    new Error(
-      'Unsupported OpenCode npm launcher. Select the installed opencode.exe or reinstall @opencode/cli with npm.',
-    )
-  if (!(await matchesShim(shim, '"%dp0%\\' + target + '"   %*\n'))) throw unsupported()
-  const manifest = JSON.parse(await readFile(join(packageRoot, 'package.json'), { encoding: 'utf8', signal }))
-  // The packed manifest uses "./bin/…"; npm also exposes the normalized "bin/…" form.
-  const bin = manifest?.bin?.opencode
-  if (manifest?.name !== '@opencode/cli' || (bin !== './' + entry && bin !== entry)) throw unsupported()
-  const binary = await realpath(join(packageRoot, entry))
-  signal?.throwIfAborted()
-  return binary
-}
-
 function nodeShimBody(target: string): string {
   return [
     '',
@@ -99,8 +62,6 @@ export async function windowsAgentCommand(
   const original: [string] = [command]
   if (platform !== 'win32' || !seam?.localExecution) return original
   const file = basename(command).toLowerCase()
-  if (file === 'opencode' || file === 'opencode.cmd')
-    return [await windowsOpenCodeExecutable(command, env, seam, signal, platform)]
   const name = file.replace(/\.cmd$/, '')
   const bin = nodeBins.get(name)
   if (!bin || (command !== basename(command) && !isAbsolute(command))) return original

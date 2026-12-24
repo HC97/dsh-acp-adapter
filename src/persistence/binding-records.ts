@@ -49,6 +49,16 @@ export interface AcpModeIntent {
   readonly modeId: string
 }
 
+/** Durable confirmed mode for an established ACP binding, surviving idle process exits and DSH restarts. */
+export interface AcpConfirmedMode {
+  readonly bindingKey: string
+  readonly agentSessionId: string
+  readonly kind: 'legacy' | 'config'
+  readonly id: string
+  readonly value?: string
+  readonly origin: 'user' | 'default'
+}
+
 /** Most recent completed turn on one model within an exact ACP binding. */
 export interface AcpManagedModelTurn {
   readonly model: string
@@ -71,16 +81,6 @@ export interface AcpManagedModelIntent {
   readonly optionId: string
   readonly target: string
   readonly confirmed: boolean
-}
-
-/** A member's unapplied model intent belongs to one exact ACP binding. */
-export interface AcpMemberModelSelection {
-  readonly bindingKey: string
-  readonly model: string
-  /** Exact next Session event sequence before this unapplied intent was saved. Absent on legacy rows. */
-  readonly sessionSeq?: number
-  /** Native recorded selection at that cut, serialized as a bounded comparison key. */
-  readonly nativeSelectionKey?: string
 }
 
 /** Reference the last settled reply without duplicating its content in the sidecar. */

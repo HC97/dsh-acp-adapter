@@ -80,32 +80,7 @@ export interface AcpClientErrorDetails {
   correlationId?: string | undefined
 }
 
-/** Claude AIR's negotiated draft lifecycle uses different events and fields
- * from ACP v1's standard subagent_update and session_message. */
-export type AcpSubagentSessionUpdate =
-  | {
-      readonly sessionUpdate: 'subagent_spawned'
-      readonly subagentSessionId: string
-      readonly name: string
-      readonly task: string
-      readonly capabilities: {
-        readonly cancel?: boolean
-        readonly close?: boolean
-        readonly _meta?: Record<string, unknown> | null
-      }
-      readonly _meta?: Record<string, unknown> | null
-    }
-  | {
-      readonly sessionUpdate: 'subagent_state_update'
-      readonly subagentSessionId: string
-      readonly state: 'completed' | 'failed' | 'cancelled' | 'disconnected'
-      readonly _meta?: Record<string, unknown> | null
-    }
-
-/** ACP notification plus the negotiated draft variants. */
-export type AcpSessionNotification = Omit<acp.SessionNotification, 'update'> & {
-  readonly update: acp.SessionNotification['update'] | AcpSubagentSessionUpdate
-}
+export type AcpSessionNotification = acp.SessionNotification
 
 /** `session/update` 通知监听器。 */
 export type SessionUpdateListener = (notification: AcpSessionNotification) => void
@@ -143,10 +118,7 @@ export interface AcpConnectionOptions extends AcpProcessOptions {
   enablePlanUpdates?: boolean
   /** Session runtimes consume cursor updates to identify exact historical fork positions. */
   enableSessionCursors?: boolean
-  /** Enable the private Claude-only draft native-subagent SDK extension. */
-  enableClaudeDraftSubagents?: boolean
-  /** One-shot host diagnostic when an optional private SDK seam is unavailable. */
-  onCapabilityDegraded?: (message: string) => void
+  enableSessionEvents?: boolean
   /** Both handlers must be present before ACP fs capability is advertised. */
   fileSystemHandlers?: {
     readonly readTextFile: (
@@ -165,6 +137,8 @@ export interface AcpConnectionOptions extends AcpProcessOptions {
   initializeTimeoutMs?: number
   /** 连接级 `session/update` 监听器（构造时注册，随连接整个生命周期）。 */
   onSessionUpdate?: SessionUpdateListener
+  /** Changes revoke cached evidence. No account labels cross this boundary. */
+  onAccountChanged?: () => void
   /** 权限请求处理器；缺省回 `cancelled`（fail closed）。 */
   onPermissionRequest?: PermissionRequestHandler
   /** Form/url elicitation handler. If absent, the connection declines fail-closed. */
@@ -202,9 +176,9 @@ export interface AcpProbeCleanup {
 /** probe 结果：供 llm-stub 的 listModels与健康端点消费。 */
 export interface AcpProbeResult {
   /** probe 建出的临时会话 id（连接已拆除，仅作诊断信息）。 */
-  sessionId: string
+  sessionId?: string
   /** 会话清理事实（session/new 成功后、拆除前执行）。 */
-  cleanup: AcpProbeCleanup
+  cleanup?: AcpProbeCleanup
   agentInfo: acp.Implementation | null | undefined
   agentCapabilities: acp.AgentCapabilities | undefined
   /**
@@ -217,24 +191,29 @@ export interface AcpProbeResult {
   /**
    * 模型/模式/思考强度等配置项快照。`undefined` = agent 未提供（优雅降级矩阵：
    * 选择器 ACP 区块隐藏）。取自 `session/new` 响应，缺字段时以响应前的
-   * `config_option_update` 推送兜底（devin 实测流量顺序）。
+   * `config_option_update` 推送兜底。
    */
   configOptions: acp.SessionConfigOption[] | undefined
   /** Detached per-model configuration, excluding the repeated model catalog.
    * Only an exact Agent-confirmed model response authorizes these controls. */
   modelConfigOptions?: Readonly<Record<string, readonly acp.SessionConfigOption[]>>
+  /** Slash commands pushed via `available_commands_update` for the probed session, when advertised. */
+  availableCommands?: acp.AvailableCommand[] | undefined
   /** 拆除前抓取的脱敏 stderr 尾。 */
   stderrTail: string[]
 }
 
 export interface AcpProbeOptions extends AcpConnectionOptions {
+  /** Resolve a single route without requesting a command directory. Null means Agent default. */
+  resolveModel?: string | null
   /** probe 会话的 cwd；缺省建 `os.tmpdir()` 下临时目录并在结束后清理。 */
   cwd?: string
-  /** initialize 与 session/new 各自的超时预算（默认 15s，devin 冷启动实测约 3s）。 */
+  /** initialize 与 session/new 各自的超时预算（默认 15s）。 */
   timeoutMs?: number
-  /** Capture each model's controls without a prompt. A recognized launch can
-   * opt in only when the peer omits its identity in initialize. */
-  probeModelConfigOptions?: boolean | 'if-anonymous'
+  /** Bounded wait window (ms) after session setup for an asynchronous `available_commands_update` push; resolves immediately on arrival. */
+  commandDiscoverySettleMs?: number
+  /** Capture each model's controls in disposable sessions without prompting. */
+  probeModelConfigOptions?: boolean
   /** Maximum disposable probe sessions in one connection (1 by default, at
    * most 8). Extra sessions are created only after independent thought/model
    * controls are advertised; each session's configuration writes stay serial. */

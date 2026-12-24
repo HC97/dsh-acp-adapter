@@ -19,10 +19,11 @@ import {
   AcpStubAdapter,
   supportsNamedModelSwitch,
   reasoningInfoFromConfigOptions,
+  type AcpDiscoveredCommand,
   type AcpProbeCacheEntry,
 } from './llm-stub.ts'
 import { acpSelectValues } from './session-controls.ts'
-import type { AcpProfileRuntime } from './profile-adapter.ts'
+import type { AcpProfileRuntime } from './profile-runtime.ts'
 
 export function snapshotProfile(profile: AcpStubAgentConfig | undefined): AcpStubAgentConfig | undefined {
   return profile === undefined ? undefined : { ...profile, args: [...profile.args], env: { ...profile.env } }
@@ -33,11 +34,13 @@ export interface ProfileGeneration {
   readonly config: AcpStubAgentConfig
   readonly probe: {
     listModels(provider: string): Promise<readonly LlmModelInfo[]>
+    resolveCatalog?(provider: string, model: string): Promise<readonly LlmModelInfo[]>
     probeSnapshot?(provider: string): AcpProbeCacheEntry | undefined
     probeInFlight?(provider: string, key: string): boolean
     invalidateProbe?(provider: string): void
     configOptions?(provider: string): readonly acp.SessionConfigOption[] | undefined
     configOptionsForModel?(provider: string, model: string): readonly acp.SessionConfigOption[] | undefined
+    availableCommands?(provider: string): readonly AcpDiscoveredCommand[] | undefined
   }
 }
 
@@ -120,9 +123,15 @@ export class ProfileModelCatalog {
     }
   }
 
-  private async readModelCatalog(generation: ProfileGeneration, provider: string): Promise<readonly LlmModelInfo[]> {
+  private async readModelCatalog(
+    generation: ProfileGeneration,
+    provider: string,
+    model?: string,
+  ): Promise<readonly LlmModelInfo[]> {
     const before = generation.probe.probeSnapshot?.(provider)
     try {
+      if (model !== undefined && generation.probe.resolveCatalog)
+        return await generation.probe.resolveCatalog(provider, model)
       return await generation.probe.listModels(provider)
     } finally {
       if (this.probeGeneration === generation && generation.probe.probeSnapshot?.(provider) !== before)
@@ -135,9 +144,19 @@ export class ProfileModelCatalog {
     return this.currentProbeGeneration()?.probe.probeSnapshot?.(routeId)
   }
 
+  /** Retained slash command catalog from the last verified probe for this profile configuration. */
+  availableCommands(routeId: string): readonly AcpDiscoveredCommand[] | undefined {
+    const generation = this.currentProbeGeneration()
+    if (generation === undefined) return undefined
+    const retained = generation.probe.availableCommands?.(routeId)
+    if (retained !== undefined) return retained
+    const latest = generation.probe.probeSnapshot?.(routeId)?.result
+    return latest?.kind === 'ok' ? latest.availableCommands : undefined
+  }
+
   supportsNamedModelSwitch(provider: string): boolean {
     const result = this.probeSnapshot(provider)?.result
-    return result?.kind === 'ok' && supportsNamedModelSwitch(result, this.readConfig())
+    return result?.kind === 'ok' && supportsNamedModelSwitch(result)
   }
 
   invalidateProbe(routeId: string): void {
@@ -189,7 +208,7 @@ export class ProfileModelCatalog {
     generation: ProfileGeneration,
     signal?: AbortSignal,
   ): Promise<LlmResolvedModelInfo> {
-    const models = await this.readModelCatalog(generation, provider)
+    const models = await this.readModelCatalog(generation, provider, model)
     if (signal?.aborted) signal.throwIfAborted()
     const found = models.find((entry) => entry.id === model)
     // Reasoning on a managed route belongs to the selected model's live

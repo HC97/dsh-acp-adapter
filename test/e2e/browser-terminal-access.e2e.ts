@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { launchAdapterWorld, root } from './scaffold.ts'
 import { OPTIONAL_TOOL_PLAN, type OptionalToolPlan } from '../mock-agent/optional-tools-turn.ts'
-import { callResult, launchOptionalToolWorld } from './optional-tool-world.ts'
+import { launchOptionalToolWorld } from './optional-tool-world.ts'
 
 // Exercise real PTYs without running the developer’s interactive shell startup scripts.
 const terminalShell =
@@ -17,7 +17,7 @@ const terminalShell =
     ? { path: 'cmd.exe', name: 'Test shell', args: ['/D', '/Q'] }
     : { path: '/bin/sh', name: 'Test shell', args: ['-i'] }
 
-it('scopes user terminal reads to the lead and updates the MCP directory when access changes', async () => {
+it('isolates user terminals from every ACP route even when host reads are enabled', async () => {
   const world = await launchOptionalToolWorld(['terminal-bundle'], { terminalShell })
   try {
     const owner = await world.create()
@@ -28,20 +28,25 @@ it('scopes user terminal reads to the lead and updates the MCP directory when ac
     )
     const plan: OptionalToolPlan = {
       label: 'user-terminal-lead',
-      calls: [
-        { name: 'user_terminal_list', directMcp: true },
-        { name: 'user_terminal_read', arguments: { id, lines: 5 }, directMcp: true },
-      ],
+      calls: [],
     }
-    const shared = await world.run(owner, plan)
-    expect(callResult(shared, 'user_terminal_list').text).toContain(id)
-    expect(callResult(shared, 'user_terminal_read').isError).toBe(false)
+    const isolated = (rows: ReturnType<typeof world.records>) => {
+      const names = required(rows.find((row) => row.kind === 'directory')).names
+      expect(names).toContain('present')
+      for (const name of [
+        'user_terminal_list',
+        'user_terminal_read',
+        'terminal_list',
+        'terminal_read',
+        'terminal_send',
+      ])
+        expect(names).not.toContain(name)
+    }
+    isolated(await world.run(owner, plan))
     expect(await world.ctx.terminalController.handBack(owner, id, true)).toBe('unavailable')
-
     // Neither another main conversation in the same directory nor a child of this one inherits the screen.
     const other = await world.run(await world.create(), { ...plan, label: 'user-terminal-other' })
-    expect(callResult(other, 'user_terminal_list')).toEqual({ isError: false, text: '(no user terminals)' })
-    expect(callResult(other, 'user_terminal_read').isError).toBe(true)
+    isolated(other)
     const label = 'user-terminal-child'
     const child = await world.ctx.subagents.startActivation({
       provider: 'spawn',
@@ -49,25 +54,18 @@ it('scopes user terminal reads to the lead and updates the MCP directory when ac
       label,
       parent: owner,
       delivery: 'caller',
-      agentOptions: { provider: 'acp-devin', model: 'mock-model-a' },
+      agentOptions: { provider: 'acp-generic', model: 'mock-model-a' },
       prompt: [{ type: 'text', text: OPTIONAL_TOOL_PLAN + JSON.stringify({ ...plan, label }) }],
       signal: new AbortController().signal,
     })
     expect((await child.result).stopReason).toBe('completed')
-    for (const { name } of plan.calls) {
-      const denied = callResult(world.records(label), name)
-      expect(denied.isError).toBe(true)
-      expect(denied.text).toContain('Subagents cannot read')
-    }
-
+    isolated(world.records(label))
     // This non-volatile field requires Loader reconciliation. Only the isolated fixture's profile is edited.
     const editor = world.ctx.configEditor
     const panel = required(editor.entries().find((entry) => entry.options.id === 'optional-terminal-panel'))
     await editor.edit(panel, (current) => ({ ...current, readUserTerminals: false }))
     const revoked = await world.run(owner, { label: 'user-terminal-revoked', calls: [] })
-    const names = required(revoked.find((entry) => entry.kind === 'directory')).names
-    expect(names).toEqual(expect.arrayContaining(['terminal_list', 'terminal_read', 'terminal_send']))
-    for (const { name } of plan.calls) expect(names).not.toContain(name)
+    isolated(revoked)
     expect(world.ctx.terminalController.list(owner.id)).toMatchObject([
       { id, origin: 'user', control: 'user', state: 'running' },
     ])
@@ -82,17 +80,17 @@ it('keeps user terminals running and preserves native permissions across ACP pro
     const log = join(host.workspaceCwd, 'terminal-access-agent.log')
     await host.ctx.settings.replace('dsh-acp-adapter', {
       agents: {
-        devin: {
-          name: 'Devin',
+        generic: {
+          name: 'Generic',
           command: process.execPath,
           args: [join(root, 'test/mock-agent/mock-agent.ts')],
-          env: { HOME: host.workspaceCwd, MOCK_SCENARIO: 'regression', MOCK_PROFILE: 'devin', MOCK_LOG: log },
+          env: { HOME: host.workspaceCwd, MOCK_SCENARIO: 'regression', MOCK_PROFILE: 'generic', MOCK_LOG: log },
         },
       },
     })
-    await vi.waitFor(() => expect(host.ctx.llm.listProviders().some((item) => item.id === 'acp-devin')).toBe(true))
+    await vi.waitFor(() => expect(host.ctx.llm.listProviders().some((item) => item.id === 'acp-generic')).toBe(true))
     await host.ctx.settings.replace('permission', { defaultPreset: 'workspace-write' })
-    await host.ctx.agentDefaultModel.saveSelection({ provider: 'acp-devin', model: 'mock-model-a' })
+    await host.ctx.agentDefaultModel.saveSelection({ provider: 'acp-generic', model: 'mock-model-a' })
     const { sessionId } = await host.ctx.sessionController.create({ cwd: host.workspaceCwd })
     const resolved = await host.ctx.sessionController.resolveAgent(sessionId)
     if ('error' in resolved) throw new Error(resolved.error.message)

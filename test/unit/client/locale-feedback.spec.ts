@@ -1,5 +1,4 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import type { ComponentProps } from 'react'
 
 const hooks = vi.hoisted(() => ({
   cursor: 0,
@@ -59,7 +58,6 @@ vi.mock('react', () => ({
 }))
 
 import { createAcpAuditView } from '../../../src/client/ui/AcpAuditHeaderAction.ts'
-import { AcpTeamApprovals } from '../../../src/client/ui/AcpTeamApprovals.ts'
 import { UnsentModelSwitchInput } from '../../../src/client/ui/UnsentModelSwitchInput.ts'
 import { AgentPreferences } from '../../../src/client/ui/AgentPreferences.ts'
 import { StoragePreferenceSection } from '../../../src/client/ui/StoragePreferenceSection.ts'
@@ -421,37 +419,6 @@ it('cancels an in-flight export and preserves the ledger when an ordinary retry 
   expect(text(current())).toContain(en.auditNoIssues)
 })
 
-it('translates an existing team approval error without restarting the member read', async () => {
-  const copy = locale()
-  const pending = { key: 'request', kind: 'approval', sessionId: 'child', toolName: 'bash', answer: vi.fn() }
-  const statuses = new Map([['child', { pendingInteraction: pending }]])
-  const loadChildren = vi.fn(async () => {
-    throw { code: 'remote-access/denied' }
-  })
-  const props = {
-    sessionId: 'lead',
-    t: copy.t,
-    useSessions: (select: (state: unknown) => unknown) =>
-      select({
-        byId: { lead: {}, child: { parentId: 'lead', origin: 'subagent' } },
-        projectionsBySession: {},
-      }),
-    requests: { subscribe: () => () => {}, getSnapshot: () => [{ sessionId: 'child', parentId: 'lead', pending }] },
-    status: { subscribe: () => () => {}, getSnapshot: () => statuses },
-    loadChildren,
-    isCurrent: () => true,
-    openMember: vi.fn(),
-    resolveReason: () => undefined,
-  } as unknown as ComponentProps<typeof AcpTeamApprovals>
-  const current = () => render(() => AcpTeamApprovals(props))
-  current()
-  await vi.waitFor(() => expect(text(current())).toContain(en.teamApprovalLoadFailed))
-  copy.switch()
-  expect(text(current())).toContain(zh.teamApprovalLoadFailed)
-  expect(text(current())).not.toContain(en.teamApprovalLoadFailed)
-  expect(loadChildren).toHaveBeenCalledOnce()
-})
-
 it('keeps storage unloaded after maintenance access is revoked and restored', () => {
   const copy = locale()
   const snapshot: AcpPanelSnapshot = {
@@ -459,8 +426,6 @@ it('keeps storage unloaded after maintenance access is revoked and restored', ()
       status: 'ready',
       writable: true,
       agents: {},
-      aiApproval: false,
-      devinReviewModel: 'swe-2-high',
       revision: 1,
     },
     health: { status: 'ready', rows: [], fetchedAt: 1, message: undefined, checkingAgentIds: [], agentErrors: {} },
@@ -497,8 +462,6 @@ it.each(['save', 'delete'] as const)(
         status: 'ready',
         writable: true,
         agents: { custom: { name: 'Private Agent', command: 'my-agent', args: [], env: {} } },
-        aiApproval: false,
-        devinReviewModel: 'swe-2-high',
         revision: 1,
       },
       health: { status: 'ready', rows: [], fetchedAt: 1, message: undefined, checkingAgentIds: [], agentErrors: {} },
@@ -512,13 +475,8 @@ it.each(['save', 'delete'] as const)(
       saveAgent: vi.fn(async () => 'PRIVATE_HOST_FAILURE ACP_SAVE_FAILED'),
       deleteAgent: vi.fn(async () => 'PRIVATE_HOST_FAILURE ACP_DELETE_FAILED'),
       countBoundSessions: vi.fn(async () => 0),
-      setAiApproval: vi.fn(),
-      setDelegationInteraction: vi.fn(),
-      setFollowParentMode: vi.fn(),
-      setExpandAgentSettings: vi.fn(),
       setSessionTool: vi.fn(),
-      setHighRiskAction: vi.fn(),
-      selectReviewModel: vi.fn(),
+      setSupplement: vi.fn(),
     }
     const section = AcpSection({
       t: copy.t,

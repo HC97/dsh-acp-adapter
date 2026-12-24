@@ -1,5 +1,16 @@
-import { SessionLogOffset, type SessionEvent } from '@deepseek-ai/dsh-session'
+import type { Context } from '@deepseek-ai/cordis'
+import { SessionId, SessionLogOffset, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
+
+// The caller owns the observation lease and must recheck ownership after awaits.
+// Keep projection reads separate: retries can require a projected cold snapshot.
+export function observeSessionEvents(
+  query: Pick<Context['sessionQuery'], 'observeSession'>,
+  id: string,
+  signal?: AbortSignal,
+) {
+  return query.observeSession(SessionId(id), { projectionMode: 'none', ...(signal && { signal }) })
+}
 
 export function observedLength(cut: Pick<SessionObservation, 'cursor'>): number {
   return Number(cut.cursor) + 1

@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
-import { AcpProfileAdapter } from '../../../src/host/composition/profile-adapter.ts'
+import { type AcpProfileDependencies, AcpProfileAdapter } from '../../../src/host/composition/profile-adapter.ts'
 import type { AcpProfileRuntime } from '../../../src/host/composition/profile-adapter.ts'
 import type { AcpAgentConfig } from '../../../src/domain/session/agent-config.ts'
 import type { SessionLike } from '../../../src/domain/session/current-step-admission.ts'
@@ -72,30 +72,23 @@ function adapter(
   sidecar: AcpSidecar,
   sessions: Map<string, SessionLike>,
   hostRoot: Context | undefined,
-  runtimeFactory: NonNullable<ConstructorParameters<typeof AcpProfileAdapter>[6]>,
+  runtimeFactory: NonNullable<AcpProfileDependencies['runtimeFactory']>,
   failSettles?: { remaining: number; calls: number },
   controlsChanged?: (sessionId: string) => void,
-  log?: ConstructorParameters<typeof AcpProfileAdapter>[11],
+  log?: AcpProfileDependencies['log'],
 ) {
-  return new AcpProfileAdapter(
-    'settlement',
-    profile,
-    seam(),
-    (id) => sessions.get(id),
-    ledgerFor(sidecar, failSettles),
-    undefined,
+  return new AcpProfileAdapter({
+    profileId: 'settlement',
+    readConfig: profile,
+    subprocess: seam(),
+    sessionOf: (id) => sessions.get(id),
+    ledgerStore: ledgerFor(sidecar, failSettles),
     runtimeFactory,
     sidecar,
-    undefined,
-    undefined,
-    undefined,
     log,
-    undefined,
-    undefined,
-    undefined,
     controlsChanged,
     hostRoot,
-  )
+  })
 }
 
 function scriptedRuntime(
@@ -321,6 +314,26 @@ describe('ACP adapter local terminal settlement', () => {
     }
   })
 
+  it('settles a confirmed terminal even if reading the selected mode fails', async () => {
+    const { sidecar } = tempSidecar()
+    const first = user('mode error')
+    const sessions = new Map([['local-session', session(first, 1)]])
+    const count = { value: 0 }
+    const instance = adapter(sidecar, sessions, new Context(), scriptedRuntime(count))
+    const sync = vi
+      .spyOn(instance['sessionControls'], 'syncCompletedTurnMode')
+      .mockRejectedValueOnce(new Error('mode unavailable'))
+    try {
+      await expect(collect(instance, request('local-session', first))).rejects.toMatchObject({
+        code: 'ACP_RESPONSE_PROJECTION_FAILED',
+      })
+      expect(sync).toHaveBeenCalledOnce()
+      expect(count.value).toBe(1)
+      expect(await sidecar.hasUncertainDispatch('local-session' as never)).toBe(false)
+    } finally {
+      await instance.close()
+    }
+  })
   it('retries one transient ledger failure and exposes the original successful response', async () => {
     const { sidecar } = tempSidecar()
     const hostRoot = new Context()
@@ -680,14 +693,13 @@ describe('ACP adapter local terminal settlement', () => {
     const responseGate = new Promise<void>((resolve) => {
       releaseResponse = resolve
     })
-    const instance = new AcpProfileAdapter(
-      'settlement',
-      () => currentProfile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
-      () => ({
+    const instance = new AcpProfileAdapter({
+      profileId: 'settlement',
+      readConfig: () => currentProfile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
+      runtimeFactory: () => ({
         acpSessionId: 'agent-local-settlement',
         start: async () => undefined,
         prompt: async (_content, onUpdate) => {
@@ -706,16 +718,8 @@ describe('ACP adapter local terminal settlement', () => {
         close: async () => undefined,
       }),
       sidecar,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
       hostRoot,
-    )
+    })
 
     const response = collect(instance, request('local-session', first))
     await promptStarted
@@ -738,158 +742,156 @@ describe('ACP adapter local terminal settlement', () => {
     await instance.close()
   })
 
-  it('restores the confirmed mode when Stop interrupts a known cancelled response settlement', async () => {
-    const { sidecar } = tempSidecar()
-    const sessionId = 'review-mode-settle'
-    const messages = ['first', 'cancel', 'continue'].map(user)
-    let events: Array<{ type: string; seq: number; data: unknown }> = [
-      { type: 'step/start', seq: 1, data: { turn: 1, step: 0 } },
-      { type: 'user/message', seq: 2, data: messages[0] },
-    ]
-    const live = withSessionFacts({
-      id: sessionId,
-      header: { cwd: os.tmpdir() },
-      snapshotEvents: () => events,
-    })
-    let mode = 'default'
-    let refreshPending = false
-    let feedbackAvailable = true
-    let promptCount = 0
-    const runtimeFactoryCalls = { value: 0 }
-    const closeCount = { value: 0 }
-    const modesAtPrompt: string[] = []
-    const flushFailed = Promise.withResolvers<void>()
-    const controller = new AbortController()
-    const runtimeFactory = (): AcpProfileRuntime => {
-      runtimeFactoryCalls.value += 1
-      return {
-        acpSessionId: 'remote-review',
-        get cancelledSessionRefreshPending() {
-          return refreshPending
-        },
-        get cancelledSessionRefreshBindingId() {
-          return 'remote-review'
-        },
-        get currentModeId() {
-          return mode
-        },
-        get modes() {
-          return {
-            currentModeId: mode,
-            availableModes: [
-              { id: 'default', name: 'Default' },
-              { id: 'plan', name: 'Plan' },
-            ],
-          }
-        },
-        get configOptions() {
-          return [
-            {
-              id: 'model',
-              category: 'model',
-              name: 'Model',
-              type: 'select' as const,
-              currentValue: 'm',
-              options: [{ value: 'm', name: 'M' }],
-            },
-          ]
-        },
-        setMode: async (id: string) => {
-          mode = id
-        },
-        hasUncommittedHostFeedback: () => !feedbackAvailable,
-        hasRetainedHostFeedback: () => !feedbackAvailable,
-        flushHostFeedback: async () => {
-          if (!feedbackAvailable) {
-            flushFailed.resolve()
-            throw new AcpHostSettlementError('ACP_HOST_FEEDBACK_COMMIT_FAILED', { remoteOutcomeKnown: true })
-          }
-        },
-        start: async () => undefined,
-        restore: async () => {
-          if (!refreshPending) return 'reused'
-          refreshPending = false
-          mode = 'default'
-          return 'loaded'
-        },
-        prompt: async (_prompt, onUpdate) => {
-          modesAtPrompt.push(mode)
-          promptCount += 1
-          if (promptCount === 2) {
-            refreshPending = true
-            feedbackAvailable = false
-            throw new AcpHostSettlementError('ACP_HOST_FEEDBACK_COMMIT_FAILED', {
-              remoteOutcomeKnown: true,
-              remoteResponse: { stopReason: 'cancelled' } as never,
-            })
-          }
-          onUpdate({
-            sessionId: 'remote-review',
-            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } },
-          } as never)
-          return { stopReason: 'end_turn' } as never
-        },
-        close: async () => {
-          closeCount.value += 1
-        },
+  it.each(['loaded', 'reused'] as const)(
+    'restores the explicit mode when Stop interrupts cancellation settlement (%s)',
+    async (method) => {
+      const { sidecar } = tempSidecar()
+      const sessionId = 'review-mode-settle'
+      const messages = ['first', 'cancel', 'continue'].map(user)
+      let events: Array<{ type: string; seq: number; data: unknown }> = [
+        { type: 'step/start', seq: 1, data: { turn: 1, step: 0 } },
+        { type: 'user/message', seq: 2, data: messages[0] },
+      ]
+      const live = withSessionFacts({
+        id: sessionId,
+        header: { cwd: os.tmpdir() },
+        snapshotEvents: () => events,
+      })
+      let mode = 'default'
+      let refreshPending = false
+      let feedbackAvailable = true
+      let promptCount = 0
+      const runtimeFactoryCalls = { value: 0 }
+      const closeCount = { value: 0 }
+      const modesAtPrompt: string[] = []
+      const flushFailed = Promise.withResolvers<void>()
+      const controller = new AbortController()
+      const runtimeFactory = (): AcpProfileRuntime => {
+        runtimeFactoryCalls.value += 1
+        return {
+          acpSessionId: 'remote-review',
+          get currentModeId() {
+            return mode
+          },
+          get modes() {
+            return {
+              currentModeId: mode,
+              availableModes: [
+                { id: 'default', name: 'Default' },
+                { id: 'plan', name: 'Plan' },
+              ],
+            }
+          },
+          get configOptions() {
+            return [
+              {
+                id: 'model',
+                category: 'model',
+                name: 'Model',
+                type: 'select' as const,
+                currentValue: 'm',
+                options: [{ value: 'm', name: 'M' }],
+              },
+            ]
+          },
+          setMode: async (id: string) => {
+            mode = id
+          },
+          hasUncommittedHostFeedback: () => !feedbackAvailable,
+          hasRetainedHostFeedback: () => !feedbackAvailable,
+          flushHostFeedback: async () => {
+            if (!feedbackAvailable) {
+              flushFailed.resolve()
+              throw new AcpHostSettlementError('ACP_HOST_FEEDBACK_COMMIT_FAILED', { remoteOutcomeKnown: true })
+            }
+          },
+          start: async () => undefined,
+          restore: async () => {
+            if (!refreshPending) return 'reused'
+            refreshPending = false
+            if (method === 'reused') return method
+            mode = 'default'
+            return 'loaded'
+          },
+          prompt: async (_prompt, onUpdate) => {
+            modesAtPrompt.push(mode)
+            promptCount += 1
+            if (promptCount === 2) {
+              refreshPending = true
+              mode = 'default'
+              feedbackAvailable = false
+              throw new AcpHostSettlementError('ACP_HOST_FEEDBACK_COMMIT_FAILED', {
+                remoteOutcomeKnown: true,
+                remoteResponse: { stopReason: 'cancelled' } as never,
+              })
+            }
+            onUpdate({
+              sessionId: 'remote-review',
+              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } },
+            } as never)
+            return { stopReason: 'end_turn' } as never
+          },
+          close: async () => {
+            closeCount.value += 1
+          },
+        }
       }
-    }
-    const instance = new AcpProfileAdapter(
-      'review',
-      () => ({ ...profile(), runtime: 'codebuddy' }),
-      seam(),
-      () => live,
-      ledgerFor(sidecar),
-      undefined,
-      runtimeFactory,
-      sidecar,
-    )
-    const makeRequest = (index: number, signal?: AbortSignal) =>
-      markAgentLoopRequest({
-        sessionId: sessionId as never,
-        provider: 'acp-review',
-        model: 'm',
-        messages: [messages[index]!],
-        ...(signal === undefined ? {} : { signal }),
+      const instance = new AcpProfileAdapter({
+        profileId: 'review',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: () => live,
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory,
+        sidecar,
       })
-    try {
-      await collect(instance, makeRequest(0))
-      await instance.setAgentSessionOption(sessionId, { kind: 'mode', id: 'plan' })
-      const bindingBefore = await sidecar.readLatestBinding(sessionId as never)
-      if (bindingBefore?.status !== 'ok') throw new Error('missing binding before cancelled response')
-      events = [
-        ...events,
-        { type: 'step/start', seq: 3, data: { turn: 2, step: 0 } },
-        { type: 'user/message', seq: 4, data: messages[1] },
-      ]
-      const cancelled = collect(instance, makeRequest(1, controller.signal))
-      const cancelledResult = cancelled.then(
-        () => undefined,
-        (error) => error,
-      )
-      await flushFailed.promise
-      controller.abort(new DOMException('Stopped', 'AbortError'))
-      await expect(cancelledResult).resolves.toMatchObject({ name: 'AbortError' })
-      feedbackAvailable = true
-      events = [
-        ...events,
-        { type: 'step/start', seq: 5, data: { turn: 3, step: 0 } },
-        { type: 'user/message', seq: 6, data: messages[2] },
-      ]
-      await collect(instance, makeRequest(2))
-      expect(modesAtPrompt).toEqual(['default', 'plan', 'plan'])
-      const bindingAfter = await sidecar.readLatestBinding(sessionId as never)
-      expect(bindingAfter?.status === 'ok' ? bindingAfter.binding : undefined).toMatchObject({
-        profileId: bindingBefore.binding.profileId,
-        provider: bindingBefore.binding.provider,
-        agentSessionId: bindingBefore.binding.agentSessionId,
-        generation: bindingBefore.binding.generation,
-      })
-      expect(runtimeFactoryCalls.value).toBe(1)
-      expect(closeCount.value).toBe(0)
-    } finally {
-      await instance.close()
-    }
-    expect(closeCount.value).toBe(1)
-  })
+      const makeRequest = (index: number, signal?: AbortSignal) =>
+        markAgentLoopRequest({
+          sessionId: sessionId as never,
+          provider: 'acp-review',
+          model: 'm',
+          messages: [messages[index]!],
+          ...(signal === undefined ? {} : { signal }),
+        })
+      try {
+        await collect(instance, makeRequest(0))
+        await instance.setAgentSessionOption(sessionId, { kind: 'mode', id: 'plan' })
+        const bindingBefore = await sidecar.readLatestBinding(sessionId as never)
+        if (bindingBefore?.status !== 'ok') throw new Error('missing binding before cancelled response')
+        events = [
+          ...events,
+          { type: 'step/start', seq: 3, data: { turn: 2, step: 0 } },
+          { type: 'user/message', seq: 4, data: messages[1] },
+        ]
+        const cancelled = collect(instance, makeRequest(1, controller.signal))
+        const cancelledResult = cancelled.then(
+          () => undefined,
+          (error) => error,
+        )
+        await flushFailed.promise
+        controller.abort(new DOMException('Stopped', 'AbortError'))
+        await expect(cancelledResult).resolves.toMatchObject({ name: 'AbortError' })
+        feedbackAvailable = true
+        events = [
+          ...events,
+          { type: 'step/start', seq: 5, data: { turn: 3, step: 0 } },
+          { type: 'user/message', seq: 6, data: messages[2] },
+        ]
+        await collect(instance, makeRequest(2))
+        expect(modesAtPrompt).toEqual(['default', 'plan', 'plan'])
+        const bindingAfter = await sidecar.readLatestBinding(sessionId as never)
+        expect(bindingAfter?.status === 'ok' ? bindingAfter.binding : undefined).toMatchObject({
+          profileId: bindingBefore.binding.profileId,
+          provider: bindingBefore.binding.provider,
+          agentSessionId: bindingBefore.binding.agentSessionId,
+          generation: bindingBefore.binding.generation,
+        })
+        expect(runtimeFactoryCalls.value).toBe(1)
+        expect(closeCount.value).toBe(0)
+      } finally {
+        await instance.close()
+      }
+      expect(closeCount.value).toBe(1)
+    },
+  )
 })

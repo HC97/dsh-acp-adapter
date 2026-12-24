@@ -1,5 +1,6 @@
 import { composerSelection, useComposerDefault, type ComposerDefaultProvider } from './composer-provider.ts'
-import { createElement as h, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { Toast } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { Fragment, createElement as h, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import type { ViewerPageTarget } from '@deepseek-ai/dsh-experimental-liveshare-protocol'
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
@@ -9,19 +10,20 @@ import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-store'
 import { iconProfiles, profileIcon } from './AgentIcon.ts'
 import css from './AcpAgentControl.module.css'
 import { AgentSessionMenu } from './AgentSessionMenu.ts'
-import type { AcpSessionApprovalReviewView } from '../../contract/remote.ts'
 import type { AcpScopeSnapshot } from '../data/logic.ts'
 import { supportsAcpSessionControls } from '../../contract/model-transition.ts'
 import {
   agentControlMenuGroups,
   agentControlLabel,
   agentControlFooter,
+  agentSpeedControlGroup,
   primaryAgentControlGroup,
   type AgentControlChoice,
   firstTurnIntentKey,
 } from './agent-session-controls.ts'
 import type { RemoteStreamFactory } from '@deepseek-ai/dsh-api-gateway/client'
 import { agentSessionStream } from '../data/agent-session-stream.ts'
+import type { AcpSessionCommandStore } from '../data/session-commands-store.ts'
 import type { AcpUiFeedback } from '../data/feedback.ts'
 import type { SessionAccessSource } from './session-action-access.ts'
 import { localizedDiagnostic } from '../data/diagnostics.ts'
@@ -35,14 +37,17 @@ import {
   subscribeFirstTurnIntent,
 } from '../data/first-turn-intent.ts'
 
+const emptySettingsSnapshot = { status: 'loading' as const } as unknown as AcpScopeSnapshot
+const fallbackAgentSettings: SnapshotSelectorHook<AcpScopeSnapshot> = (select) => select(emptySettingsSnapshot)
+
 type AgentControlProps = PropsRuntime<'conversation.input.left'> &
   PropsLocale<'acpActivity'> &
   Pick<ComposerDefaultProvider, 'watchDefaultProvider'> & {
     getDefaultSelection(): Promise<{ provider: string; model: string } | undefined>
     readonly remote: AcpRemoteLike
     readonly streamFactory: RemoteStreamFactory
-    readonly publishReview: (provider: string, view: AcpSessionApprovalReviewView) => () => void
-    readonly useAgentSettings: SnapshotSelectorHook<AcpScopeSnapshot>
+    readonly commandStore?: AcpSessionCommandStore
+    readonly useAgentSettings?: SnapshotSelectorHook<AcpScopeSnapshot>
     readonly useRouteOwnership: UseRouteOwnership
     readonly nativeStopLabel: () => string
     readonly feedback: Pick<AcpUiFeedback, 'report'>
@@ -71,9 +76,9 @@ export function AcpAgentControl({
   t,
   remote,
   streamFactory,
+  commandStore,
   useRouteOwnership,
   useAgentSettings,
-  publishReview,
   nativeStopLabel,
   getDefaultSelection,
   watchDefaultProvider,
@@ -82,7 +87,6 @@ export function AcpAgentControl({
 }: AgentControlProps & { page: Document | undefined }): ReactNode {
   const projection = useProjection('modelSelection')
   const supportsPreselection = supportsAcpSessionControls(useProjection('agentPreset'))
-  const expanded = useAgentSettings((state) => state.status === 'ready' && state.value?.expandAgentSettings === true)
   const sessionTitle = useProjection('title')
   const running = useSession((state) => state.running)
   const optionWriteAllowed = useAccess('dshAcp/setAgentSessionOption')
@@ -102,10 +106,20 @@ export function AcpAgentControl({
     if (page && intentKey && sessionId) return guardFirstTurnSend(page, sessionId, intentKey, nativeStopLabel)
   }, [page, sessionId, intentKey, nativeStopLabel])
   const [snapshot, setSnapshot] = useState<AcpAgentSessionSnapshotView | null>(null)
-  const profile = useAgentSettings((state) => {
+  const readAgentSettings = useAgentSettings ?? fallbackAgentSettings
+  const profile = readAgentSettings((state) => {
     const id = snapshot?.profileId
     const agents = id ? iconProfiles(state) : undefined
     return id && agents && Object.hasOwn(agents, id) ? agents[id] : undefined
+  })
+  // The live frame can outlast the toast during reload. Retain only the last opaque id in this tab.
+  const dismissedKey = 'dsh-acp:last-dismissed-notice'
+  const [dismissed, setDismissed] = useState<string | undefined>(() => {
+    try {
+      return view?.sessionStorage.getItem(dismissedKey) ?? undefined
+    } catch {
+      return undefined
+    }
   })
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -113,7 +127,6 @@ export function AcpAgentControl({
     null,
   )
   const [readFailed, setReadFailed] = useState(false)
-  const [preferredSetting, setPreferredSetting] = useState<string | undefined>(undefined)
   const epoch = useRef(0)
   const viewSignal = useRef<AbortController | null>(null)
   const [retry, setRetry] = useState(0)
@@ -123,11 +136,11 @@ export function AcpAgentControl({
     setBusy(false)
     setError(null)
     setReadFailed(false)
-    setPreferredSetting(undefined)
     setSnapshot(null)
     if (selectedProvider === undefined || sessionId === undefined) return
     const abort = new AbortController()
     viewSignal.current = abort
+    const publishCommands = commandStore?.publisher(sessionId, selectedProvider)
     const stream = agentSessionStream(
       remote,
       streamFactory,
@@ -143,6 +156,11 @@ export function AcpAgentControl({
           confirmsFirstTurnIntent(value, pending)
         )
           finishFirstTurnIntent(intentKey, pending)
+        if (value === null) {
+          publishCommands?.(undefined)
+        } else if (value.sessionId === sessionId && `acp-${value.profileId}` === selectedProvider) {
+          publishCommands?.(value.nativeCommands)
+        }
         setSnapshot(value)
         setError(null)
         setReadFailed(false)
@@ -162,19 +180,7 @@ export function AcpAgentControl({
       abort.abort()
       void stream.dispose()
     }
-  }, [selectedProvider, model, supportsPreselection, remote, streamFactory, sessionId, retry, intentKey])
-
-  useLayoutEffect(() => {
-    if (
-      !readFailed &&
-      snapshot?.freshness === 'live' &&
-      snapshot.approvalReview &&
-      !snapshot.preselection &&
-      snapshot.sessionId === sessionId &&
-      selectedProvider === `acp-${snapshot.profileId}`
-    )
-      return publishReview(selectedProvider, snapshot.approvalReview)
-  }, [readFailed, snapshot, sessionId, selectedProvider, publishReview])
+  }, [selectedProvider, model, supportsPreselection, remote, streamFactory, commandStore, sessionId, retry, intentKey])
 
   if (
     selectedProvider === undefined ||
@@ -210,6 +216,8 @@ export function AcpAgentControl({
       (!snapshot.preselection || snapshot.preselectionRevision !== undefined),
   }
   const groups = agentControlMenuGroups(visibleSnapshot, t, model)
+  const speedGroup = agentSpeedControlGroup(visibleSnapshot, t, model)
+  const allGroups = speedGroup ? [...groups, speedGroup] : groups
   const primary = supportsPreselection ? primaryAgentControlGroup(groups) : undefined
   const label = primary
     ? (primary.choices.find((choice) => choice.current)?.label ?? primary.name)
@@ -219,7 +227,7 @@ export function AcpAgentControl({
     snapshot.preselection &&
     snapshot.preselected?.some(
       (write) =>
-        !groups.some((group) =>
+        !allGroups.some((group) =>
           group.choices.some(
             (choice) =>
               choice.current &&
@@ -237,7 +245,6 @@ export function AcpAgentControl({
         ? t('agentStateStale')
         : undefined
   if (snapshot.preselection && status && !unconfirmed) footer.push({ type: 'label', id: 'preselection', text: status })
-  const nativeCommands = readFailed ? undefined : snapshot.nativeCommands
   if (snapshot.freshness === 'stale' && !snapshot.preselection && !running)
     footer.push({
       type: 'label',
@@ -250,17 +257,25 @@ export function AcpAgentControl({
     })
   if (snapshot.pendingModeId != null)
     footer.push({ type: 'label', id: 'pending-mode', text: t('agentControlModePending') })
-  if (
-    groups.length === 0 &&
-    footer.length === 0 &&
-    error === null &&
-    !snapshot.preselected?.length &&
-    !intent &&
-    !nativeCommands
-  )
-    return null
-  if (snapshot.preselection && !readFailed && !nativeCommands)
-    footer.push({ type: 'label', id: 'commands-pending', text: t('agentCommandsPending') })
+  const notice = snapshot.notice
+  const toast =
+    notice && notice.id !== dismissed
+      ? h(Toast, {
+          key: notice.id,
+          text: 'ACP · ' + notice.severity + ' · ' + notice.text,
+          holdMs: 6500,
+          onDone: () => {
+            setDismissed(notice.id)
+            try {
+              view?.sessionStorage.setItem(dismissedKey, notice.id)
+            } catch {
+              // An isolated viewer may have no storage access.
+            }
+          },
+        })
+      : null
+  if (groups.length === 0 && footer.length === 0 && error === null && !snapshot.preselected?.length && !intent)
+    return toast
   if (running || (!visibleSnapshot.editable && snapshot.freshness === 'live'))
     footer.push({ type: 'label', id: 'read-only', text: t(running ? 'agentControlRunning' : 'agentControlReadOnly') })
   if (error !== null) footer.push({ type: 'label', id: 'error', text: localizedDiagnostic(t, error.key, error.detail) })
@@ -268,7 +283,6 @@ export function AcpAgentControl({
   const submit = async (
     action: (signal?: AbortSignal) => Promise<{ ok: true } | { ok: false; error: { message: string } }>,
     preselection?: AgentControlChoice['write'] | null,
-    settingId?: string,
   ): Promise<void> => {
     const current = epoch.current
     // Submitted operations outlive this view; only their local error state is generation-scoped.
@@ -304,7 +318,6 @@ export function AcpAgentControl({
         if (!token || !view?.aborted) reportFailure(result.error.message)
       } else {
         if (intentKey && token) finishFirstTurnIntent(intentKey, token)
-        if (current === epoch.current && (settingId || preselection === null)) setPreferredSetting(settingId)
       }
     } catch (reason) {
       if (!token || !view?.aborted) reportFailure(reason instanceof Error ? reason.message : String(reason))
@@ -330,7 +343,6 @@ export function AcpAgentControl({
     void submit(
       (signal) => remote.setAgentSessionOption(snapshot.preselection ? target : sessionId, item.write, signal),
       snapshot.preselection ? item.write : undefined,
-      item.write.kind === 'config' && primary?.id !== 'config:' + item.write.id ? 'config:' + item.write.id : undefined,
     )
   }
   const actions = []
@@ -353,16 +365,13 @@ export function AcpAgentControl({
       },
     })
   }
-  return h(AgentSessionMenu, {
+  const menu = h(AgentSessionMenu, {
     agentIcon: profileIcon(snapshot.profileId, profile),
     groups,
-    ...(nativeCommands && { nativeCommands: { ...nativeCommands, owner: snapshot.profileId } }),
-    expanded,
     primaryGroup: primary,
     pendingIntent: intent !== null,
     actions,
     footer,
-    preferredSetting,
     status,
     unconfirmed,
     label: unconfirmed ? t('agentControlChooseSetting') : label,
@@ -376,4 +385,5 @@ export function AcpAgentControl({
     },
     onSelect: select,
   })
+  return toast ? h(Fragment, null, menu, toast) : menu
 }

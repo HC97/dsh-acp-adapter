@@ -102,7 +102,7 @@ it('lets Stop leave a pending access check without sending a prompt or cancellin
   const update = vi.fn()
   const cancel = vi.spyOn(AcpClientConnection.prototype, 'cancel')
   try {
-    const pending = runtime.prompt([], update, controller.signal, undefined, undefined, undefined, {
+    const pending = runtime.prompt([], update, controller.signal, undefined, undefined, {
       recheckAccess: () => {
         entered.resolve()
         return grant.promise
@@ -115,7 +115,7 @@ it('lets Stop leave a pending access check without sending a prompt or cancellin
     grant.resolve()
     const recheck = vi.fn(async () => undefined)
     await expect(
-      runtime.prompt([], () => {}, undefined, undefined, undefined, undefined, {
+      runtime.prompt([], () => {}, undefined, undefined, undefined, {
         recheckAccess: recheck,
         beforeDispatch: dispatched,
       }),
@@ -350,7 +350,7 @@ it('forwards successful Host-result evidence and separates bridge instructions i
     signal: new AbortController().signal,
     instructions,
     servers: [],
-    beginPrompt(_signal, _report, _ordinal, _concluded, _body, onSuccessfulToolResult) {
+    beginPrompt(_signal, _ordinal, _concluded, _body, onSuccessfulToolResult) {
       forwarded = onSuccessfulToolResult
     },
     endPrompt() {},
@@ -366,7 +366,6 @@ it('forwards successful Host-result evidence and separates bridge instructions i
       if (notification.update.sessionUpdate === 'agent_message_chunk')
         echoed += notification.update.content.type === 'text' ? notification.update.content.text : ''
     },
-    undefined,
     undefined,
     undefined,
     callback,
@@ -408,7 +407,6 @@ it('delivers the current projection and bridge once per confirmed connection, in
         if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text')
           text += update.content.text
       },
-      undefined,
       undefined,
       undefined,
       undefined,
@@ -460,7 +458,7 @@ it('delivers the current projection and bridge once per confirmed connection, in
 
   lease.instructions = 'never dispatched'
   await expect(
-    runtime.prompt([], () => {}, undefined, undefined, undefined, undefined, {
+    runtime.prompt([], () => {}, undefined, undefined, undefined, {
       beforeDispatch: () => {
         throw new Error('local refusal')
       },
@@ -468,6 +466,36 @@ it('delivers the current projection and bridge once per confirmed connection, in
   ).rejects.toThrow('local refusal')
   lease.instructions = 'bridge-B'
   expect((await send('after refusal', skills)).text).not.toContain('bridge-B')
+})
+
+it('does not inject into a running prompt after the MCP lease is revoked', async () => {
+  const lifetime = new AbortController()
+  const runtime = await fixture(
+    false,
+    undefined,
+    {
+      signal: lifetime.signal,
+      servers: [],
+      beginPrompt() {},
+      endPrompt() {},
+      close: async () => {},
+    },
+    true,
+  )
+  const held = Promise.withResolvers<void>()
+  const active = runtime.prompt([{ type: 'text', text: 'hold for steering' }], () => held.resolve())
+  try {
+    await held.promise
+    expect(runtime.canSteer).toBe(true)
+    lifetime.abort()
+    const dispatched = vi.fn()
+    expect(await runtime.steer([{ type: 'text', text: 'late' }], dispatched)).toBe('promptRequired')
+    expect(dispatched).not.toHaveBeenCalled()
+  } finally {
+    const settled = Promise.allSettled([active])
+    await runtime.close()
+    await settled
+  }
 })
 
 it('keeps the injected projection when the original prompt completes after the steering acknowledgment', async () => {
@@ -493,7 +521,6 @@ it('keeps the injected projection when the original prompt completes after the s
       undefined,
       undefined,
       undefined,
-      undefined,
       { projection: prepared.projection },
     )
   }
@@ -506,4 +533,34 @@ it('keeps the injected projection when the original prompt completes after the s
   expect(heard.at(-1)).toContain('CONTEXT_B')
   await send('follow up', 'CONTEXT_B')
   expect(heard.at(-1)).toBe('follow up')
+})
+
+it('never injects prompt-stream MCP instructions or discard notices for handshake-only leases across reconnects', async () => {
+  const lease: AcpMcpLease = {
+    omitPromptInstructions: true,
+    signal: new AbortController().signal,
+    servers: [],
+    beginPrompt() {},
+    endPrompt() {},
+    close: async () => {},
+  }
+  const runtime = await fixture(false, undefined, lease, true)
+  const send = async (input: string) => {
+    const message = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: input }] })
+    const prepared = await prepareAcpPrompt([message], {
+      imageEnabled: false,
+      signal: new AbortController().signal,
+    })
+    let text = ''
+    await runtime.prompt(prepared.content, ({ update }) => {
+      if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') text += update.content.text
+    })
+    return text
+  }
+
+  expect(await send('first turn')).toBe('first turn')
+  expect(await send('second turn')).toBe('second turn')
+  await runtime.close()
+  expect(await runtime.restore({ agentSessionId: 'parent' })).toBe('loaded')
+  expect(await send('after restore')).toBe('after restore')
 })

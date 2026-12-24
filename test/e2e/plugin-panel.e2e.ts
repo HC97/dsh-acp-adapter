@@ -4,7 +4,6 @@ import { expect, it, vi } from 'vitest'
 import english from '../../locale/en.json' with { type: 'json' }
 import chinese from '../../locale/zh.json' with { type: 'json' }
 import { en, zh } from '../../src/client/ui/locales.ts'
-import { supportsLocalApprovalReview } from '../../src/contract/approval-review.ts'
 import type { AcpRemoteService } from '../../src/remote/service.js'
 import type { Page } from 'playwright'
 import { DatabaseSync } from 'node:sqlite'
@@ -137,7 +136,7 @@ it('schedules and cancels lossless local storage maintenance in the plugin detai
         const title = panel.querySelector('summary > span')!.getBoundingClientRect()
         const help = panel.querySelector('section > p')!.getBoundingClientRect()
         const usage = panel.querySelector('section span[role="status"]')!.getBoundingClientRect()
-        const action = panel.querySelector('section button')!.getBoundingClientRect()
+        const action = panel.querySelector('section')!.querySelector('button')!.getBoundingClientRect()
         return {
           left: title.left,
           description: help.left,
@@ -173,62 +172,6 @@ it('schedules and cancels lossless local storage maintenance in the plugin detai
   }
 }, 120_000)
 
-it('edits and removes exact OpenCode project tool permissions in native settings', async () => {
-  const host = await launchAdapterWorld()
-  let browser: TestBrowser | undefined
-  try {
-    // The editor only needs a launch shape. A missing executable keeps this scenario offline.
-    const profile = { name: 'OpenCode', command: join(host.workspaceCwd, 'opencode'), args: ['acp'], env: {} }
-    await host.ctx.settings.replace('dsh-acp-adapter', { agents: { work: profile } })
-    browser = await launchBrowser({ headless: true })
-    const page = await newEnglishPage(browser)
-    await page.goto(host.authenticatedUrl)
-    const detail = await openAcpPluginDetail(page)
-    const open = async () => {
-      await manageAgent(detail, 'Edit')
-      await detail.getByText(en.openCodeProjectPermissions, { exact: true }).click()
-    }
-    const readSettings = () => host.ctx.settings.describe().find((row) => row.ns === 'dsh-acp-adapter')?.value
-    const rowOne = detail.getByLabel('DSH MCP tool name (rule 1)', { exact: true })
-    await open()
-    await detail.getByText(/OpenCode keeps its native permissions/).waitFor()
-    expect(await rowOne.count()).toBe(0)
-    await detail.getByRole('button', { name: en.addOpenCodeProjectTool }).click()
-    await detail.getByLabel('Project directory (rule 1)', { exact: true }).fill(host.workspaceCwd)
-    await rowOne.fill('todo*')
-    await detail.getByText(en.errorOpenCodeProjectTool, { exact: true }).waitFor()
-    await rowOne.fill('todo_write')
-    await detail.getByRole('button', { name: en.addOpenCodeProjectTool }).click()
-    const other = join(host.workspaceCwd, 'other')
-    await detail.getByLabel('Project directory (rule 2)', { exact: true }).fill(other)
-    await detail.getByLabel('DSH MCP tool name (rule 2)', { exact: true }).fill('grep')
-    const evidence = join(root, '.local/plugin-panel')
-    mkdirSync(evidence, { recursive: true })
-    await page.screenshot({ path: join(evidence, 'opencode-project-tools.png'), animations: 'disabled' })
-    await detail.getByRole('button', { name: 'Save', exact: true }).click()
-    await expect.poll(readSettings).toMatchObject({
-      agents: {
-        work: {
-          openCodeProjectTools: [
-            { directory: host.workspaceCwd, tool: 'todo_write' },
-            { directory: other, tool: 'grep' },
-          ],
-        },
-      },
-    })
-    await open()
-    expect(await rowOne.inputValue()).toBe('todo_write')
-    await detail.getByRole('button', { name: 'Remove rule 1', exact: true }).click()
-    expect(await rowOne.inputValue()).toBe('grep')
-    await detail.getByRole('button', { name: 'Remove rule 1', exact: true }).click()
-    await detail.getByRole('button', { name: 'Save', exact: true }).click()
-    await expect.poll(readSettings).not.toHaveProperty('agents.work.openCodeProjectTools')
-  } finally {
-    await browser?.close()
-    await host.close()
-  }
-})
-
 it('hosts ACP configuration on the native bundle detail page', async () => {
   const host = await launchAdapterWorld()
   let browser: TestBrowser | undefined
@@ -240,11 +183,11 @@ it('hosts ACP configuration on the native bundle detail page', async () => {
   try {
     await host.ctx.settings.replace('dsh-acp-adapter', {
       agents: {
-        devin: {
+        generic: {
           name: originalName,
           command: process.execPath,
           args: [join(root, 'test/mock-agent/mock-agent.ts')],
-          env: { HOME: host.workspaceCwd, MOCK_SCENARIO: 'regression', MOCK_PROFILE: 'devin' },
+          env: { HOME: host.workspaceCwd, MOCK_SCENARIO: 'regression', MOCK_PROFILE: 'generic' },
         },
       },
     })
@@ -283,22 +226,6 @@ it('hosts ACP configuration on the native bundle detail page', async () => {
     const version = JSON.parse(readFileSync(join(installedAdapterDirectory, 'package.json'), 'utf8')).version as string
     expect(await detail.getByText(`v${version}`, { exact: true }).count()).toBe(1)
     expect(await panel.getByText(`v${version}`, { exact: true }).count()).toBe(0)
-    await panel.getByText(en.sessionSettings, { exact: true }).click()
-    await panel.getByRole('combobox', { name: en.delegationInput, exact: true }).selectOption('team')
-    // The controlled select reverts until the Host has acknowledged its revision.
-    // Wait for the visible summary before changing a second field in that namespace.
-    await panel.locator('summary').getByText(en.delegationTeam, { exact: true }).waitFor()
-    const follow = panel.getByRole('switch', { name: en.delegationFollowMode, exact: true })
-    await follow.click()
-    await expect.poll(() => follow.getAttribute('aria-checked')).toBe('true')
-    const readAdapterSettings = () => host.ctx.settings.describe().find((row) => row.ns === 'dsh-acp-adapter')?.value
-    await expect.poll(readAdapterSettings).toMatchObject({ delegationInteraction: 'team', followParentMode: true })
-    const expanded = panel.getByRole('switch', { name: en.expandAgentSettings, exact: true })
-    expect(await expanded.getAttribute('aria-checked')).toBe('false')
-    await expanded.click()
-    await expect.poll(() => expanded.getAttribute('aria-checked')).toBe('true')
-    await expanded.click()
-    await expect.poll(() => expanded.getAttribute('aria-checked')).toBe('false')
     const components = detail.locator('[data-plugin-row]')
     await components.getByText('dsh-acp-adapter', { exact: true }).waitFor()
     expect(await components.count()).toBe(1)
@@ -308,24 +235,9 @@ it('hosts ACP configuration on the native bundle detail page', async () => {
     await panel.getByText(en.storageDescription, { exact: true }).waitFor()
     expect(await panel.getByRole('combobox', { name: 'Legacy ACP mode' }).count()).toBe(0)
     await panel.getByText(en.maintenanceSettings, { exact: true }).click()
-    await panel.getByText(en.approvalSettings, { exact: true }).click()
-    const approval = panel.getByRole('switch', { name: 'AI approval', exact: true })
-    await approval.waitFor()
-    expect(await approval.getAttribute('aria-checked')).toBe('false')
-    expect(await approval.isDisabled()).toBe(true)
-    const supportsReview = supportsLocalApprovalReview(process.platform)
-    await panel.getByText(supportsReview ? en.reviewCatalogEmpty : en.aiApprovalUnavailable, { exact: true }).waitFor()
-    expect(await approval.count()).toBe(1)
-    expect(await panel.getByRole('button', { name: 'Default DSH tool approval', exact: true }).count()).toBe(0)
-    await host.ctx.settings.mutate('dsh-acp-adapter', [{ op: 'set', path: ['aiApproval'], value: true }])
-    await expect.poll(() => approval.getAttribute('aria-checked')).toBe('true')
-    await approval.click()
-    await expect
-      .poll(() => host.ctx.settings.describe().find((row) => row.ns === 'dsh-acp-adapter')?.value)
-      .toMatchObject({ aiApproval: false })
     await page.screenshot({ path: join(evidence, 'light.png'), fullPage: true, animations: 'disabled' })
 
-    const card = panel.locator('[data-dsh-acp-agent="devin"]')
+    const card = panel.locator('[data-dsh-acp-agent="generic"]')
     await manageAgent(panel, 'Edit')
     const name = detail.getByLabel('Display name', { exact: true })
     expect(await name.inputValue()).toBe(originalName)
@@ -339,31 +251,13 @@ it('hosts ACP configuration on the native bundle detail page', async () => {
     const savedName = originalName + '-saved'
     await name.fill(savedName)
     await page.screenshot({ path: join(evidence, 'edit.png'), fullPage: true, animations: 'disabled' })
-    await detail.getByText(en.profileExecutionPreferences, { exact: true }).click()
-    await detail.getByLabel(en.delegatedNativeMode, { exact: true }).fill('plan')
-    await detail.getByLabel('read', { exact: true }).check()
-    await detail.getByLabel(en.nativeFileWorkspaces, { exact: true }).fill(host.workspaceCwd)
     await panel.getByRole('button', { name: 'Save', exact: true }).click()
-    await expect.poll(readAdapterSettings).toMatchObject({
-      agents: {
-        devin: {
-          delegatedMode: 'plan',
-          nativeFileTools: ['read'],
-          nativeFileWorkspaces: [host.workspaceCwd],
-        },
-      },
-    })
     await page.getByRole('alert').filter({ hasText: 'Saved' }).waitFor()
     await backToPluginList(detail)
     await page.getByRole('alert').filter({ hasText: 'Saved' }).waitFor()
     await returnToConversation(page)
     await openAcpPluginDetail(page)
     await card.getByText(savedName, { exact: true }).waitFor()
-    await manageAgent(panel, 'Edit')
-    await detail.getByText(en.profileExecutionPreferences, { exact: true }).click()
-    expect(await detail.getByLabel(en.delegatedNativeMode, { exact: true }).inputValue()).toBe('plan')
-    expect(await detail.getByLabel('read', { exact: true }).isChecked()).toBe(true)
-    await panel.getByRole('button', { name: 'Cancel', exact: true }).click()
     await card.waitFor()
 
     await panel.getByRole('button', { name: 'Add Agent', exact: true }).click()
@@ -445,11 +339,11 @@ it('hosts ACP configuration on the native bundle detail page', async () => {
     expect(await panel.getByRole('button', { name: 'Add Agent', exact: true }).isEnabled()).toBe(true)
     await host.ctx.settings.replace('dsh-acp-adapter', {
       agents: {
-        devin: {
+        generic: {
           name: '面板预览 Agent',
           command: process.execPath,
           args: [join(root, 'test/mock-agent/mock-agent.ts')],
-          env: { HOME: host.workspaceCwd, MOCK_SCENARIO: 'regression', MOCK_PROFILE: 'devin' },
+          env: { HOME: host.workspaceCwd, MOCK_SCENARIO: 'regression', MOCK_PROFILE: 'generic' },
         },
       },
     })
@@ -459,15 +353,6 @@ it('hosts ACP configuration on the native bundle detail page', async () => {
     const chineseDetail = await openAcpPluginDetail(page, 'zh')
     const chinesePanel = chineseDetail.locator('[data-dsh-acp-panel]')
     await chinesePanel.getByRole('heading', { name: 'Agent 配置', exact: true }).waitFor()
-    await chinesePanel.getByText(zh.approvalSettings, { exact: true }).click()
-    const aiApproval = chinesePanel.getByRole('switch', { name: 'AI 审批', exact: true })
-    await aiApproval.waitFor()
-    expect(await aiApproval.getAttribute('aria-checked')).toBe('false')
-    expect(await aiApproval.isDisabled()).toBe(true)
-    await chinesePanel
-      .getByText(supportsReview ? zh.reviewCatalogEmpty : zh.aiApprovalUnavailable, { exact: true })
-      .waitFor()
-    expect(await aiApproval.count()).toBe(1)
     await chineseDetail.locator('p').getByText(chinese.meta.description, { exact: true }).waitFor()
     expect(await chineseDetail.locator('img').first().getAttribute('src')).toBe(iconSource)
     await page.screenshot({ path: join(evidence, 'normal-zh.png'), fullPage: true, animations: 'disabled' })
@@ -490,11 +375,11 @@ it('ignores stale bound-session counts after cancelling, switching agents, and u
   try {
     await host.ctx.settings.replace('dsh-acp-adapter', {
       agents: {
-        devin: {
-          name: 'Devin fixture',
+        generic: {
+          name: 'Generic fixture',
           command: process.execPath,
           args: [join(root, 'test/mock-agent/mock-agent.ts')],
-          env: { HOME: host.workspaceCwd, MOCK_SCENARIO: 'regression', MOCK_PROFILE: 'devin' },
+          env: { HOME: host.workspaceCwd, MOCK_SCENARIO: 'regression', MOCK_PROFILE: 'generic' },
         },
         codex: {
           name: 'Codex fixture',
@@ -523,45 +408,53 @@ it('ignores stale bound-session counts after cancelling, switching agents, and u
     await page.goto(host.authenticatedUrl)
     await connectFreshWorkspace(page, host.workspaceCwd)
     const detail = await openAcpPluginDetail(page)
-    const devin = detail.locator('[data-dsh-acp-agent="devin"]')
+    const generic = detail.locator('[data-dsh-acp-agent="generic"]')
     const codex = detail.locator('[data-dsh-acp-agent="codex"]')
-    await detail.getByRole('button', { name: 'Check all Agents', exact: true }).waitFor()
+    const checkAll = detail.getByRole('button', { name: 'Check all Agents', exact: true })
+    await checkAll.waitFor()
+    const health = vi.spyOn(service, 'health')
+    await checkAll.click()
+    await expect
+      .poll(() => health.mock.calls.some(([request]) => request?.recheck === true && request.agentId === undefined))
+      .toBe(true)
+    await expect.poll(() => checkAll.isEnabled()).toBe(true)
+    health.mockRestore()
 
-    await manageAgent(devin, 'Delete')
+    await manageAgent(generic, 'Delete')
     await expect.poll(() => pending.length).toBe(1)
-    await devin.getByText(en.removeChecking, { exact: true }).waitFor()
-    const confirm = devin.getByRole('button', { name: en.confirmRemoveAgent })
+    await generic.getByText(en.removeChecking, { exact: true }).waitFor()
+    const confirm = generic.getByRole('button', { name: en.confirmRemoveAgent })
     expect(await confirm.isDisabled()).toBe(true)
-    await devin.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await generic.getByRole('button', { name: 'Cancel', exact: true }).click()
 
     // Reopen the same card. Resolve request two first, then the cancelled
     // request one; the newer count must remain visible.
-    await manageAgent(devin, 'Delete')
+    await manageAgent(generic, 'Delete')
     await expect.poll(() => pending.length).toBe(2)
-    expect(pending.map((request) => request.agentId)).toEqual(['devin', 'devin'])
-    pending[1]!.resolve({ agentId: 'devin', count: 23 })
-    await devin.getByText(/23 existing sessions/).waitFor()
+    expect(pending.map((request) => request.agentId)).toEqual(['generic', 'generic'])
+    pending[1]!.resolve({ agentId: 'generic', count: 23 })
+    await generic.getByText(/23 existing sessions/).waitFor()
     expect(await confirm.isEnabled()).toBe(true)
-    const firstResponse = waitForBoundSessionsCount(page, 'devin', 11)
-    pending[0]!.resolve({ agentId: 'devin', count: 11 })
+    const firstResponse = waitForBoundSessionsCount(page, 'generic', 11)
+    pending[0]!.resolve({ agentId: 'generic', count: 11 })
     await pending[0]!.returned
     await firstResponse
     await page.evaluate(
       () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
     )
-    await devin.getByText(/23 existing sessions/).waitFor()
-    expect(await devin.getByText(/11 existing sessions/).count()).toBe(0)
+    await generic.getByText(/23 existing sessions/).waitFor()
+    expect(await generic.getByText(/11 existing sessions/).count()).toBe(0)
 
-    await devin.getByRole('button', { name: 'Cancel', exact: true }).click()
-    await manageAgent(devin, 'Delete')
+    await generic.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await manageAgent(generic, 'Delete')
     await expect.poll(() => pending.length).toBe(3)
-    await devin.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await generic.getByRole('button', { name: 'Cancel', exact: true }).click()
     await manageAgent(codex, 'Delete')
     await expect.poll(() => pending.length).toBe(4)
     pending[3]!.resolve({ agentId: 'codex', count: 31 })
     await codex.getByText(/31 existing sessions/).waitFor()
-    const switchedResponse = waitForBoundSessionsCount(page, 'devin', 17)
-    pending[2]!.resolve({ agentId: 'devin', count: 17 })
+    const switchedResponse = waitForBoundSessionsCount(page, 'generic', 17)
+    pending[2]!.resolve({ agentId: 'generic', count: 17 })
     await pending[2]!.returned
     await switchedResponse
     await page.evaluate(
@@ -571,17 +464,17 @@ it('ignores stale bound-session counts after cancelling, switching agents, and u
     expect(await codex.getByText(/17 existing sessions/).count()).toBe(0)
 
     await codex.getByRole('button', { name: 'Cancel', exact: true }).click()
-    await manageAgent(devin, 'Delete')
+    await manageAgent(generic, 'Delete')
     await expect.poll(() => pending.length).toBe(5)
     pending[4]!.resolve({ agentId: 'codex', count: 0 })
-    await devin.getByText(en.removeUnknown, { exact: true }).waitFor()
+    await generic.getByText(en.removeUnknown, { exact: true }).waitFor()
     expect(await confirm.isEnabled()).toBe(true)
-    await devin.getByRole('button', { name: 'Retry', exact: true }).click()
+    await generic.getByRole('button', { name: 'Retry', exact: true }).click()
     await expect.poll(() => pending.length).toBe(6)
     expect(await confirm.isDisabled()).toBe(true)
     await backToPluginList(detail)
-    const unmountedResponse = waitForBoundSessionsCount(page, 'devin', 45)
-    pending[5]!.resolve({ agentId: 'devin', count: 45 })
+    const unmountedResponse = waitForBoundSessionsCount(page, 'generic', 45)
+    pending[5]!.resolve({ agentId: 'generic', count: 45 })
     await pending[5]!.returned
     await unmountedResponse
     await page.evaluate(

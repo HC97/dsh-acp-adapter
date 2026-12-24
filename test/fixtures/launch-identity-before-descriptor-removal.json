@@ -10,7 +10,10 @@
       },
       "env": {}
     },
-    "expectedHash": "82c81b1786df771e"
+    "expectedHash": "82c81b1786df771e",
+    "descriptorId": "devin",
+    "override": null,
+    "receipts": ["9ec2d3222031cf73", "73674efbf4d19450"]
   },
   {
     "input": {
@@ -23,7 +26,10 @@
       },
       "env": {}
     },
-    "expectedHash": "165e873405862cbf"
+    "expectedHash": "165e873405862cbf",
+    "descriptorId": "codex",
+    "override": null,
+    "receipts": ["4e3fff70e0a11e0a", "41b589bc8f9e6593"]
   },
   {
     "input": {
@@ -36,7 +42,13 @@
       },
       "env": {}
     },
-    "expectedHash": "3ced9c9f48cbd4a4"
+    "expectedHash": "3ced9c9f48cbd4a4",
+    "descriptorId": "claude",
+    "override": {
+      "name": "CLAUDE_CODE_EXECUTABLE",
+      "present": false
+    },
+    "receipts": ["e787c05fdc2a092d", "a2203fc825c1a822"]
   },
   {
     "input": {
@@ -52,7 +64,13 @@
       },
       "env": {}
     },
-    "expectedHash": "12abd2b732bd4014"
+    "expectedHash": "12abd2b732bd4014",
+    "descriptorId": "claude",
+    "override": {
+      "name": "CLAUDE_CODE_EXECUTABLE",
+      "present": true
+    },
+    "receipts": ["e7739489260eb82e", "dc944d423395b3b7"]
   },
   {
     "input": {
@@ -68,6 +86,160 @@
         "CLAUDE_CODE_EXECUTABLE": "/opt/ignored"
       }
     },
-    "expectedHash": "97451aa193e71135"
+    "expectedHash": "97451aa193e71135",
+    "descriptorId": null,
+    "override": null,
+    "receipts": ["d79b6c4fcbaf4a01"]
+  },
+  {
+    "input": {
+      "profileId": "demo",
+      "config": {
+        "name": "fixture",
+        "command": "agent-cli",
+        "args": ["acp"],
+        "env": {}
+      },
+      "env": {}
+    },
+    "expectedHash": "cc4d753730c3f228",
+    "descriptorId": null,
+    "override": null,
+    "receipts": ["ebd7298759a85c36"]
+  },
+  {
+    "input": {
+      "profileId": "demo",
+      "config": {
+        "name": "fixture",
+        "command": "agent-cli",
+        "args": ["acp"],
+        "env": {},
+        "runtime": "codex"
+      },
+      "env": {}
+    },
+    "expectedHash": "a6162d4d33066ccf",
+    "descriptorId": "codex",
+    "override": null,
+    "receipts": ["a02d9fbf710c9e66"]
+  },
+  {
+    "input": {
+      "profileId": "demo",
+      "config": {
+        "name": "fixture",
+        "command": "agent-cli",
+        "args": ["acp"],
+        "env": {},
+        "runtime": "antigravity"
+      },
+      "env": {}
+    },
+    "expectedHash": "a1b262d9d15937d1",
+    "descriptorId": "antigravity",
+    "override": {
+      "name": "REFINED_AGY_ACP_BIN",
+      "present": false
+    },
+    "receipts": ["cc0118e294ba497d"]
+  },
+  {
+    "input": {
+      "profileId": "demo",
+      "config": {
+        "name": "fixture",
+        "command": "agent-cli",
+        "args": ["acp"],
+        "env": {},
+        "runtime": "devin"
+      },
+      "env": {}
+    },
+    "expectedHash": "41d94cbea47413b3",
+    "descriptorId": "devin",
+    "override": null,
+    "receipts": ["4c7334df5d349ef2", "bab710456b77dd59"]
+  },
+  {
+    "input": {
+      "profileId": "demo",
+      "config": {
+        "name": "fixture",
+        "command": "agent-cli",
+        "args": ["acp"],
+        "env": {},
+        "runtime": "codebuddy"
+      },
+      "env": {}
+    },
+    "expectedHash": "7f1a54a529722df0",
+    "descriptorId": "codebuddy",
+    "override": null,
+    "receipts": ["6ccd44339d6d2ed1", "1322577f99cc90ba"]
+  },
+  {
+    "input": {
+      "profileId": "demo",
+      "config": {
+        "name": "fixture",
+        "command": "agy",
+        "args": ["acp"],
+        "env": {}
+      },
+      "env": {}
+    },
+    "expectedHash": "e539a1a7f6b8f61d",
+    "descriptorId": null,
+    "override": null,
+    "receipts": ["9c3069b620ed5b72", "97f336188403520c"]
+  },
+  {
+    "input": {
+      "profileId": "demo",
+      "config": {
+        "name": "fixture",
+        "command": "codex-acp",
+        "args": [],
+        "env": {}
+      },
+      "env": {}
+    },
+    "expectedHash": "719fe0e544d66c85",
+    "descriptorId": null,
+    "override": null,
+    "receipts": ["21ac76b413c8115d", "c0e90f91ed5a5381"]
+  },
+  {
+    "input": {
+      "profileId": "codebuddy",
+      "config": {
+        "name": "fixture",
+        "command": "agent-cli",
+        "args": ["acp"],
+        "env": {}
+      },
+      "env": {}
+    },
+    "expectedHash": "483cd24ac9c76710",
+    "descriptorId": null,
+    "override": null,
+    "receipts": ["780d14180021324d"]
+  },
+  {
+    "input": {
+      "profileId": "opencode",
+      "config": {
+        "name": "fixture",
+        "command": "agent-cli",
+        "args": ["acp"],
+        "env": {}
+      },
+      "env": {}
+    },
+    "expectedHash": "38c83a4d76e74053",
+    "descriptorId": null,
+    "override": null,
+    "receipts": ["14636d4a26c90d0f"]
   }
 ]

@@ -10,10 +10,11 @@ import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { mock } from 'node:test'
 import { parseArgs } from 'node:util'
+import { assertBundleHost } from './install-gate.ts'
 import { chromium } from 'playwright-core'
 import { initProfile, loadLayeredEnv, loadProfileDirectory } from '@deepseek-ai/dsh-app-boot'
 import { runProfile } from '@deepseek-ai/dsh/profile-boot'
-import { openAcpPluginDetail } from '../test/e2e/plugin-panel.helpers.ts'
+import { backToPluginList, openAcpPluginDetail, openExternalAgentQuotas } from '../test/e2e/plugin-panel.helpers.ts'
 
 const {
   values: { tgz, live, 'signed-out-cli': signedOutCli, 'require-windows-capture': requireCapture },
@@ -57,7 +58,7 @@ const fixtureData = {
   ],
 }
 const cliReply = JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: fixtureData } })
-const marker = join(home, 'usage-calls.txt')
+const marker = (id) => join(home, 'usage-' + id + '.txt')
 const originalCwd = process.cwd()
 let host
 let browser
@@ -120,6 +121,7 @@ function checkQuota(native, view) {
     assert.ok(item.resetsAt === (Number.isFinite(reset) ? reset : null), 'Quota reset times differ')
   }
   if (native.plan_tier) assert.ok(native.plan_tier === view.plan, 'Native and DSH plan names differ')
+  else if (native === fixtureData) assert.ok(view.plan === null, 'The fixture did not report a plan')
 }
 
 try {
@@ -129,7 +131,7 @@ try {
   const candidate = join(extraction, 'package')
   const pkg = JSON.parse(await readFile(join(candidate, 'package.json'), 'utf8'))
   assert.equal(pkg.name, plugin)
-  assert.equal(pkg.engines.dsh, requireHost('./package.json').version)
+  assertBundleHost(pkg, requireHost('./package.json').version)
   const checkWindowsDesktop = process.platform === 'win32' && !live
   const bundles = ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app', plugin]
   initProfile(profileDir, bundles)
@@ -162,7 +164,7 @@ try {
       { stdio: 'inherit' },
     )
     await rename(binary, exe)
-    const env = { DSH_TEST_AGY_VERSION: '1.5.25', DSH_TEST_AGY_MARKER: marker, DSH_TEST_AGY_OUTPUT: cliReply }
+    const env = { DSH_TEST_AGY_VERSION: '1.5.25', DSH_TEST_AGY_OUTPUT: cliReply }
     profiles.antigravity = { name: 'Antigravity', command: exe, args: ['acp'], env }
     profiles.region = {
       name: 'Eligibility',
@@ -192,6 +194,9 @@ try {
       profiles.old = { name: 'Older CLI', command: exe, args: ['acp'], env: { ...env, DSH_TEST_AGY_VERSION: '1.5.21' } }
     }
   }
+  // Independent files keep concurrent CLI queries attributable to each profile.
+  const fixtures = Object.entries(profiles).filter(([, profile]) => profile.env.DSH_TEST_AGY_VERSION)
+  for (const [id, profile] of fixtures) profile.env.DSH_TEST_AGY_MARKER = marker(id)
   process.env.DSH_HOME = home
   process.env.DSH_TELEMETRY_DISABLED = '1'
   process.chdir(home)
@@ -244,24 +249,24 @@ try {
     const networkCode = /net::ERR_[A-Z_]+/.exec(String(error))?.[0] ?? 'navigation error'
     throw new Error('DSH Web bootstrap failed (' + networkCode + ')')
   }
-  // Passive reads do not return Antigravity quotas. Observe the exact RPC triggered
-  // by the click without starting a second CLI query or changing the Host response.
+  // Observe the real UI calls. A cache peek must never count as a CLI query.
   usage = mock.method(Object.getPrototypeOf(host.ctx.get('dshAcp')), 'accountUsage')
-  const clickedUsage = async (id) => {
-    const reads = usage.mock.calls.filter(({ arguments: [agent, refresh] }) => agent === id && refresh === true)
-    assert.equal(reads.length, 1, 'Expected one explicit account query for the selected profile')
+  const activeReads = (id) =>
+    usage.mock.calls.filter(({ arguments: [agent, refresh, peek] }) => agent === id && refresh === true && !peek)
+  const initialUsage = async (id) => {
+    const reads = activeReads(id)
+    assert.equal(reads.length, 1, 'Expected one initial quota query per CLI profile')
     return await reads[0].result
   }
   const detail = await openAcpPluginDetail(page)
-  const open = async (id) => {
-    const row = detail.locator('[data-dsh-acp-account="' + id + '"]')
-    await row.getByRole('button', { name: 'View plan and quota' }).click()
-    return row
-  }
-  if (!live) assert.ok(!existsSync(marker), 'Opening plugin details queried quota before user action')
-  const row = await open('antigravity')
+  await backToPluginList(detail)
+  assert.equal(usage.mock.calls.length, 0, 'Only the quota section should query account usage')
+  for (const [id] of fixtures) assert.ok(!existsSync(marker(id)), 'CLI ran before opening quota settings')
+  const section = await openExternalAgentQuotas(page)
+  const card = (id) => section.locator('[data-dsh-acp-account-card="' + id + '"]')
+  const row = card('antigravity')
   await row.locator('li').first().waitFor({ timeout: 40_000 })
-  const view = await clickedUsage('antigravity')
+  const view = await initialUsage('antigravity')
   checkQuota(expected, view)
   assert.equal(await row.locator('li').count(), view.windows.length)
   for (const [index, item] of view.windows.entries()) {
@@ -289,26 +294,26 @@ try {
     }
   }
   if (view.plan) assert.ok((await row.locator('dd').allTextContents()).includes(view.plan), 'Displayed plan differs')
-  else await row.getByText('The CLI did not report a plan name', { exact: true }).waitFor()
+  else {
+    assert.equal(await row.getByText('Plan', { exact: true }).count(), 0)
+    assert.equal(await row.getByText('The CLI did not report a plan name', { exact: true }).count(), 0)
+  }
   if (!live) {
     const evidence = join(local, 'windows-account-e2e')
     await mkdir(evidence, { recursive: true })
     await row
       .locator('[data-dsh-acp-account-details]')
       .screenshot({ path: join(evidence, 'fixture-quota.png'), animations: 'disabled' })
-    assert.equal((await readFile(marker, 'utf8')).trim(), 'usage', 'Only the selected profile should run usage')
-    await (
-      await open('region')
-    )
+    await card('region')
       .getByText(
         'Antigravity CLI could not retrieve quota due to a regional restriction. This check does not test chat access.',
       )
       .waitFor()
-    const signedOutRow = await open('signedout')
+    const signedOutRow = card('signedout')
     await signedOutRow
       .getByText('No signed-in account found in the Agent CLI', { exact: true })
       .waitFor({ timeout: 35_000 })
-    const signedOut = await clickedUsage('signedout')
+    const signedOut = await initialUsage('signedout')
     assert.ok(
       signedOut.provider === 'antigravity' && signedOut.status === 'signin-required',
       'Unexpected signed-out account state',
@@ -319,19 +324,30 @@ try {
         .screenshot({ path: join(evidence, 'official-signedout.png'), animations: 'disabled' })
       console.log('Signed-out CLI: packed DSH returned signin-required and the browser displayed the sign-in notice')
     }
-    await (
-      await open('timeout')
-    )
-      .getByText('Account information is temporarily unavailable')
-      .waitFor({ timeout: 40_000 })
+    await card('timeout').getByText('Account information is temporarily unavailable').waitFor({ timeout: 40_000 })
     if (process.platform === 'win32') {
-      await (await open('old')).getByText('Update Antigravity CLI to 1.5.22 or later to view quota.').waitFor()
+      await card('old').getByText('Update Antigravity CLI to 1.5.22 or later to view quota.').waitFor()
     }
-    assert.equal(
-      (await readFile(marker, 'utf8')).trim().split(/\r?\n/).length,
-      signedOutCli ? 3 : 4,
-      'Unexpected fixture quota query count',
-    )
+    const checkCalls = async (refreshed) => {
+      for (const id of Object.keys(profiles)) {
+        const expectedReads = refreshed && id === 'antigravity' ? 2 : 1
+        assert.equal(activeReads(id).length, expectedReads, 'Unexpected quota read count for ' + id)
+        if (id === 'signedout' && signedOutCli) continue
+        if (id === 'old') assert.ok(!existsSync(marker(id)), 'Outdated CLI must not run usage')
+        else
+          assert.deepEqual(
+            (await readFile(marker(id), 'utf8')).trim().split(/\r?\n/),
+            Array(expectedReads).fill('usage'),
+            id,
+          )
+      }
+    }
+    await checkCalls(false)
+    const refresh = row.getByRole('button', { name: 'Refresh account information', exact: true })
+    await refresh.click()
+    await refresh.waitFor()
+    await checkCalls(true)
+    checkQuota(expected, await activeReads('antigravity')[1].result)
   }
   console.log(
     'Antigravity quota: packed plugin, published DSH Web, browser panel and ' +

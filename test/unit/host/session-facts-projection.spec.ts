@@ -245,12 +245,17 @@ describe('ACP execution SessionProjection integration', () => {
     expect(ctx.sessionProjections.getProjections(parent).values).toEqual({
       acpExecution: { externalSubagent: true },
       acpPlanDock: null,
+      acpCacheCoverage: null,
     })
     const checkpoint = checkpointRowsOf(ctx, parent)
     const old = { acpExecution: { ...checkpoint.acpExecution!, ver: 1, val: initialSessionFacts() } }
     const restored = restoreCheckpoint(ctx, old, decodedLog(parent))
     expect(restored.checkpoint.acpExecution).toEqual(checkpoint.acpExecution)
-    expect(restored.snapshot.values).toEqual({ acpExecution: { externalSubagent: true }, acpPlanDock: null })
+    expect(restored.snapshot.values).toEqual({
+      acpExecution: { externalSubagent: true },
+      acpPlanDock: null,
+      acpCacheCoverage: null,
+    })
     expect(JSON.stringify(restored.snapshot)).not.toContain('private task body')
     expect(JSON.stringify(restored.snapshot)).not.toContain('openSteps')
 
@@ -258,6 +263,7 @@ describe('ACP execution SessionProjection integration', () => {
     expect(ctx.sessionProjections.getProjections(fork).values).toEqual({
       acpExecution: { externalSubagent: false },
       acpPlanDock: null,
+      acpCacheCoverage: null,
     })
     fork.append('subagent/descriptor', {
       version: SUBAGENT_DESCRIPTOR_VERSION,
@@ -267,11 +273,13 @@ describe('ACP execution SessionProjection integration', () => {
     expect(ctx.sessionProjections.getProjections(fork).values).toEqual({
       acpExecution: { externalSubagent: true },
       acpPlanDock: null,
+      acpCacheCoverage: null,
     })
     fork.append('subagent/descriptor', { version: SUBAGENT_DESCRIPTOR_VERSION, mode: 'one-shot', provider: 'native' })
     expect(ctx.sessionProjections.getProjections(fork).values).toEqual({
       acpExecution: { externalSubagent: false },
       acpPlanDock: null,
+      acpCacheCoverage: null,
     })
   })
 
@@ -291,6 +299,7 @@ describe('ACP execution SessionProjection integration', () => {
     expect(ctx.sessionProjections.getProjections(session).values).toEqual({
       acpExecution: { externalSubagent: false },
       acpPlanDock: null,
+      acpCacheCoverage: null,
     })
   })
 
@@ -574,7 +583,11 @@ describe('ACP execution SessionProjection integration', () => {
     expect(restored.snapshot.asOfSeq).toBe(session.seq - 1)
     expect(restored.checkpoint.acpExecution?.seq).toBe(session.seq - 1)
     expect(restored.checkpoint.acpExecution?.val).toEqual(readSessionFacts(ctx, session))
-    expect(restored.snapshot.values).toEqual({ acpExecution: { externalSubagent: false }, acpPlanDock: null })
+    expect(restored.snapshot.values).toEqual({
+      acpExecution: { externalSubagent: false },
+      acpPlanDock: null,
+      acpCacheCoverage: null,
+    })
   })
 
   it.each(['answer', 'turn-end'] as const)(

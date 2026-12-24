@@ -4,7 +4,7 @@ import { createElement as h, useEffect, useRef, useState } from 'react'
 import { AgentPreferences } from './AgentPreferences.ts'
 import { AgentCatalogMenu } from './AgentCatalogMenu.ts'
 import type { ReactNode } from 'react'
-import type { RenderFactorySlot, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
+import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { IconRefreshOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { sortedAgentIds } from '../data/logic.ts'
 import { localizedDiagnostic } from '../data/diagnostics.ts'
@@ -12,16 +12,12 @@ import { localizedDiagnostic } from '../data/diagnostics.ts'
 import type { AcpAgentConfig, AgentDraft } from '../data/logic.ts'
 import css from './AcpSection.module.css'
 
-import type {} from '@deepseek-ai/dsh-client-ui-directory-picker-browse/client'
-import type {} from '@deepseek-ai/dsh-client-ui-directory-picker-native/client'
 import { AgentCard } from './AgentCard.ts'
 import { AgentForm } from './AgentForm.ts'
-import type { AcpSectionWire, AcpTranslate, DirectoryPicker, UsePanelStore } from './agent-settings-types.ts'
+import type { AcpSectionWire, AcpTranslate, UsePanelStore } from './agent-settings-types.ts'
 export type { AcpSectionWire, AcpTranslate } from './agent-settings-types.ts'
 
 interface AcpSectionProps {
-  renderFactorySlot?: RenderFactorySlot
-  useProjectDirectoryFlow?: (select: (value: boolean) => boolean) => boolean
   useRemoteAccess?: PropsRuntime<'plugins.bundle.config'>['useRemoteAccess']
   t?: AcpTranslate | undefined
   useStore?: UsePanelStore | undefined
@@ -36,31 +32,15 @@ type EditorState = { readonly key: number } & (
 /** Wait for the native plugin detail slot to supply its configuration store and actions. */
 export function AcpSection(props: AcpSectionProps): ReactNode {
   const { t, useStore, panel } = props
-  const available = props.useProjectDirectoryFlow?.((value) => value)
-  const mayBrowse = props.useRemoteAccess?.('directoryPicker/list')
-  const mayPick = props.useRemoteAccess?.('directoryPicker/pick')
   const mayManage = props.useRemoteAccess?.('settings/mutate')
-  const mayReadAccount = props.useRemoteAccess?.('dshAcp/accountUsage')
   const mayReadStorage = props.useRemoteAccess?.('dshAcp/storageUsage')
   const maySchedule = props.useRemoteAccess?.('dshAcp/scheduleStorageCompaction')
-  const kind = (globalThis as { __DSH_DIRECTORY_PICKER_BACKEND__?: { kind?: string } }).__DSH_DIRECTORY_PICKER_BACKEND__
-    ?.kind
-  const factory =
-    kind === 'browse' && mayBrowse
-      ? 'directory.browser.web'
-      : kind === 'native' && mayPick
-        ? 'directory.browser.native'
-        : undefined
-  const picker: DirectoryPicker | undefined =
-    available && factory && props.renderFactorySlot ? { render: props.renderFactorySlot, factory } : undefined
   if (t === undefined || useStore === undefined || panel === undefined) return null
   return h(Loaded, {
     t,
     useStore,
     panel,
-    picker,
     mayManage: mayManage === true,
-    mayReadAccount: mayReadAccount === true,
     mayReadStorage: mayReadStorage === true,
     maySchedule: maySchedule === true,
   })
@@ -68,22 +48,18 @@ export function AcpSection(props: AcpSectionProps): ReactNode {
 
 function Loaded({
   mayManage,
-  mayReadAccount,
   mayReadStorage,
   maySchedule,
-  picker,
   t,
   useStore,
   panel,
 }: {
   mayManage: boolean
-  mayReadAccount: boolean
   mayReadStorage: boolean
   maySchedule: boolean
   t: AcpTranslate
   useStore: UsePanelStore
   panel: AcpSectionWire
-  picker?: DirectoryPicker | undefined
 }): ReactNode {
   const snapshot = useStore((value) => value)
   const [editor, setEditor] = useState<EditorState | null>(null)
@@ -204,13 +180,11 @@ function Loaded({
           const config = editing ? editor.original : agents[id]!
           const stale = editing && JSON.stringify(config) !== JSON.stringify(agents[id])
           return h(AgentCard, {
-            picker,
             key: id,
             t,
             id,
             config,
             health: snapshot.health,
-            mayReadAccount,
             editorOpen: editor !== null,
             readOnly,
             editing,
@@ -219,7 +193,7 @@ function Loaded({
             panel,
             editorKey: editing ? editor.key : -1,
             onCheck: () => {
-              if (checkAll) panel.refreshAgentHealth(id)
+              if (ids.length > 1) panel.refreshAgentHealth(id)
               else panel.refreshHealth(true)
             },
             onEdit: () => {
@@ -240,7 +214,6 @@ function Loaded({
         'div',
         { key: 'add', className: css.rowCard },
         h(AgentForm, {
-          picker,
           key: `add-form-${editor.key}`,
           t,
           initial: editor.seed,
@@ -264,7 +237,7 @@ function Loaded({
       h(
         'div',
         { key: 'actions', className: css.addActions },
-        h(AgentCatalogMenu, { t, addTrigger, readOnly: readOnly || editor !== null, openAdd }),
+        h(AgentCatalogMenu, { t, addTrigger, readOnly: readOnly || editor !== null, agents, openAdd, openEdit }),
         checkAll || retryHealth
           ? h(
               'button',
@@ -277,7 +250,13 @@ function Loaded({
                 },
               },
               h(IconRefreshOutlineMedium, { size: 14 }),
-              t(refreshing && checkingAnyAgent ? 'refreshing' : checkAll ? 'refreshAll' : 'activity.detailRetry'),
+              t(
+                (refreshing || checkingAnyAgent) && checkAll
+                  ? 'refreshing'
+                  : checkAll
+                    ? 'refreshAll'
+                    : 'activity.detailRetry',
+              ),
             )
           : null,
       ),

@@ -1,8 +1,111 @@
 # 更新记录 / Changelog
 
-此处也记录候选版本的改动。已发布的安装命令、日期及安装包校验值见 [GitHub Releases](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter/releases)。
+此处也记录候选版本的改动。已发布的安装命令、日期及安装包校验值见 [GitHub Releases](https://github.com/HC97/dsh-acp-adapter/releases)。
 
-This log also covers release candidates. Check [GitHub Releases](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter/releases) for published installation commands, dates and package checksums.
+This log also covers release candidates. Check [GitHub Releases](https://github.com/HC97/dsh-acp-adapter/releases) for published installation commands, dates and package checksums.
+
+## 0.4.0-rc.3
+
+### 中文
+
+- 本分支使用 GitHub Releases 分发安装包及 SHA-256 校验文件。保留原有插件包标识，便于已有配置继续识别插件。
+
+- 仅保留 Antigravity（agy）和 Codex 的专属行为。包括 Kimi 在内的其他连接使用通用 ACP。DSH 加载模型目录时可能启动所有已配置的 Agent 进行探测。
+- 通用会话沿用对端默认模式，保留表单、模式说明、速度选项和命令原文。模型设置和旧快照不能触发动作工具自动审批。“检查全部 Agent”覆盖全部配置。
+- 核对历史启动指纹与待发操作。匿名托管会话在原模型得到确认时可原地续接。清理归档前重验原有环境记录。保留历史审计和工具记录，移除已撤下的团队工具执行分支。
+
+### English
+
+- This fork distributes the tarball and SHA-256 checksum through GitHub Releases and retains the original package identifier for existing profiles.
+
+- Keep dedicated behavior for Antigravity (agy) and Codex only. Other connections, including Kimi, use generic ACP. DSH may launch every configured Agent when probing the model catalog.
+- Preserve the peer’s defaults, form fields, mode descriptions, speed options and command names. Model settings and cached snapshots cannot grant action approvals. The batch check covers all profiles.
+- Verify older launch records and pending operations. Resume anonymous managed sessions only on their confirmed model. Recheck recorded environment settings before archive cleanup. Preserve audit history and remove unused team tool execution paths.
+
+## 0.4.0-rc.2
+
+### 中文
+
+- 保留 Codex 和 Google Antigravity 的专属适配。其他 Agent 使用手动配置和通用 ACP，原有命令、参数和会话历史保留。
+- 在原会话换模时核对连接能力、控制项和实际回执。子会话记录来自 ACP 定向消息与完成状态。
+- 通用 ACP 自动授权仅使用唯一的单次允许选项。手动刷新额度可读取空闲 ACP 连接上报的限额。移除其他 Agent 的专属登录、审批和启动逻辑。Windows 上仅提供 .cmd 启动器的第三方 Agent 可能需要改填可执行文件与入口参数。
+
+### English
+
+- Codex and Google Antigravity retain dedicated adapters. Use manual ACP connections for other Agents. Saved commands, arguments and conversation history remain available.
+- Same-session model changes verify the live capabilities, selector and acknowledgement. Child records use directed ACP messages and completion updates.
+- Generic automatic grants are single-use. Manual quota refresh can read an idle ACP connection. Removed vendor-specific login, approval and launch paths for other Agents. On Windows, third-party Agents installed with only a .cmd launcher may need a direct executable and entry script.
+
+## 0.4.0-rc.1
+
+### 中文
+
+- 插件开始独立编号。同一安装包支持 DSH `0.3.0-rc.3` 和 `0.3.0-rc.4`。其他版本仍需单独验证。原独立 ACP 预设的旧会话沿用之前的迁移限制。
+- 统一会话日志读取、工具注册表查询及客户端授权处理。交接草稿更换来源时重新检查授权。
+- 发布前在每个受支持的宿主上安装同一份包，验证 Web、工具隔离、会话恢复和卸载。
+
+### English
+
+- The adapter now has its own version sequence. One package supports DSH `0.3.0-rc.3` and `0.3.0-rc.4`. Other Hosts require separate verification. Existing migration limits for sessions created with the retired ACP preset still apply.
+- Centralized session log reads, tool registry lookups and client access checks. Handoff drafts recheck permissions when the source changes.
+- The release workflow installs the same tarball on every supported Host and checks Web integration, tool isolation, session recovery and removal.
+
+## 0.3.0-rc.4.16
+
+### 中文
+
+- 支持 ACP 原生会话选项、初始模型和追加式系统提示。以实际会话返回的配置为准，旧版 Agent 保留原有发现和切换路径。
+- 手动刷新时可用已绑定的空闲连接补充账户和额度信息。账户事件会使缓存失效，恢复遇到错误时可通过有界会话列表查询补充诊断。
+- 支持临时通知、压缩摘要、按 ID 更新的计划和只读子会话活动。恢复重试按次隔离回放，历史分叉识别压缩和会话消息游标。
+- 拆分输入准入、回复交付、指令确认和子会话投影。发送前复核会话归属和取消状态，避免向已替换的会话发出请求。
+
+### English
+
+- Negotiate ACP session options, initial model selection and appended system instructions. The returned session configuration remains authoritative. Older Agents keep their existing discovery and switching paths.
+- Manual refresh can supplement account and quota information from a bound, idle connection. Account events invalidate cached data. Bounded session listing adds context to restore errors.
+- Present temporary notices, compaction summaries, identified plans and read-only child activity. Isolate replay across restore attempts and recognize compaction and session message cursors for historical forks.
+- Separate input admission, reply delivery, instruction confirmation and child projection. Recheck session ownership and cancellation before sending prompts or steering.
+
+## 0.3.0-rc.4.15
+
+### 中文
+
+- 修复原生输入菜单卸载和重载后残留、旧查询覆盖新命令的问题。跳过无法完整解析头部的本地技能。额度快照在重置时间或缓存到期时失效，页面不会为此自动刷新请求。
+- 统一工具桥的步骤准入和补充工具策略。Office 继续对外部 Agent 隐藏。清理旧版额度轮询、无用的文案和样式，保留历史记录兼容路径。
+- 拆分会话提示、插话、终态和本地结算职责。归档按索引清理跨会话活动，扫描不同工作目录时及时关闭闲置连接。保留回执核对和共享草稿保护。
+
+### English
+
+- Fixed native menu registration across reloads and prevented late queries from replacing newer commands. Local discovery skips skills with incomplete or invalid headers. Quota snapshots expire at reset or cache expiry without polling.
+- Unified step admission and supplement policy in the tool bridge. Office remains hidden from external Agents. Removed obsolete quota polling, unused strings and styles while preserving historical records.
+- Separated prompt preparation, steering, turn outcomes and local settlement. Archive cleanup indexes cross-session activities and closes idle connections when switching workspaces. Receipt checks and shared draft protection remain in place.
+
+## 0.3.0-rc.4.14
+
+### 中文
+
+- 归档清理只处理可核实的原始绑定。外部删除未获确认时保留本地记录和共享草稿。撤销归档会阻止尚未派发的删除。结果未知的请求不会自动重发。
+- ACP 停止提供宿主 Office、读图兜底和 PTC 的通用程序入口。修正工作区技能、电脑操作开关、实时目录和恢复后的来源检查。缓存数据缺失时保留用量与速度，隐藏无法核实的命中率。
+
+### English
+
+- Archive cleanup verifies the original binding and retains records until external deletion is confirmed. Shared drafts survive cleanup. Undo blocks pending dispatches. Uncertain deletions are never retried automatically.
+- Withheld host Office, image fallback and the general PTC program from ACP. Fixed skill ownership, Computer Use availability and command discovery across reconnects. Missing cache samples no longer produce a percentage.
+
+## 0.3.0-rc.4.11 – 0.3.0-rc.4.13
+
+- rc.4.11 增加历史归档扫描与批量空间回收。rc.4.12 将外部命令接入输入菜单。rc.4.13 区分命令与技能，并补充工作区技能和 Codex 的 `$` 语法。
+- rc.4.11 added an archive sweep and batched storage reclamation. rc.4.12 connected Agent commands to the composer. rc.4.13 separated commands and skills, added workspace discovery and supported Codex `$` syntax.
+
+## 0.3.0-rc.4.7 – 0.3.0-rc.4.10
+
+- 修正额度页、Codex 模式翻译、用量显示和模型图标。调整 Agent 目录，展示跟随宿主的能力，增加可选归档清理。
+- Fixed quota navigation, Codex mode labels, usage and model icons. Updated the Agent catalog and added host capability indicators and opt-in archive cleanup.
+
+## 0.3.0-rc.4.4 – 0.3.0-rc.4.6
+
+- 统一 MCP 桥标识与授权卡片，调整输入控件、活动展示和额度页，移除插件的 AI 审批与团队委派设置。
+- Unified MCP identity and approval cards. Updated composer controls, activity and quotas. Removed the adapter’s AI approval and team delegation settings.
 
 ## 0.3.0-rc.4.3
 

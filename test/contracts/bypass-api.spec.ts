@@ -67,9 +67,7 @@ const PINNED_REMOTE_METHODS: readonly string[] = [
   'activitySnapshot',
   'agentSessionFollow',
   'agentSessionSnapshot',
-  'approvalChildren',
   'auditTimeline',
-  'recentApprovalReviews',
   'backendOf',
   'boundSessions',
   'clearAgentPreselection',
@@ -91,17 +89,11 @@ const PINNED_REMOTE_METHODS: readonly string[] = [
   'scheduleStorageCompaction',
   'selectBlankSessionModel',
   'setAgentSessionOption',
-  'setTeamInteraction',
-  'setTeamMemberMode',
-  'setTeamMemberModel',
   'storageUsage',
-  'teamInteraction',
-  'teamMemberModels',
-  'teamMembers',
 ]
 
 describe(' 旁路 API 消除门', () => {
-  it('limits transport primitives to the MCP bridge, the private agy callbacks the local OpenCode generation client and the fixed Devin account client', () => {
+  it('limits transport primitives to the MCP bridge and agy callbacks', () => {
     const violations: string[] = []
     for (const abs of walkTsFiles(SRC_DIR)) {
       const rel = path.relative(SRC_DIR, abs).split(path.sep).join('/')
@@ -111,15 +103,12 @@ describe(' 旁路 API 消除门', () => {
       }
     }
     expect(violations, `旁路 API 回归：\n  ${violations.join('\n  ')}`).toEqual([
-      'host/approval-review/opencode/review-api.ts: node:http(s)/node:net import',
-      'host/tools/bridge.ts: createServer',
-      'host/tools/bridge.ts: .listen(',
-      'host/tools/bridge.ts: node:http(s)/node:net import',
+      'host/tools/bridge-transport.ts: createServer',
+      'host/tools/bridge-transport.ts: .listen(',
+      'host/tools/bridge-transport.ts: node:http(s)/node:net import',
       'remote/account/antigravity.ts: createServer',
       'remote/account/antigravity.ts: .listen(',
       'remote/account/antigravity.ts: node:http(s)/node:net import',
-      'remote/account/devin.ts: fetch(',
-      'remote/account/devin.ts: undici import',
       'runtime/process/agy-hook-client.ts: node:http(s)/node:net import',
       'runtime/process/agy-hook-workspace.ts: createServer',
       'runtime/process/agy-hook-workspace.ts: .listen(',

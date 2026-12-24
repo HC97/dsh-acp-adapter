@@ -1,13 +1,12 @@
 import { stagePlanReplay } from './identified-plans.ts'
 import type { SessionLike } from '../../domain/session/session-facts.ts'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
-import type { AcpProfileRuntime } from './profile-adapter.ts'
+import type { AcpProfileRuntime } from './profile-runtime.ts'
 import type { AcpRuntimeBindingRef } from '../../runtime/session/session-runtime.ts'
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import { RequestError } from '@agentclientprotocol/sdk'
-import type { AcpBindingData, AcpRecoveryState, AcpSidecar } from '../../persistence/sidecar.ts'
+import type { AcpBindingData, AcpRecoveryState, AcpBindingStore, AcpActivityStore } from '../../persistence/sidecar.ts'
 import { AcpClientError } from '../../protocol/v1/errors.ts'
-import { isRetryableAcpSessionLock } from '../../protocol/v1/connection.ts'
 import { isTemporaryDisconnect } from './original-session-setup.ts'
 import type { HostExecutionOwners } from './host-execution-owners.ts'
 
@@ -42,11 +41,10 @@ export function classifyRestoreFailure(error: unknown, sessionId: string) {
   return { kind: 'reconnect-required', cause: 'load-failed', code: 'ACP_RECONNECT_REQUIRED' } as const
 }
 
-export function retryableRestoreReason(error: unknown): 'disconnect' | 'auth' | 'locked' | undefined {
+export function retryableRestoreReason(error: unknown): 'disconnect' | 'auth' | undefined {
   if (isTemporaryDisconnect(error)) return 'disconnect'
   if (!(error instanceof AcpClientError)) return
   if (error.kind === 'auth_required') return 'auth'
-  if (isRetryableAcpSessionLock(error.cause)) return 'locked'
 }
 
 /** Only use during setup, before session/prompt. A later auth error can follow silent remote work. */
@@ -59,14 +57,12 @@ export function retryableRestoreMessage(
   if (!reason) return
   if (locale?.startsWith('zh')) {
     const message = {
-      locked: '原会话正被另一个 Agent 客户端使用。关闭该客户端后，可在此聊天再次发送。',
       auth: 'Agent 需要重新登录。登录后，可在此聊天再次发送。',
       disconnect: '连接原 Agent 会话时中断。连接恢复后，可在此聊天再次发送。',
     }[reason]
     return unsent ? `${message}这条消息尚未发送。` : message
   }
   const message = {
-    locked: 'Another Agent client has the original session open. Close that client, then send again in this chat.',
     auth: 'The Agent requires sign-in. Sign in, then send again in this chat.',
     disconnect:
       'The connection to the original Agent session was interrupted. Once it is back, send again in this chat.',
@@ -87,7 +83,10 @@ export class ProfileRecovery {
   private readonly inMemoryRecoveryRequired = new Map<string, number>()
   private readonly inMemoryRecoveryStates = new Map<string, AcpRecoveryState>()
   constructor(
-    private readonly sidecar: AcpSidecar | undefined,
+    private readonly sidecar:
+      | (Pick<AcpBindingStore, 'append' | 'writeRecoveryState'> &
+          Pick<AcpActivityStore, 'applyPlanActivity' | 'applySessionActivity'>)
+      | undefined,
     private readonly executionOwners: HostExecutionOwners,
     private readonly controlsChanged: ((sessionId: string) => void) | undefined,
     private readonly sessionOf: (sessionId: string) => SessionLike | undefined,
@@ -206,46 +205,31 @@ export class ProfileRecovery {
 
   async restoreBinding(
     sessionId: string,
-    runtime: Pick<AcpProfileRuntime, 'restore' | 'lastRestoreRefreshedCancelledSession'>,
+    runtime: Pick<AcpProfileRuntime, 'restore'>,
     binding: AcpBindingData,
     signal: AbortSignal | undefined,
     verification?: Pick<AcpRuntimeBindingRef, 'requireFreshConfig'>,
-  ): Promise<void> {
+  ): Promise<'reused' | 'resumed' | 'loaded'> {
     if (runtime.restore === undefined) throw new Error('ACP runtime cannot restore the original session')
     const plans = stagePlanReplay(sessionId, binding, this.sidecar, this.sessionOf(sessionId))
-    let replayUpdates = 0
-    let replayChars = 0
     const method = await runtime.restore(
       verification === undefined ? binding : { ...binding, ...verification },
       signal,
-      (notification) => {
-        plans.observe(notification)
-        const { update } = notification
-        replayUpdates++
-        if (
-          (update.sessionUpdate === 'agent_message_chunk' || update.sessionUpdate === 'agent_thought_chunk') &&
-          update.content.type === 'text'
-        )
-          replayChars += update.content.text.length
-      },
+      plans.observe,
     )
-    if (method === 'loaded' && !signal?.aborted) await plans.commit(this.warn)
-    if (method === 'reused' && verification !== undefined) return
-    try {
-      await this.sidecar?.append(SessionId(sessionId), {
-        kind: 'replay-assessment',
-        data: {
-          status: 'not-compared',
-          method,
-          detail: `ACP session ${method} (${String(replayUpdates)} staged updates, ${String(replayChars)} text characters)`,
-          acpSessionId: binding.agentSessionId,
-          generation: binding.generation,
-        },
-      })
-    } catch (error) {
-      // Audit storage cannot invalidate an already confirmed cancelled-session refresh.
-      if (!runtime.lastRestoreRefreshedCancelledSession) throw error
-    }
+    if (method === 'loaded' && !signal?.aborted) await plans.commit(this.warn, runtime)
+    if (method === 'reused' && verification !== undefined) return method
+    await this.sidecar?.append(SessionId(sessionId), {
+      kind: 'replay-assessment',
+      data: {
+        status: 'not-compared',
+        method,
+        detail: `ACP session ${method} (${String(plans.updates)} staged updates, ${String(plans.chars)} text characters)`,
+        acpSessionId: binding.agentSessionId,
+        generation: binding.generation,
+      },
+    })
+    return method
   }
 
   assertHostIdle(sessionId: string, recoveryAction = false): void {

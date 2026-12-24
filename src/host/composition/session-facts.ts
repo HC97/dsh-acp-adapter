@@ -1,4 +1,5 @@
-import { observedLength, readObservedEvents } from './observation-events.ts'
+import { cacheCoverageProjection } from './cache-coverage.ts'
+import { observeSessionEvents, observedLength, readObservedEvents } from './observation-events.ts'
 import { currentProjections } from './current-projections.ts'
 import { isDeepStrictEqual } from 'node:util'
 import { Service, type Context } from '@deepseek-ai/cordis'
@@ -19,7 +20,6 @@ import {
 import { acpReplayPayloadOf } from '../../domain/session/acp-replay-payload.ts'
 import { acpCanonicalHash16 } from '../../persistence/sidecar.ts'
 import { currentTool } from '../tools/current-tool.ts'
-import { hasPtcSkillDeclaration } from '../../domain/session/host-system-prompt.ts'
 import { currentModelContextSnapshots } from '../../domain/session/model-context-snapshots.ts'
 
 import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
@@ -101,6 +101,7 @@ export class AcpSessionFacts extends Service {
 
   protected async [Service.init](): Promise<void> {
     this.handle = await this.ctx.sessionProjections.register(acpExecutionProjection)
+    await this.ctx.sessionProjections.register(cacheCoverageProjection)
     await this.ctx.sessionProjections.register({
       key: 'acpPlanDock',
       stateVersion: 2,
@@ -147,7 +148,7 @@ export function acpSessionView(
     historyContinuationGuard: async (reply, signal) => {
       const query = ctx.get('sessionQuery', false)
       if (!query) return
-      using cut = await query.observeSession(session.id, { projectionMode: 'none', ...(signal && { signal }) })
+      using cut = await observeSessionEvents(query, session.id, signal)
       if (cut.source !== 'live' || signal?.aborted) return
       const events = await readObservedEvents(cut)
       if (
@@ -292,10 +293,7 @@ export function acpSessionView(
       const tools = ctx.get('tools', false)
       const messages = session.deriveMessages()
       const skillEntryPointAvailable =
-        agent !== undefined &&
-        tools !== undefined &&
-        (currentTool(tools, 'skill', agent) !== undefined ||
-          (currentTool(tools, 'run_code', agent) !== undefined && hasPtcSkillDeclaration(messages)))
+        agent !== undefined && tools !== undefined && currentTool(tools, 'skill', agent) !== undefined
       return currentModelContextSnapshots(messages, skillEntryPointAvailable)
     },
     append: (type, data) => session.append(type as keyof SessionEventMap, data as never),

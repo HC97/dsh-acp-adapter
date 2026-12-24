@@ -4,7 +4,6 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { loadWorkflow } from '../support/workflows.ts'
 import {
-  ciUiShards,
   createE2eShards,
   e2eInventory,
   E2E_SHARD_COUNT,
@@ -45,90 +44,48 @@ describe('CI coverage and isolation', () => {
     expect(freeze.run).toContain('sha256sum -c "$RUNNER_TEMP/restored.sha256"')
   })
 
-  it('checks all pull requests and restricts push CI to main and the shared Alpha and RC development branch', () => {
-    expect(workflow.on.push).toEqual({ branches: ['main', '0.3.0-alpha'] })
+  it('runs full CI on PRs, main pushes and manual requests without duplicate feature pushes', () => {
+    expect(workflow.on.push).toEqual({ branches: ['main'] })
     expect(workflow.on).toHaveProperty('pull_request', null)
-    expect(workflow.on.workflow_dispatch.inputs.macos_intel).toMatchObject({ type: 'boolean', default: false })
+    expect(workflow.on).toHaveProperty('workflow_dispatch', null)
     expect(workflow.concurrency).toEqual({
       group: 'ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}',
       'cancel-in-progress': true,
     })
     expect(workflow.permissions).toEqual({ contents: 'read' })
-    expect(workflow.jobs['published-compatibility'].name).toBe('DSH npm compatibility (${{ matrix.os }})')
-    expect(workflow.jobs['published-compatibility'].strategy.matrix.os).toEqual([
-      'ubuntu-24.04',
-      'macos-15',
-      'windows-2022',
-    ])
-    const runner = workflow.jobs['published-compatibility']['runs-on']
-    expect(runner).toContain("matrix.os == 'macos-15'")
-    expect(runner).toContain("github.ref == 'refs/heads/main'")
-    expect(runner).toContain('github.event.pull_request.head.repo.full_name == github.repository')
-    expect(runner).toContain("'macos-15-intel' || matrix.os")
-    expect(runner).not.toContain('run_attempt')
+    for (const [id, os] of Object.entries({ linux: 'ubuntu-24.04', macos: 'macos-26', windows: 'windows-2022' })) {
+      const job = workflow.jobs[id]
+      expect(job.name).toBe('DSH npm compatibility (' + os + ')')
+      expect(job['runs-on']).toBe(os)
+      expect(job.needs).toBeUndefined()
+      expect(job.if).toBeUndefined()
+      expect(job['continue-on-error']).toBeUndefined()
+      expect(job.steps.some((s: { uses?: string }) => s.uses?.startsWith('actions/setup-node@'))).toBe(true)
+      for (const step of job.steps) expect(step['continue-on-error']).toBeUndefined()
+    }
+    expect(loadWorkflow('publish').jobs.pack['runs-on']).toBe(workflow.jobs.macos['runs-on'])
+    for (const job of [workflow.jobs.linux, workflow.jobs.macos]) {
+      const commands = job.steps.map((step: { run?: string }) => step.run)
+      expect(commands).toContain('pnpm ci:published')
+      expect(commands).toContain('node scripts/check-ci-user.mjs')
+      expect(job.steps.find((s: { id?: string }) => s.id === 'artifact').run).toContain('npm pack --ignore-scripts')
+    }
+    expect(workflow.jobs.linux.steps.some((s: { run?: string }) => s.run === 'pnpm format:check')).toBe(true)
     expect(JSON.stringify(workflow)).not.toContain('secrets.')
     expect(loadWorkflow('publish').concurrency['cancel-in-progress']).toBe(false)
   })
 
-  it('isolates the account comparison and requires explicit authorization for live Devin usage', () => {
-    expect(Object.keys(manual.on)).toEqual(['workflow_dispatch'])
-    expect(manual.on.workflow_dispatch.inputs.devin_account).toMatchObject({ type: 'boolean', default: false })
-    const live = loadWorkflow('devin-e2e')
-    expect(Object.keys(live.on)).toEqual(['workflow_dispatch'])
-    expect(live.on.workflow_dispatch.inputs.allow_model_usage).toMatchObject({ type: 'boolean', default: false })
-    for (const [job, flag] of [
-      [manual.jobs['windows-devin-account'], 'inputs.devin_account'],
-      [live.jobs['real-devin'], 'inputs.allow_model_usage == true'],
-    ]) {
-      expect(job.environment).toBe('devin-e2e')
-      expect(job.if).toBe(
-        `github.event_name == 'workflow_dispatch' && ${flag} && github.repository == 'zaimokuza-yoshiteru/dsh-acp-adapter'`,
-      )
-    }
+  it('limits manual checks to the offline Registry checkpoint', () => {
+    const manual = loadWorkflow('manual-checks')
+    expect(Object.keys(manual.on.workflow_dispatch.inputs)).toEqual(['registry_checkpoint'])
+    expect(Object.keys(manual.jobs)).toEqual(['registry-checkpoint'])
+    expect(JSON.stringify(loadWorkflow('ci'))).not.toMatch(/devin|WINDSURF_API_KEY/i)
   })
-
-  it('selects only the catalog for verified guidance edits and defaults to every shard', () => {
-    const base = 'a'.repeat(40)
-    const all = Array.from({ length: E2E_SHARD_COUNT }, (_, i) => i + 1)
-    const edit = (path: string, change = '100644 100644 abc def M') => `:${change}\0${path}\0`
-    const plan = (diff: string, parent = base) =>
-      ciUiShards(base, (command) => (command === 'rev-parse' ? parent : diff))
-    const docs = edit('README.md') + edit('README.en.md') + edit('.agents/skills/adapter-review/SKILL.md')
-    expect(plan(docs)).toEqual(['docs'])
-    expect(plan(docs, 'b'.repeat(40))).toEqual(all)
-    expect(ciUiShards(undefined, () => docs)).toEqual(all)
-    for (const path of [
-      'src/index.ts',
-      'pnpm-lock.yaml',
-      'docs/plugin-detail.md',
-      'docs/new.md',
-      'test/e2e/registry-catalog.e2e.ts',
-      '.github/workflows/ci.yml',
-      'src/index.ts\nREADME.md',
-    ]) {
-      expect(plan(docs + edit(path))).toEqual(all)
-    }
-    for (const change of [
-      '100644 120000 abc def T',
-      '000000 100644 000 def A',
-      '100644 000000 abc 000 D',
-      '100644 100755 abc def M',
-    ]) {
-      expect(plan(edit('README.md', change))).toEqual(all)
-    }
-    expect(plan('')).toEqual(all)
-    expect(plan(docs.slice(0, -1))).toEqual(all)
-  })
-
   it('keeps the existing required check and fails it when any independent runner does not succeed', () => {
     const shards = workflow.jobs['native-ui-shards']
-    expect(shards.needs).toBe('ui-plan')
-    expect(shards.strategy.matrix.shard).toBe('${{ fromJSON(needs.ui-plan.outputs.shards) }}')
-    const planner = workflow.jobs['ui-plan']
-    expect(planner.outputs.shards).toBe('${{ steps.plan.outputs.shards }}')
-    const plan = planner.steps.find((step: { id?: string }) => step.id === 'plan')
-    expect(plan.env.BASE_SHA).toBe('${{ github.event.pull_request.base.sha }}')
-    expect(plan.run).toContain('node scripts/e2e-shards.ts --ci-plan')
+    expect(shards.needs).toBeUndefined()
+    expect(shards.if).toBeUndefined()
+    expect(shards.strategy.matrix.shard).toEqual(Array.from({ length: E2E_SHARD_COUNT }, (_, i) => i + 1))
     expect(shards.strategy['fail-fast']).toBe(false)
     const evidence = shards.steps.find((step: { uses?: string }) => step.uses?.startsWith('actions/upload-artifact@'))
     expect(evidence.if).toBe('failure()')
@@ -138,15 +95,14 @@ describe('CI coverage and isolation', () => {
     expect(shards.steps.filter((step: { run?: string }) => step.run === 'pnpm typecheck:e2e')).toMatchObject([
       { if: 'matrix.shard == 1' },
     ])
-    expect(shards.steps.filter((step: { run?: string }) => step.run?.includes('scripts/test-e2e.mjs'))).toMatchObject([
-      { if: "matrix.shard == 'docs'", run: 'node scripts/test-e2e.mjs test/e2e/registry-catalog.e2e.ts' },
-      {
-        if: "matrix.shard != 'docs'",
-        run: 'node scripts/test-e2e.mjs --ci-shard "${{ matrix.shard }}/${{ strategy.job-total }}"',
-      },
-    ])
+    const executions = shards.steps.filter((step: { run?: string }) => step.run?.includes('scripts/test-e2e.mjs'))
+    expect(executions).toHaveLength(1)
+    expect(executions[0].if).toBeUndefined()
+    expect(executions[0].run).toBe(
+      'node scripts/test-e2e.mjs --ci-shard "${{ matrix.shard }}/${{ strategy.job-total }}"',
+    )
     const required = workflow.jobs['native-ui']
-    for (const job of [planner, shards, required]) {
+    for (const job of [shards, required]) {
       expect(job['continue-on-error']).toBeUndefined()
       for (const step of job.steps) expect(step['continue-on-error']).toBeUndefined()
     }
@@ -160,9 +116,19 @@ describe('CI coverage and isolation', () => {
     expect(config).toContain('retry: 0')
   })
 
+  it('runs the non-optional published Host matrix against one CI artifact', () => {
+    const steps = workflow.jobs.macos.steps
+    const row = steps.find((s: { run?: string }) => s.run?.includes('node scripts/test-dsh-matrix.mjs'))
+    expect(row.if).toBeUndefined()
+    expect(row.run).toContain('pnpm exec playwright-core install --only-shell chromium')
+    expect(row.run).toContain('node scripts/test-dsh-matrix.mjs "${{ steps.artifact.outputs.tarball }}"')
+    expect(row).not.toHaveProperty('continue-on-error')
+  })
+
   it('caches only dependency content and browser binaries, keyed by lock and toolchain', () => {
     for (const job of [
-      workflow.jobs['published-compatibility'],
+      workflow.jobs.linux,
+      workflow.jobs.macos,
       workflow.jobs['native-ui-shards'],
       workflow.jobs['install-transferred-tarball'],
     ]) {
@@ -184,10 +150,10 @@ describe('CI coverage and isolation', () => {
   })
 
   it('installs the frozen Windows upgrade baseline before both old readers run as the ordinary user', () => {
-    const steps = workflow.jobs['published-compatibility'].steps
+    const steps = workflow.jobs.windows.steps
     const baseline = steps.find((step: { with?: { path?: string } }) => step.with?.path === '.local/upgrade-baseline')
+    expect(baseline.if).toBeUndefined()
     expect(baseline).toMatchObject({
-      if: "runner.os == 'Windows'",
       with: {
         ref: '94784c3e7193ee0ed3c3d42361a27d64d9f98ff1',
         'persist-credentials': false,
@@ -200,9 +166,8 @@ describe('CI coverage and isolation', () => {
     const capture = steps.findIndex((step: { run?: string }) => step.run === 'node scripts/check-windows-capture.mjs')
     expect(capture).toBeGreaterThan(-1)
     expect(capture).toBeLessThan(ordinary)
-    expect(steps[capture].if).toContain("runner.os == 'Windows'")
-    expect(steps[capture].if).toContain("github.event_name == 'push' || github.event_name == 'workflow_dispatch'")
-    expect(steps[capture].if).not.toContain('pull_request')
+    expect(steps[capture].if).toBeUndefined()
+    expect(steps[ordinary].if).toBeUndefined()
     const script = readFileSync(new URL('../../scripts/windows-user-ci.ps1', import.meta.url), 'utf8')
     expect(script).toContain("Join-Path '.local/upgrade-baseline' $file")
     expect(script).toContain('pnpm@10.7.0')
@@ -219,7 +184,18 @@ describe('CI coverage and isolation', () => {
   })
 
   it('upgrades from the pinned release using the Linux tarball verified after transfer', () => {
-    const steps = workflow.jobs['install-transferred-tarball'].steps
+    const installation = workflow.jobs['install-transferred-tarball']
+    expect(installation.needs).toBe('linux')
+    expect(installation.name).toBe('Install the verified CI tarball (Linux)')
+    expect(installation.if).toBeUndefined()
+    expect(installation['continue-on-error']).toBeUndefined()
+    expect(workflow.jobs.linux.outputs).toEqual({
+      'linux-attempt': '${{ steps.linux-package.outputs.attempt }}',
+      'linux-sha256': '${{ steps.linux-package.outputs.sha256 }}',
+    })
+    const steps = installation.steps
+    const download = steps.find((step: { uses?: string }) => step.uses?.startsWith('actions/download-artifact@'))
+    expect(download.with.name).toBe('npm-release-tarball-${{ github.run_id }}-${{ needs.linux.outputs.linux-attempt }}')
     const baseline = steps.find((step: { with?: { path?: string } }) => step.with?.path === '.local/upgrade-baseline')
     expect(baseline).toMatchObject({
       with: {
@@ -230,7 +206,7 @@ describe('CI coverage and isolation', () => {
       },
     })
     const verify = steps.find((step: { id?: string }) => step.id === 'verified')
-    expect(verify.env.EXPECTED_SHA256).toBe('${{ needs.published-compatibility.outputs.linux-sha256 }}')
+    expect(verify.env.EXPECTED_SHA256).toBe('${{ needs.linux.outputs.linux-sha256 }}')
     expect(verify.run).toContain('sha256sum -c "$manifest"')
     const upgrade = steps.find((step: { run?: string }) => step.run?.includes('node scripts/verify-cli-upgrade.mjs'))
     expect(steps.indexOf(upgrade)).toBeGreaterThan(steps.indexOf(baseline))
@@ -291,8 +267,8 @@ describe('CI coverage and isolation', () => {
       expect(() => selectE2eShard(value, files)).toThrow('E2E shard')
     expect(selectE2eShard('4/4', files)).toEqual(createE2eShards(files)[3])
     expect(nativeParityProfiles(undefined)).toEqual([...NATIVE_PARITY_PROFILES])
-    expect(nativeParityProfiles('devin,codex')).toEqual(['devin', 'codex'])
-    for (const value of ['', 'devin,devin', 'unknown', 'devin,'])
+    expect(nativeParityProfiles('generic,codex')).toEqual(['generic', 'codex'])
+    for (const value of ['', 'generic,generic', 'unknown', 'generic,'])
       expect(() => nativeParityProfiles(value)).toThrow('nonempty, unique subset')
   })
 })

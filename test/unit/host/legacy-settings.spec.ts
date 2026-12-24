@@ -15,8 +15,6 @@ it('reads both sides of the native import rename without rewriting the old confi
     )
     const expected = {
       agents: { codex: { name: 'Codex', command: 'codex-acp', args: [], env: {} } },
-      aiApproval: false,
-      devinReviewModel: 'swe-2-high',
     }
     expect(await readLegacyAcpSettings(home)).toEqual(expected)
     await rename(join(home, 'settings.yaml'), join(home, 'settings.yaml.imported'))
@@ -32,31 +30,56 @@ it('publishes a rehydratable form while keeping host-only Agent validation', asy
   const { default: z } = await import('@deepseek-ai/schemastery')
   const { Config } = await import('../../../src/host/composition/config.ts')
   const schema = new z(JSON.parse(JSON.stringify(Config.toJSON())))
-  delete schema.dict!.delegationInteraction!.meta.volatile
-  delete schema.dict!.followParentMode!.meta.volatile
   delete schema.dict!.agents!.meta.volatile
-  delete schema.dict!.expandAgentSettings!.meta.volatile
   expect(schema.dict).not.toHaveProperty('legacyAcpPreset')
+  expect(schema.dict).not.toHaveProperty('delegationInteraction')
+  expect(schema.dict).not.toHaveProperty('followParentMode')
+  expect(schema.dict).not.toHaveProperty('expandAgentSettings')
+  expect(schema.dict).not.toHaveProperty('aiApproval')
+  expect(schema.dict).not.toHaveProperty('reviewSelection')
+  expect(schema.dict).not.toHaveProperty('highRiskAction')
+  expect(schema.dict).not.toHaveProperty('devinReviewModel')
   delete schema.dict!.createAgentSessionTool!.meta.volatile
-  delete schema.dict!.handoffHistoryTool!.meta.volatile
-  delete schema.dict!.aiApproval!.meta.volatile
-  delete schema.dict!.reviewSelection!.meta.volatile
-  delete schema.dict!.highRiskAction!.meta.volatile
-  delete schema.dict!.devinReviewModel!.meta.volatile
+  delete schema.dict!.cleanOnArchive!.meta.volatile
+  delete schema.dict!.acpSupplements!.meta.volatile
+  expect(schema.dict).not.toHaveProperty('handoffHistoryTool')
   const value = { agents: { codex: { name: 'Codex', command: 'codex-acp', args: [], env: {} } } }
   expect(schema({ ...value, searchableModelPicker: true })).toEqual({
     ...value,
     searchableModelPicker: true,
-    createAgentSessionTool: true,
-    handoffHistoryTool: true,
-    aiApproval: false,
-    devinReviewModel: 'swe-2-high',
+    createAgentSessionTool: false,
+    cleanOnArchive: false,
   })
-  for (const key of ['createAgentSessionTool', 'handoffHistoryTool'] as const) {
-    expect(Config(value)[key]?.get()).toBe(true)
-    expect(Config({ ...value, [key]: false })[key]?.get()).toBe(false)
-    expect(() => Config({ ...value, [key]: 'false' })).toThrow('must be a boolean')
-  }
+  expect(Config(value).createAgentSessionTool?.get()).toBe(false)
+  expect(Config({ ...value, createAgentSessionTool: true }).createAgentSessionTool?.get()).toBe(true)
+  expect(() => Config({ ...value, createAgentSessionTool: 'false' })).toThrow('must be a boolean')
+  expect(Config(value).cleanOnArchive?.get()).toBe(false)
+  expect(Config({ ...value, cleanOnArchive: true }).cleanOnArchive?.get()).toBe(true)
+  expect(() => Config({ ...value, cleanOnArchive: 'false' })).toThrow('must be a boolean')
+  expect(Config(value).acpSupplements?.get()).toBeUndefined()
+  expect(
+    Config({
+      ...value,
+      acpSupplements: { office: true, schedule: true, cordisInspect: false, agyReadImageFallback: true },
+    }).acpSupplements?.get(),
+  ).toEqual({ schedule: true, cordisInspect: false })
+  expect(() => Config({ ...value, acpSupplements: { schedule: 'yes' } })).toThrow('must be a boolean')
+  // Legacy settings fields are silently stripped/ignored for backward compatibility.
+  const migrated = Config({
+    handoffHistoryTool: true,
+    agents: {
+      codex: {
+        name: 'Codex',
+        command: 'codex-acp',
+        args: [],
+        env: {},
+        nativeFileTools: ['read', 'edit'],
+        nativeFileWorkspaces: ['/tmp/workspace'],
+      },
+    },
+  })
+  expect(migrated).not.toHaveProperty('handoffHistoryTool')
+  expect(migrated.agents.get()).toEqual(value.agents)
   for (const legacyAcpPreset of [true, false]) {
     const upgraded = Config({ ...value, legacyAcpPreset })
     expect(upgraded.agents.get()).toEqual(value.agents)
@@ -66,25 +89,59 @@ it('publishes a rehydratable form while keeping host-only Agent validation', asy
   expect(Config({ ...value, searchableModelPicker: true }).agents.get()).toEqual(value.agents)
   expect(() =>
     Config['~standard'].validate({
-      agents: { codex: value.agents.codex, second: { ...value.agents.codex, runtime: 'codex' } },
+      agents: {
+        codex: { ...value.agents.codex, runtime: 'codex' },
+        second: { ...value.agents.codex, runtime: 'codex' },
+      },
     }),
   ).toThrow('singleton')
   expect(() =>
-    Config({ agents: { codex: value.agents.codex, second: { ...value.agents.codex, runtime: 'codex' } } }),
+    Config({
+      agents: {
+        codex: { ...value.agents.codex, runtime: 'codex' },
+        second: { ...value.agents.codex, runtime: 'codex' },
+      },
+    }),
   ).toThrow('singleton')
 })
 
-it('round trips an explicit global reviewer while old configurations have no cross-agent selection', async () => {
+it('silently strips deprecated AI approval, delegation, and expandAgentSettings keys', async () => {
   const { Config } = await import('../../../src/host/composition/config.ts')
   const selection = { profileId: 'work', model: 'provider/model', identity: '1234567890abcdef' }
-  expect(Config({ aiApproval: true }).reviewSelection?.get()).toBeUndefined()
-  expect(Config({ aiApproval: true }).highRiskAction?.get()).toBeUndefined()
-  for (const highRiskAction of ['deny', 'ask']) {
-    expect(Config({ aiApproval: true, highRiskAction }).highRiskAction?.get()).toBe(highRiskAction)
-  }
-  expect(() => Config({ highRiskAction: 'allow' })).toThrow('high-risk approval action')
-  expect(Config({ aiApproval: true, reviewSelection: selection }).reviewSelection?.get()).toEqual(selection)
-  expect(() => Config({ reviewSelection: { ...selection, identity: '' } })).toThrow('invalid review model')
+  const migrated = Config({
+    aiApproval: true,
+    devinReviewModel: 'swe-2-high',
+    reviewSelection: selection,
+    highRiskAction: 'deny',
+    openCodeReviewModel: 'local/fast',
+    delegationInteraction: 'team',
+    followParentMode: true,
+    expandAgentSettings: true,
+    agents: {
+      work: {
+        name: 'Work',
+        command: 'opencode',
+        args: ['acp'],
+        env: {},
+        delegatedMode: 'plan',
+        openCodeReviewModel: 'local/fast',
+      },
+    },
+  })
+  expect(migrated).not.toHaveProperty('aiApproval')
+  expect(migrated).not.toHaveProperty('devinReviewModel')
+  expect(migrated).not.toHaveProperty('reviewSelection')
+  expect(migrated).not.toHaveProperty('highRiskAction')
+  expect(migrated).not.toHaveProperty('openCodeReviewModel')
+  expect(migrated).not.toHaveProperty('delegationInteraction')
+  expect(migrated).not.toHaveProperty('followParentMode')
+  expect(migrated).not.toHaveProperty('expandAgentSettings')
+  expect(migrated.agents.get().work).toEqual({
+    name: 'Work',
+    command: 'opencode',
+    args: ['acp'],
+    env: {},
+  })
 })
 
 it('imports once per installed profile and respects an explicit empty Agent map', async () => {

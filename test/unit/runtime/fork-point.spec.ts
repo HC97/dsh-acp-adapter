@@ -203,3 +203,23 @@ describe('completed ACP prompt fork positions', () => {
       })
   })
 })
+
+it('anchors new transcript entities without moving later replies on late patches', () => {
+  const shared = new AcpSessionForkCursors()
+  const first = new AcpPromptForkPoints(shared)
+  first.observe(message('a'))
+  first.observe(cursor('stale', 'a'))
+  const compact = {
+    sessionId: 'parent',
+    update: { sessionUpdate: 'compaction_update', compactionId: 'c', status: 'completed' },
+  } as const
+  first.observe(compact)
+  expect(first.completed(codex)).toBeUndefined()
+  first.observe(cursor('new', '', { anchor: { type: 'compaction', compactionId: 'c', position: 'after' } }))
+  expect(first.completed(codex)).toEqual({ kind: 'cursor', cursorId: 'new' })
+  const second = new AcpPromptForkPoints(shared)
+  second.observe({ sessionId: 'parent', update: { sessionUpdate: 'session_message', messageId: 'm' } })
+  second.observe(cursor('last', '', { anchor: { type: 'session_message', messageId: 'm', position: 'after' } }))
+  second.observe(compact)
+  expect(second.completed(codex)).toEqual({ kind: 'cursor', cursorId: 'last' })
+})

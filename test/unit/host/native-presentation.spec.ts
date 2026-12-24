@@ -58,14 +58,13 @@ const durableSidecar = {
 async function captureActivity(update: object, publishPlan = vi.fn()) {
   const rows: AcpActivityInput[] = []
   const message = user('audit request')
-  const adapter = new AcpProfileAdapter(
-    'test',
-    () => profile(),
-    seam(),
-    () => Object.assign(session(message), { publishPlan }),
-    new Ledger(),
-    undefined,
-    () => ({
+  const adapter = new AcpProfileAdapter({
+    profileId: 'test',
+    readConfig: () => profile(),
+    subprocess: seam(),
+    sessionOf: () => Object.assign(session(message), { publishPlan }),
+    ledgerStore: new Ledger(),
+    runtimeFactory: () => ({
       acpSessionId: 'audit-session',
       start: async () => undefined,
       close: async () => undefined,
@@ -78,7 +77,7 @@ async function captureActivity(update: object, publishPlan = vi.fn()) {
         return { stopReason: 'end_turn' }
       },
     }),
-    {
+    sidecar: {
       ...durableSidecar,
       upsertActivity: async (row: AcpActivityInput) => {
         rows.push(row)
@@ -88,7 +87,7 @@ async function captureActivity(update: object, publishPlan = vi.fn()) {
         return { activity: { ...row, activitySeq: rows.length, revisionSeq: rows.length }, inserted: true }
       },
     } as never,
-  )
+  })
   for await (const chunk of adapter.stream(request('audit-session', [message]))) {
     void chunk
   }
@@ -103,28 +102,26 @@ async function finishWithoutVisibleText(
   locale?: string,
 ) {
   const message = user('delegate and report')
-  const adapter = new AcpProfileAdapter(
-    'test',
-    () => profile(),
-    seam(),
-    () => session(message),
-    new Ledger(),
-    undefined,
-    () => ({
+  const adapter = new AcpProfileAdapter({
+    profileId: 'test',
+    readConfig: () => profile(),
+    subprocess: seam(),
+    sessionOf: () => session(message),
+    ledgerStore: new Ledger(),
+    runtimeFactory: () => ({
       acpSessionId: 'report-session',
       start: async () => undefined,
       close: async () => undefined,
-      prompt: async (_content, onUpdate, _signal, onTeamReport) => {
+      prompt: async (_content, onUpdate, _signal, onTurnConcluded) => {
         if (update !== undefined) onUpdate({ sessionId: 'report-session', update } as never)
-        if (hostConfirmed) onTeamReport?.()
+        if (hostConfirmed) onTurnConcluded?.()
         abortAfterPrompt?.abort()
         return { stopReason }
       },
     }),
-    durableSidecar as never,
-    undefined,
-    locale === undefined ? undefined : ((() => ({ getAgent: () => ({}), locale })) as never),
-  )
+    sidecar: durableSidecar as never,
+    resolveQuestions: locale === undefined ? undefined : ((() => ({ getAgent: () => ({}), locale })) as never),
+  })
   const chunks = []
   const input = request('report-session', [message])
   for await (const chunk of adapter.stream({
@@ -136,7 +133,7 @@ async function finishWithoutVisibleText(
 }
 
 describe('native ACP activity presentation', () => {
-  it('accepts only host-confirmed teammate report evidence for a textless normal end', async () => {
+  it('accepts only host-confirmed turn conclusion evidence for a textless normal end', async () => {
     expect(await finishWithoutVisibleText()).toMatchObject({
       type: 'finish',
       reason: { kind: 'error', failure: { code: 'ACP_NO_VISIBLE_RESPONSE' } },
@@ -301,6 +298,7 @@ async function steeringFixture(
   sidecar: AcpSidecar = durableSidecar as never,
   initialTools?: Parameters<AcpProfileAdapter['stream']>[0]['tools'],
   mcpKey?: () => unknown,
+  initialize?: () => Promise<void>,
 ) {
   const rows: AcpActivityInput[] = []
   const first = user('first'),
@@ -315,7 +313,6 @@ async function steeringFixture(
   const offTurnEnd = vi.fn()
   const offRouteChange = vi.fn()
   const controlsChanged = vi.fn()
-  let report: () => void = () => {}
   let conclude: () => void = () => {}
   let successfulToolResult: () => void = () => {}
   const finish = Promise.withResolvers<acp.PromptResponse>()
@@ -332,6 +329,7 @@ async function steeringFixture(
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: value } })
   const runtime = {
     acpSessionId: 'steering-session',
+    ...(initialize && { initialize }),
     canSteer: true,
     start: async () => undefined,
     close: async () => undefined,
@@ -346,12 +344,10 @@ async function steeringFixture(
         _content: acp.ContentBlock[],
         onUpdate: typeof notify,
         signal?: AbortSignal,
-        onTeamReport?: () => void,
         onTurnConcluded?: () => void,
         onSuccessfulToolResult?: () => void,
       ) => {
         notify = onUpdate
-        report = () => onTeamReport?.()
         conclude = () => onTurnConcluded?.()
         successfulToolResult = () => onSuccessfulToolResult?.()
         if (runtime.prompt.mock.calls.length > 1) {
@@ -382,29 +378,23 @@ async function steeringFixture(
     ),
   }
   const resolveQuestions = vi.fn(() => undefined)
-  const adapter = new AcpProfileAdapter(
-    'test',
-    () => profile(),
-    seam(),
-    () => view,
-    new Ledger(),
-    undefined,
-    () => runtime,
-    {
+  const adapter = new AcpProfileAdapter({
+    profileId: 'test',
+    readConfig: () => profile(),
+    subprocess: seam(),
+    sessionOf: () => view,
+    ledgerStore: new Ledger(),
+    runtimeFactory: () => runtime,
+    sidecar: {
       ...sidecar,
       upsertActivity: async (row: AcpActivityInput) => {
         rows.push(row)
       },
     } as never,
-    undefined,
     resolveQuestions,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
     mcpKey,
     controlsChanged,
-  )
+  })
   const stream = adapter
     .stream({ ...request('steering-session', [first]), ...(initialTools === undefined ? {} : { tools: initialTools }) })
     [Symbol.asyncIterator]()
@@ -437,7 +427,6 @@ async function steeringFixture(
     text,
     steerInput: () => steerInput(),
     finish,
-    report: () => report(),
     conclude: () => conclude(),
     successfulToolResult: () => successfulToolResult(),
     next: (messages: ReturnType<typeof user>[] = [first, second]) =>
@@ -466,11 +455,21 @@ it('retires a suspended prompt when its admitted tool declarations change', asyn
 })
 
 it.each([false, true])(
-  'checks the captured tool registration identity before steering (replaced: %s)',
+  'checks the registration established at initialization before steering (replaced: %s)',
   async (replaced) => {
-    let registration = {}
+    let registration: object | undefined
     const tools = [{ name: 'present', description: 'Present', parameters: { type: 'object', properties: {} } }]
-    const f = await steeringFixture(true, false, durableSidecar as never, tools, () => registration)
+    const f = await steeringFixture(
+      true,
+      false,
+      durableSidecar as never,
+      tools,
+      () => registration,
+      async () => {
+        registration ??= {}
+      },
+    )
+    expect(registration).toBeDefined()
     f.runtime.steer.mockImplementation(async (_content, onDispatch) => {
       onDispatch?.()
       f.text('continued')
@@ -793,7 +792,7 @@ it('retires a failed suspended drain, releases listeners, and starts the next ow
   await f.adapter.close()
 })
 
-it.each(['successfulToolResult', 'conclude', 'report'] as const)(
+it.each(['successfulToolResult', 'conclude'] as const)(
   'preserves original %s evidence delivered while steering waits for dispatch',
   async (evidence) => {
     const f = await steeringFixture(false)
@@ -826,7 +825,7 @@ it.each(['successfulToolResult', 'conclude', 'report'] as const)(
   },
 )
 
-it.each(['report', 'conclude', 'successfulToolResult'] as const)(
+it.each(['conclude', 'successfulToolResult'] as const)(
   'keeps prior or late %s evidence out of a newly steered request',
   async (evidence) => {
     const f = await steeringFixture(false)

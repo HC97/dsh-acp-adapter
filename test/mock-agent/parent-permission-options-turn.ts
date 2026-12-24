@@ -2,7 +2,7 @@ import { appendFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { MockPeer, MockSession, PromptMessage } from './types.ts'
 
-/** Mirrors the seven real Devin choices; the fixture records the exact choice, not a persistent grant. */
+/** Multiple durable choices test whether a one-time response keeps its exact scope. */
 export const PARENT_PERMISSION_OPTIONS = [
   { optionId: 'allow_once', kind: 'allow_once', name: 'Allow' },
   {

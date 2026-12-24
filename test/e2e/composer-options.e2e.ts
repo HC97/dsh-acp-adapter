@@ -1,6 +1,5 @@
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { expect, it, vi } from 'vitest'
 import { connectFreshWorkspace, writeComposerDraft } from '#host-support'
@@ -9,37 +8,30 @@ import { launchBrowser, newEnglishPage, type TestBrowser } from './browser.ts'
 import { required } from './required.ts'
 import { launchAdapterWorld, root } from './scaffold.ts'
 
-/** Real Loader, slots and native model selector. ACP and account data are controlled fixtures. */
+/** Real Loader, slots and native model selector. ACP uses a controlled fixture. */
 it('tracks model-specific speed through selection, acknowledgement, reload, reset and withdrawal', async () => {
   const host = await launchAdapterWorld()
   let browser: TestBrowser | undefined
-  let restore: (() => void) | undefined
   const evidence = join(root, '.local/composer-1213')
   mkdirSync(evidence, { recursive: true })
   try {
     const peer = join(root, 'test/mock-agent/mock-agent.ts')
-    const wrapper = join(host.workspaceCwd, 'devin')
-    const direct = process.platform !== 'win32'
-    if (direct)
-      writeFileSync(wrapper, '#!/usr/bin/env node\nimport(' + JSON.stringify(pathToFileURL(peer).href) + ')\n', {
-        mode: 0o755,
-      })
     const reply = join(host.workspaceCwd, 'speed-response')
-    const provider = 'acp-devin'
+    const provider = 'acp-codex'
     const luna = 'gpt-5-6-luna-medium'
     const flash = 'deepseek-v4-flash-high'
     writeFileSync(reply, 'confirm')
     await host.ctx.settings.replace('dsh-acp-adapter', {
       agents: {
-        devin: {
-          command: direct ? wrapper : process.execPath,
-          args: direct ? ['acp'] : [peer],
-          name: 'Devin',
-          runtime: 'devin',
+        codex: {
+          command: process.execPath,
+          args: [peer],
+          runtime: 'codex',
+          name: 'Fixture',
           env: {
             HOME: host.workspaceCwd,
             MOCK_SCENARIO: 'regression',
-            MOCK_PROFILE: 'devin',
+            MOCK_PROFILE: 'codex',
             MOCK_NATIVE_COMMANDS: '1',
             MOCK_SPEED_RESPONSE: reply,
             MOCK_MODEL_OPTIONS: JSON.stringify([
@@ -58,20 +50,7 @@ it('tracks model-specific speed through selection, acknowledgement, reload, rese
     })
     await vi.waitFor(() => expect(host.ctx.llm.listProviders().some((item) => item.id === provider)).toBe(true))
     const service = host.ctx.get('dshAcp') as AcpRemoteService
-    const proto: AcpRemoteService = Object.getPrototypeOf(service)
-    const account = vi.spyOn(proto, 'accountUsage').mockImplementation(async () => ({
-      provider: 'devin',
-      status: 'ready',
-      plan: 'Pro',
-      credits: null,
-      checkedAt: Date.now(),
-      windows: [
-        { key: 'primary', minutes: 1440, remainingPercent: 100, resetsAt: null },
-        { key: 'secondary', minutes: 10080, remainingPercent: 45, resetsAt: null },
-      ],
-    }))
-    restore = () => account.mockRestore()
-    await service.health({ agentId: 'devin', recheck: true })
+    await service.health({ agentId: 'codex', recheck: true })
     expect((await host.ctx.llm.listModels(provider)).map((item) => item.id)).toContain(luna)
     await host.ctx.agentDefaultModel.saveSelection({ provider, model: luna })
     browser = await launchBrowser({ headless: true, channel: process.env.DSH_E2E_BROWSER_CHANNEL })
@@ -96,17 +75,29 @@ it('tracks model-specific speed through selection, acknowledgement, reload, rese
     const sessionId = SessionId(required(await main.getAttribute('data-conversation-session')))
     const card = main.locator('[data-composer-card]').first()
     const trigger = card.locator('[data-acp-agent-menu-trigger]')
-    const speed = page.getByRole('menuitem', { name: /^Speed/ })
-    const choice = (name: string) => page.getByRole('menuitem', { name, exact: true })
+    const model = card.locator('[data-slot="conversation.input.model"] button').first()
+    const speed = page.locator('[data-model-menu-pane="acp-model-speed"]')
+    const choice = (name: string) =>
+      page.getByRole('menuitemradio', { name: name === 'Fast' ? /^(Fast|快速)/ : /^(Standard|标准)/ })
+    const openSpeed = async () => {
+      await model.click()
+      await speed.click()
+    }
     const expectLabel = async (text: string) => {
-      await expect.poll(() => trigger.textContent()).toBe(text)
+      const [mode, other] = text.split(' · ')
+      await expect.poll(() => trigger.textContent()).toBe(mode)
       await expect.poll(() => trigger.isEnabled()).toBe(true)
+      if (other) {
+        await model.click()
+        await expect
+          .poll(() => speed.textContent({ timeout: 2000 }))
+          .toMatch(other === 'Fast' ? /Fast|快速/ : /Standard|标准/)
+        await page.keyboard.press('Escape')
+      }
     }
     const setSpeed = async (value: string) => {
-      await trigger.click()
-      await speed.click()
+      await openSpeed()
       await choice(value).click()
-      await expect.poll(() => trigger.getAttribute('aria-expanded')).toBe('false')
     }
     const send = async (marker: string) => {
       await writeComposerDraft(page, card.locator('[data-composer-input]'), marker)
@@ -116,8 +107,7 @@ it('tracks model-specific speed through selection, acknowledgement, reload, rese
     }
     const readSpeed = async () =>
       (await service.agentSessionSnapshot(sessionId)).configOptions?.find((o) => o.id === 'speed')?.currentValue
-    await expectLabel('Code · Standard')
-    const model = card.locator('[data-slot="conversation.input.model"] button').first()
+    await expectLabel('Accept edits · Standard')
     const expectSameRow = async () => {
       await expect
         .poll(async () => {
@@ -127,44 +117,47 @@ it('tracks model-specific speed through selection, acknowledgement, reload, rese
         })
         .toBeLessThan(2)
     }
-    const mark = '[data-acp-agent-icon="devin"]'
+    const mark = '[data-acp-agent-icon="codex-acp"]'
     await model.locator(mark).waitFor()
     expect(await trigger.locator(mark).isVisible()).toBe(false)
     await trigger.click()
     await page.getByRole('menuitem', { name: /^Smart/ }).click()
     await expectLabel('Smart · Standard')
-    await trigger.focus()
+    await model.focus()
     await page.keyboard.press('Enter')
-    await speed.focus()
-    await page.keyboard.press('ArrowRight')
+    await speed.press('Enter')
     await choice('Fast').waitFor()
-    expect(await choice('Ultrafast').count()).toBe(0)
+    expect(await page.getByRole('menuitemradio', { name: /^Ultrafast/ }).count()).toBe(0)
     await choice('Fast').press('Enter')
     await expectLabel('Smart · Fast')
-    await expect.poll(() => trigger.evaluate((el) => el === document.activeElement)).toBe(true)
-    await host.ctx.sessionController.selectModel({ sessionId, provider, model: flash })
+    // Smart mode survives a model switch. Wait for the Host to render the new
+    // selection before inspecting the model-specific speed control.
+    const selectModel = async (id: string, label: string) => {
+      await host.ctx.sessionController.selectModel({ sessionId, provider, model: id })
+      await expect.poll(() => model.getAttribute('aria-label')).toContain('Select model, current ' + label)
+    }
+    await selectModel(flash, 'DeepSeek V4 Flash')
     await expectLabel('Smart')
     // A model without a secondary control must not bring back a hidden label and wrap the send button.
     const desktop = required(page.viewportSize())
     await page.setViewportSize({ width: 320, height: 844 })
     await trigger.locator(mark).waitFor()
-    if (direct) await card.locator('[data-dsh-acp-quota] progress').waitFor()
     await expectSameRow()
     await page.setViewportSize(desktop)
     await model.locator(mark).waitFor()
-    await trigger.click()
+    await model.click()
+    await page.getByRole('menuitem').first().waitFor()
     expect(await speed.count()).toBe(0)
     await page.keyboard.press('Escape')
-    await host.ctx.sessionController.selectModel({ sessionId, provider, model: luna })
+    await selectModel(luna, 'GPT-5.6 Luna')
     await expectLabel('Smart · Standard')
     await send('E2E_SPEED_INITIAL')
     await page.getByText('Selected speed standard', { exact: true }).first().waitFor()
     await expectLabel('Smart · Standard')
-    if (direct) await card.locator('[data-dsh-acp-quota]').waitFor()
     expect(await card.locator('[data-slot="conversation.input.permission"] button').count()).toBe(0)
     await host.ctx.settings.replace('locale', { preference: 'zh' })
-    await trigger.click()
-    await page.getByRole('menuitem', { name: 'Agent 命令', exact: true }).waitFor()
+    await model.click()
+    await speed.waitFor()
     await capture('composer-menu-zh')
     await speed.click()
     await choice('Fast').waitFor()
@@ -177,33 +170,22 @@ it('tracks model-specific speed through selection, acknowledgement, reload, rese
     await expectLabel('Smart · Fast')
     await host.ctx.settings.replace('ui-theme', { preference: 'dark' })
     await expect.poll(() => page.evaluate(() => document.documentElement.style.colorScheme)).toBe('dark')
-    await host.ctx.settings.update('dsh-acp-adapter', { expandAgentSettings: true })
-    const expanded = card.locator('[data-acp-expanded-setting="config:speed"]')
-    await expanded.waitFor()
-    await expectLabel('Smart')
-    expect(await expanded.textContent()).toBe('Fast')
-    await capture('composer-expanded-zh-dark')
-    await expanded.focus()
+    await trigger.focus()
     await page.setViewportSize({ width: 390, height: 844 })
-    await expanded.waitFor({ state: 'hidden' })
     await expectLabel('Smart · Fast')
-    await expect.poll(() => trigger.evaluate((el) => el === document.activeElement)).toBe(true)
     await trigger.locator(mark).waitFor()
     expect(await model.locator(mark).isVisible()).toBe(false)
-    expect(await trigger.getAttribute('aria-label')).toContain('Fast')
+    expect(await readSpeed()).toBe('fast')
     await expectSameRow()
     await capture('composer-390-zh-dark')
-    await trigger.click()
-    await speed.waitFor()
+    await openSpeed()
     await capture('composer-menu-390-zh-dark')
-    await speed.click()
     await choice('Standard').waitFor()
     const bounds = required(await choice('Standard').boundingBox())
     expect(bounds.x).toBeGreaterThanOrEqual(0)
     expect(bounds.x + bounds.width).toBeLessThanOrEqual(390)
     await page.keyboard.press('Escape')
     await page.keyboard.press('Escape')
-    await host.ctx.settings.update('dsh-acp-adapter', { expandAgentSettings: false })
     await host.ctx.settings.replace('locale', { preference: 'en' })
     await page.setViewportSize({ width: 1440, height: 960 })
     await main.getByRole('button', { name: 'Send message', exact: true }).waitFor()
@@ -212,7 +194,9 @@ it('tracks model-specific speed through selection, acknowledgement, reload, rese
       await setSpeed('Standard')
       const failed = page.getByRole('alert').getByText('Saving failed. Try again.', { exact: true })
       await failed.waitFor()
-      await expectLabel('Smart · Fast')
+      expect(await choice('Fast').getAttribute('aria-checked')).toBe('true')
+      await card.locator('[data-composer-input]').click()
+      await choice('Fast').waitFor({ state: 'hidden' })
       expect(await readSpeed()).toBe('fast')
       await failed.waitFor({ state: 'hidden' })
     }
@@ -225,13 +209,12 @@ it('tracks model-specific speed through selection, acknowledgement, reload, rese
     await send('E2E_SPEED_WITHDRAW')
     await expectLabel('Smart')
     expect(await readSpeed()).toBeUndefined()
-    await trigger.click()
-    await page.getByRole('menuitem', { name: /^Smart/ }).waitFor()
+    await model.click()
+    await page.getByRole('menuitem').first().waitFor()
     expect(await speed.count()).toBe(0)
     await capture('composer-withdrawn-en-dark')
     expect(errors).toEqual([])
   } finally {
-    restore?.()
     try {
       await browser?.close()
     } finally {

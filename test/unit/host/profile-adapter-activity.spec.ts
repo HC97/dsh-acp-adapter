@@ -1,18 +1,14 @@
 import { drain, ledgerFor, request, seam, user } from '../../support/profile-adapter.ts'
 import { withSessionFacts } from '../../support/session-facts.ts'
 import fs from 'node:fs'
-import { replayCodeBuddyBash } from '../../mock-agent/codebuddy-bash-replay.ts'
 import os from 'node:os'
 import path from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import type * as acp from '@agentclientprotocol/sdk'
 import { Context } from '@deepseek-ai/cordis'
 import { AcpProfileAdapter } from '../../../src/host/composition/profile-adapter.ts'
 import type { AcpProfileRuntime } from '../../../src/host/composition/profile-adapter.ts'
 import { AcpHostSettlementError } from '../../../src/runtime/session/mcp-lease.ts'
-import { AcpSessionRefreshRetryError } from '../../../src/runtime/session/session-runtime.ts'
 import type { AcpSessionRuntimeOptions } from '../../../src/runtime/session/session-runtime.ts'
 import type { AcpAgentConfig } from '../../../src/domain/session/agent-config.ts'
 import type { SessionLike } from '../../../src/domain/session/current-step-admission.ts'
@@ -20,7 +16,6 @@ import { ACP_ACTIVITY_RAW_MAX, createAcpSidecar, type AcpSidecar } from '../../.
 import type { AcpSubprocessExitFact, SubprocessSeam } from '../../../src/runtime/process/subprocess.ts'
 import type { AcpTerminalHandlers } from '../../../src/protocol/v1/types.ts'
 import { AcpClientError } from '../../../src/protocol/v1/errors.ts'
-import type { AcpHostToolControlOutcome } from '../../../src/contract/tool-control-outcome.ts'
 
 const roots: string[] = []
 const sidecars: AcpSidecar[] = []
@@ -42,13 +37,6 @@ function openTestSidecar(root: string) {
 }
 
 const profile = (): AcpAgentConfig => ({ name: 'Activity test', command: 'agent', args: [], env: {} })
-const claudeProfile = (): AcpAgentConfig => ({
-  name: 'Claude',
-  command: 'claude-agent-acp',
-  args: [],
-  env: {},
-  runtime: 'claude',
-})
 const session = (message: ReturnType<typeof user>): SessionLike =>
   withSessionFacts({
     header: { cwd: os.tmpdir() },
@@ -60,148 +48,6 @@ const session = (message: ReturnType<typeof user>): SessionLike =>
   })
 
 describe('provider activity bridge', () => {
-  it('records owned CodeBuddy security notifications once across repeated broadcasts and discards late writes after close', async () => {
-    const { sidecar } = activitySidecar('dsh-acp-codebuddy-review-')
-    const message = user('read a document')
-    let notify: NonNullable<AcpSessionRuntimeOptions['onSessionUpdate']> = () => {}
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => ({ ...profile(), command: 'codebuddy', args: ['--acp'] }),
-      seam(),
-      () => session(message),
-      ledgerFor(sidecar),
-      undefined,
-      (options) => {
-        notify = options.onSessionUpdate!
-        return {
-          acpSessionId: 'remote',
-          start: async () => {},
-          close: async () => {},
-          prompt: async (_content, onUpdate) => {
-            onUpdate({
-              sessionId: 'remote',
-              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done.' } },
-            })
-            return { stopReason: 'end_turn' }
-          },
-        }
-      },
-      sidecar,
-    )
-    const emit = (sessionId: string, toolCallId: string) => {
-      notify({ sessionId, update: { sessionUpdate: 'tool_call', toolCallId, title: 'Read' } })
-      notify({
-        sessionId,
-        update: {
-          sessionUpdate: 'tool_call_update',
-          toolCallId,
-          _meta: {
-            'codebuddy.ai': {
-              toolName: 'Read',
-              toolMetaData: {
-                securityConclusions: [
-                  {
-                    scope: 'tool_result',
-                    decision: 'deny',
-                    decidedBy: 'ai',
-                    contentPreview: 'private content',
-                    reason: 'private excerpt',
-                  },
-                ],
-              },
-            },
-          },
-        },
-      })
-    }
-    try {
-      await drain(adapter.stream(request('owned', message)))
-      emit('remote', 'first')
-      emit('remote', 'first')
-      emit('foreign', 'foreign-tool')
-      await adapter.close()
-      emit('remote', 'after-close')
-      const permissions = (await sidecar.list('owned' as never)).filter((row) => row.kind === 'permission')
-      expect(permissions.map((row) => row.data)).toEqual([
-        {
-          phase: 'codebuddy-review',
-          agentSessionId: 'remote',
-          toolCallId: 'first',
-          toolName: 'Read',
-          scope: 'tool_result',
-          decision: 'deny',
-          decidedBy: 'ai',
-        },
-      ])
-      expect(permissions[0]?.acpSessionId).toBe('remote')
-    } finally {
-      await adapter.close()
-    }
-  })
-
-  it.each([
-    ['codebuddy-code', 0, 'completed'],
-    ['codebuddy-code', 7, 'failed'],
-    ['unrelated-agent', 7, 'completed'],
-  ] as const)(
-    'projects %s Bash exit %i as %s after terminal evidence arrives',
-    async (name, exitCode, expectedStatus) => {
-      const { sidecar } = activitySidecar('dsh-acp-bash-tape-')
-      const message = user('Run the command')
-      const reached = Promise.withResolvers<void>()
-      const release = Promise.withResolvers<void>()
-      const adapter = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        () => session(message),
-        ledgerFor(sidecar),
-        undefined,
-        () => ({
-          agentInfo: { name, version: 'test' },
-          acpSessionId: 'bash-remote',
-          start: async () => {},
-          close: async () => {},
-          prompt: async (_content, onUpdate) => {
-            await replayCodeBuddyBash(
-              exitCode,
-              (update) => onUpdate({ sessionId: 'bash-remote', update }),
-              async () => {
-                reached.resolve()
-                await release.promise
-                return true
-              },
-            )
-            onUpdate({
-              sessionId: 'bash-remote',
-              update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done' } },
-            })
-            return { stopReason: 'end_turn' }
-          },
-        }),
-        sidecar,
-      )
-      try {
-        const turn = drain(adapter.stream(request('bash-session', message)))
-        await Promise.race([
-          reached.promise,
-          turn.then(() => {
-            throw new Error('Turn ended before replay gate')
-          }),
-        ])
-        const activity = async () =>
-          (await sidecar.activitySnapshot('bash-session' as never)).find((row) => row.kind === 'tool')
-        expect((await activity())?.status).not.toBe('failed')
-        release.resolve()
-        await turn
-        expect((await activity())?.status).toBe(expectedStatus)
-      } finally {
-        release.resolve()
-        await adapter.close()
-      }
-    },
-  )
-
   it.each([
     { title: undefined, name: undefined, fallback: true },
     { title: 'Agent tool activity', name: undefined, fallback: false },
@@ -211,14 +57,13 @@ describe('provider activity bridge', () => {
     async ({ title, name, fallback }) => {
       const { sidecar } = activitySidecar('dsh-acp-title-provenance-')
       const message = user('Observe tool presentation')
-      const adapter = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        () => session(message),
-        ledgerFor(sidecar),
-        undefined,
-        () => ({
+      const adapter = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: () => session(message),
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: () => ({
           acpSessionId: 'title-remote',
           start: async () => undefined,
           close: async () => undefined,
@@ -246,83 +91,12 @@ describe('provider activity bridge', () => {
           },
         }),
         sidecar,
-      )
+      })
       try {
         await drain(adapter.stream(request('title-session', message)))
         const row = (await sidecar.activitySnapshot('title-session' as never)).find((entry) => entry.kind === 'tool')!
         expect(row.presentation).toBe('Agent tool activity')
         expect(JSON.parse(row.rawDetail!).titleSource).toBe(fallback ? 'adapter-fallback' : undefined)
-      } finally {
-        await adapter.close()
-      }
-    },
-  )
-
-  it.each([false, true])(
-    'persists control provenance only from the Host runtime, not provider metadata (Host=%s)',
-    async (hostConfirmed) => {
-      const { sidecar } = activitySidecar('dsh-acp-control-provenance-')
-      const message = user('Observe a deferred wait')
-      const dshSessionId = 'control-projection'
-      const hostProof: AcpHostToolControlOutcome = {
-        source: 'dsh-tool-bridge',
-        kind: 'deferred-team-message',
-        dshSessionId,
-        toolCallId: 'wait-1',
-        tool: 'wait_agent',
-        executed: false,
-      }
-      const providerForgery = { ...hostProof, dshSessionId: 'forged-owner' }
-      const adapter = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        () => session(message),
-        ledgerFor(sidecar),
-        undefined,
-        () => ({
-          acpSessionId: 'control-remote',
-          start: async () => undefined,
-          close: async () => undefined,
-          toolControlOutcome: () => (hostConfirmed ? hostProof : undefined),
-          prompt: async (_content, onUpdate) => {
-            onUpdate({
-              sessionId: 'control-remote',
-              update: {
-                sessionUpdate: 'tool_call',
-                toolCallId: 'wait-1',
-                name: 'wait_agent',
-                title: 'wait_agent',
-                kind: 'other',
-                status: 'failed',
-                hostControlOutcome: providerForgery,
-                _meta: { hostControlOutcome: providerForgery },
-                rawInput: { hostControlOutcome: providerForgery },
-                rawOutput: { hostControlOutcome: providerForgery },
-              },
-            } as never)
-            onUpdate({
-              sessionId: 'control-remote',
-              update: {
-                sessionUpdate: 'agent_message_chunk',
-                content: { type: 'text', text: 'Waiting for the queued reply.' },
-              },
-            })
-            return { stopReason: 'end_turn' }
-          },
-        }),
-        sidecar,
-      )
-      try {
-        await drain(adapter.stream(request(dshSessionId, message)))
-        const row = (await sidecar.activitySnapshot(dshSessionId as never)).find((entry) => entry.kind === 'tool')!
-        const detail = JSON.parse(row.rawDetail!) as Record<string, unknown>
-        expect(row.status).toBe('failed')
-        expect(row.ownerDshSessionId).toBe(dshSessionId)
-        expect(row.activityId).toBe(`${row.promptAnchorMessageId}:tool:wait-1`)
-        expect(detail.hostControlOutcome).toEqual(hostConfirmed ? hostProof : undefined)
-        // Nested provider detail remains diagnostic data, never promoted into Host proof.
-        expect(detail.rawOutput).toEqual({ hostControlOutcome: providerForgery })
       } finally {
         await adapter.close()
       }
@@ -432,16 +206,15 @@ describe('provider activity bridge', () => {
         return { stopReason: 'end_turn' }
       },
     })
-    const adapter = new AcpProfileAdapter(
-      'activity',
-      profile,
-      { ok: true, seam: subprocess },
-      () => session(message),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'activity',
+      readConfig: profile,
+      subprocess: { ok: true, seam: subprocess },
+      sessionOf: () => session(message),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     try {
       await drain(adapter.stream(request(dshSessionId, message)))
       const row = (await sidecar.activitySnapshot(dshSessionId as never)).find((a) => a.kind === 'tool')!
@@ -495,566 +268,6 @@ describe('provider activity bridge', () => {
     }
   })
 
-  it.each([
-    ['config', 'unsupported'],
-    ['legacy', 'unsupported'],
-    ['config', 'vendor-update'],
-    ['legacy', 'vendor-update'],
-    ['config', 'restore-retry'],
-    ['legacy', 'restore-retry'],
-    ['config', 'new-choice'],
-    ['legacy', 'new-choice'],
-    ['config', 'user-stop'],
-    ['legacy', 'user-stop'],
-  ] as const)('handles explicitly selected %s mode after cancellation (%s)', async (modeKind, scenario) => {
-    const { sidecar } = activitySidecar(`dsh-acp-mode-refresh-${modeKind}-`)
-    const sessionId = `mode-refresh-${modeKind}`
-    const messages = [user('first'), user('cancel'), user('continue')]
-    let events = [
-      { type: 'step/start', seq: 1, data: { turn: 1, step: 0 } },
-      { type: 'user/message', seq: 2, data: messages[0]! },
-    ]
-    const live = withSessionFacts({
-      header: { cwd: os.tmpdir() },
-      inheritedEventCount: 0,
-      snapshotEvents: () => events,
-      id: sessionId,
-    })
-    const calls: string[] = []
-    const stopController = scenario === 'user-stop' ? new AbortController() : undefined
-    const stoppedPromptStarted = Promise.withResolvers<void>()
-    let mode = 'default'
-    let availableModes = [
-      { id: 'default', name: 'Default' },
-      { id: 'plan', name: 'Plan' },
-    ]
-    let closed = false
-    let refreshPending = false
-    let promptCount = 0
-    let failNextModeWrite = false
-    const runtimeFactory = (): AcpProfileRuntime => ({
-      get acpSessionId() {
-        return closed ? undefined : 'agent-mode-refresh'
-      },
-      get cancelledSessionRefreshPending() {
-        return refreshPending
-      },
-      get cancelledSessionRefreshBindingId() {
-        return 'agent-mode-refresh'
-      },
-      get isBusy() {
-        return false
-      },
-      get currentModeId() {
-        return mode
-      },
-      get modes() {
-        return {
-          currentModeId: mode,
-          availableModes,
-        }
-      },
-      get configOptions() {
-        return [
-          {
-            id: 'model',
-            name: 'Model',
-            type: 'select',
-            category: 'model',
-            currentValue: 'model-a',
-            options: [{ value: 'model-a', name: 'Model A' }],
-          },
-          ...(modeKind === 'config'
-            ? [
-                {
-                  id: 'mode',
-                  name: 'Mode',
-                  type: 'select' as const,
-                  category: 'mode',
-                  currentValue: mode,
-                  options: availableModes.map(({ id, name }) => ({ value: id, name })),
-                },
-              ]
-            : []),
-        ] satisfies readonly acp.SessionConfigOption[]
-      },
-      start: async () => {
-        calls.push('new')
-        closed = false
-      },
-      restore: async () => {
-        if (!closed && !refreshPending) return 'reused'
-        calls.push('load')
-        mode = 'default' // The Agent's session/load snapshot reset reproduces CodeBuddy behavior.
-        closed = false
-        refreshPending = false
-        return 'loaded'
-      },
-      setMode: async (id) => {
-        calls.push(`legacy:${id}`)
-        if (failNextModeWrite) {
-          failNextModeWrite = false
-          throw new Error('transient mode restore failure')
-        }
-        mode = id
-      },
-      setConfigOption: async (id, value) => {
-        if (id !== 'mode') throw new Error(`unexpected config option: ${id}`)
-        calls.push(`config:${String(value)}`)
-        if (failNextModeWrite) {
-          failNextModeWrite = false
-          throw new Error('transient mode restore failure')
-        }
-        mode = String(value)
-      },
-      prompt: async (_content, onUpdate, signal) => {
-        promptCount++
-        calls.push(`prompt:${promptCount}:${mode}`)
-        if (promptCount === 2) {
-          if (scenario === 'vendor-update') {
-            availableModes = [
-              { id: 'default', name: 'Default' },
-              { id: 'review', name: 'Review' },
-            ]
-            mode = 'review' // A newer vendor update must supersede the remembered user choice.
-          }
-          if (scenario === 'user-stop') {
-            stoppedPromptStarted.resolve()
-            if (!signal?.aborted)
-              await new Promise<void>((resolve) => signal?.addEventListener('abort', () => resolve(), { once: true }))
-          }
-          refreshPending = true
-          return { stopReason: 'cancelled' }
-        }
-        onUpdate({
-          sessionId: 'agent-mode-refresh',
-          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } },
-        })
-        return { stopReason: 'end_turn' }
-      },
-      retireCancelledSession: async () => {
-        calls.push('retire')
-        closed = true
-      },
-      close: async () => undefined,
-    })
-    const adapter = new AcpProfileAdapter(
-      'mode-refresh',
-      () => ({ ...profile(), runtime: 'codebuddy' }),
-      seam(),
-      () => live,
-      ledgerFor(sidecar),
-      undefined,
-      runtimeFactory,
-      sidecar,
-    )
-    const requestFor = (message: ReturnType<typeof user>, signal?: AbortSignal) =>
-      markAgentLoopRequest({
-        ...request(sessionId, message),
-        provider: 'acp-mode-refresh',
-        ...(signal === undefined ? {} : { signal }),
-      })
-    try {
-      await drain(adapter.stream(requestFor(messages[0]!)))
-      await adapter.setAgentSessionOption(
-        sessionId,
-        modeKind === 'legacy' ? { kind: 'mode', id: 'plan' } : { kind: 'config', id: 'mode', value: 'plan' },
-      )
-      events = [
-        ...events,
-        { type: 'step/start', seq: 3, data: { turn: 2, step: 0 } },
-        { type: 'user/message', seq: 4, data: messages[1]! },
-      ]
-      if (scenario === 'user-stop') {
-        const stopped = drain(adapter.stream(requestFor(messages[1]!, stopController!.signal)))
-        await stoppedPromptStarted.promise
-        stopController!.abort()
-        await stopped
-      } else {
-        await drain(adapter.stream(requestFor(messages[1]!)))
-      }
-      const nextTurn = [
-        ...events,
-        { type: 'step/start', seq: 5, data: { turn: 3, step: 0 } },
-        { type: 'user/message', seq: 6, data: messages[2]! },
-      ]
-      availableModes =
-        scenario === 'restore-retry' || scenario === 'new-choice' || scenario === 'user-stop'
-          ? [
-              { id: 'default', name: 'Default' },
-              { id: 'plan', name: 'Plan' },
-              { id: 'review', name: 'Review' },
-            ]
-          : [
-              { id: 'default', name: 'Default' },
-              { id: 'review', name: 'Review' },
-            ]
-      events = nextTurn
-      if (scenario === 'vendor-update') {
-        await drain(adapter.stream(requestFor(messages[2]!)))
-        expect(promptCount).toBe(3)
-        expect(calls).toEqual([
-          'new',
-          'prompt:1:default',
-          ...(modeKind === 'legacy' ? ['legacy:plan'] : ['config:plan']),
-          'prompt:2:plan',
-          'retire',
-          'load',
-          'prompt:3:default',
-        ])
-      } else if (scenario === 'unsupported') {
-        await expect(drain(adapter.stream(requestFor(messages[2]!)))).rejects.toMatchObject({
-          code: 'ACP_CONFIG_UNSUPPORTED',
-        })
-        expect(promptCount).toBe(2)
-        await adapter.setAgentSessionOption(
-          sessionId,
-          modeKind === 'legacy' ? { kind: 'mode', id: 'review' } : { kind: 'config', id: 'mode', value: 'review' },
-        )
-        await drain(adapter.stream(requestFor(messages[2]!)))
-        expect(promptCount).toBe(3)
-        expect(calls).toEqual([
-          'new',
-          'prompt:1:default',
-          ...(modeKind === 'legacy' ? ['legacy:plan'] : ['config:plan']),
-          'prompt:2:plan',
-          'retire',
-          'load',
-          ...(modeKind === 'legacy' ? ['legacy:review'] : ['config:review']),
-          'prompt:3:review',
-        ])
-      } else if (scenario === 'restore-retry' || scenario === 'new-choice') {
-        failNextModeWrite = true
-        await expect(drain(adapter.stream(requestFor(messages[2]!)))).rejects.toMatchObject({
-          code: 'ACP_CONFIG_SYNC_FAILED',
-        })
-        expect(promptCount).toBe(2)
-        if (scenario === 'new-choice') {
-          await adapter.setAgentSessionOption(
-            sessionId,
-            modeKind === 'legacy' ? { kind: 'mode', id: 'review' } : { kind: 'config', id: 'mode', value: 'review' },
-          )
-        }
-        await drain(adapter.stream(requestFor(messages[2]!)))
-        expect(promptCount).toBe(3)
-        expect(calls).toEqual([
-          'new',
-          'prompt:1:default',
-          ...(modeKind === 'legacy' ? ['legacy:plan'] : ['config:plan']),
-          'prompt:2:plan',
-          'retire',
-          'load',
-          ...(modeKind === 'legacy'
-            ? scenario === 'new-choice'
-              ? ['legacy:plan']
-              : ['legacy:plan', 'legacy:plan']
-            : scenario === 'new-choice'
-              ? ['config:plan']
-              : ['config:plan', 'config:plan']),
-          ...(scenario === 'new-choice'
-            ? [modeKind === 'legacy' ? 'legacy:review' : 'config:review', 'prompt:3:review']
-            : ['prompt:3:plan']),
-        ])
-      } else {
-        await drain(adapter.stream(requestFor(messages[2]!)))
-        expect(promptCount).toBe(3)
-        expect(calls).toEqual([
-          'new',
-          'prompt:1:default',
-          ...(modeKind === 'legacy' ? ['legacy:plan'] : ['config:plan']),
-          'prompt:2:plan',
-          'retire',
-          'load',
-          ...(modeKind === 'legacy' ? ['legacy:plan'] : ['config:plan']),
-          'prompt:3:plan',
-        ])
-      }
-    } finally {
-      await adapter.close()
-    }
-  })
-
-  it('keeps CodeBuddy controls after retiring a cancelled runtime and restores the same binding only on write', async () => {
-    const { sidecar } = activitySidecar('dsh-acp-codebuddy-controls-refresh-')
-    const sessionId = 'codebuddy-controls-refresh'
-    const firstMessage = user('continue the existing CodeBuddy session')
-    const nextMessage = user('continue after changing the mode')
-    const finalMessage = user('continue after the second mode change')
-    let events = [
-      { type: 'step/start', seq: 1, data: { turn: 1, step: 0 } },
-      { type: 'user/message', seq: 2, data: firstMessage },
-    ]
-    const live = withSessionFacts({
-      header: { cwd: os.tmpdir() },
-      inheritedEventCount: 0,
-      snapshotEvents: () => events,
-      id: sessionId,
-    })
-    const calls: string[] = []
-    let closed = false
-    let refreshPending = false
-    let promptCount = 0
-    let mode = 'plan'
-    let bindingId = 'agent-codebuddy-controls'
-    const restoreEntered = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
-    const finishRestore = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
-    let restoreCount = 0
-    const runtimeFactory = (): AcpProfileRuntime => ({
-      get acpSessionId() {
-        return closed ? undefined : 'agent-codebuddy-controls'
-      },
-      get cancelledSessionRefreshPending() {
-        return refreshPending
-      },
-      get cancelledSessionRefreshBindingId() {
-        return bindingId
-      },
-      get isBusy() {
-        return false
-      },
-      get modes() {
-        return {
-          currentModeId: mode,
-          availableModes: [
-            { id: 'plan', name: 'Plan' },
-            { id: 'review', name: 'Review' },
-          ],
-        }
-      },
-      get currentModeId() {
-        return mode
-      },
-      get configOptions() {
-        return [
-          {
-            id: 'model',
-            name: 'Model',
-            type: 'select',
-            category: 'model',
-            currentValue: 'model-a',
-            options: [{ value: 'model-a', name: 'Model A' }],
-          },
-          {
-            id: 'mode',
-            name: 'Mode',
-            type: 'select',
-            category: 'mode',
-            currentValue: mode,
-            options: [
-              { value: 'plan', name: 'Plan' },
-              { value: 'review', name: 'Review' },
-            ],
-          },
-        ] satisfies readonly acp.SessionConfigOption[]
-      },
-      start: async () => {
-        calls.push('new')
-        closed = false
-      },
-      restore: async (binding) => {
-        if (!closed && !refreshPending) return 'reused'
-        const index = restoreCount++
-        calls.push(`restore:${binding.agentSessionId}`)
-        restoreEntered[index]?.resolve()
-        await finishRestore[index]?.promise
-        closed = false
-        refreshPending = false
-        return 'loaded'
-      },
-      setMode: async (value) => {
-        if (closed) throw new Error('cannot write to the retired CodeBuddy process')
-        calls.push(`mode:${value}`)
-        mode = value
-      },
-      setConfigOption: async (id, value) => {
-        if (closed) throw new Error('cannot write to the retired CodeBuddy process')
-        if (id !== 'mode') throw new Error(`unexpected option ${id}`)
-        calls.push(`mode:${String(value)}`)
-        mode = String(value)
-      },
-      prompt: async (_content, onUpdate) => {
-        promptCount += 1
-        calls.push(`prompt:${promptCount}`)
-        if (promptCount <= 2) {
-          refreshPending = true
-          return { stopReason: 'cancelled' }
-        }
-        onUpdate({
-          sessionId: 'agent-codebuddy-controls',
-          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'continued' } },
-        })
-        return { stopReason: 'end_turn' }
-      },
-      retireCancelledSession: async () => {
-        calls.push('retire')
-        closed = true
-      },
-      close: async () => undefined,
-    })
-    const adapter = new AcpProfileAdapter(
-      'codebuddy-controls',
-      () => ({ ...profile(), runtime: 'codebuddy' }),
-      seam(),
-      () => live,
-      ledgerFor(sidecar),
-      undefined,
-      runtimeFactory,
-      sidecar,
-    )
-    const requestFor = (message: ReturnType<typeof user>) =>
-      markAgentLoopRequest({ ...request(sessionId, message), provider: 'acp-codebuddy-controls' })
-    try {
-      await drain(adapter.stream(requestFor(firstMessage)))
-      expect(calls).toEqual(['new', 'prompt:1', 'retire'])
-
-      const snapshot = await adapter.agentSessionSnapshot(sessionId)
-      expect(snapshot).toMatchObject({
-        currentModeId: 'plan',
-        modes: [{ id: 'plan' }, { id: 'review' }],
-        freshness: 'live',
-        editable: true,
-      })
-      expect(calls).toEqual(['new', 'prompt:1', 'retire']) // A read neither reconnects nor sends input.
-
-      bindingId = 'wrong-session'
-      await expect(adapter.setAgentSessionOption(sessionId, { kind: 'mode', id: 'review' })).rejects.toMatchObject({
-        code: 'ACP_BINDING_UNAVAILABLE',
-      })
-      expect(calls).toEqual(['new', 'prompt:1', 'retire'])
-      bindingId = 'agent-codebuddy-controls'
-
-      await sidecar.writeRecoveryState({
-        dshSessionId: sessionId,
-        kind: 'outcome-unknown',
-        detail: 'test recovery gate',
-        updatedAt: Date.now(),
-      })
-      await expect(adapter.setAgentSessionOption(sessionId, { kind: 'mode', id: 'review' })).rejects.toMatchObject({
-        code: 'ACP_RECOVERY_REQUIRED',
-      })
-      expect(calls).toEqual(['new', 'prompt:1', 'retire'])
-      await sidecar.writeRecoveryState({ dshSessionId: sessionId, kind: 'healthy', updatedAt: Date.now() + 1 })
-
-      const changeMode = adapter.setTeamMemberMode(sessionId, 'review')
-      await restoreEntered[0]!.promise
-      const concurrentModeChange = adapter.setTeamMemberMode(sessionId, 'plan')
-      finishRestore[0]!.resolve()
-      await Promise.all([changeMode, concurrentModeChange])
-      expect(calls).toEqual([
-        'new',
-        'prompt:1',
-        'retire',
-        'restore:agent-codebuddy-controls',
-        'mode:review',
-        'mode:plan',
-      ])
-      expect(promptCount).toBe(1)
-
-      events = [
-        ...events,
-        { type: 'step/start', seq: 3, data: { turn: 2, step: 0 } },
-        { type: 'user/message', seq: 4, data: nextMessage },
-      ]
-      await drain(adapter.stream(requestFor(nextMessage)))
-      expect(promptCount).toBe(2)
-      expect(calls.at(-1)).toBe('retire')
-
-      const secondModeChange = adapter.setTeamMemberMode(sessionId, 'review')
-      await restoreEntered[1]!.promise
-      events = [
-        ...events,
-        { type: 'step/start', seq: 5, data: { turn: 3, step: 0 } },
-        { type: 'user/message', seq: 6, data: finalMessage },
-      ]
-      const finalPrompt = drain(adapter.stream(requestFor(finalMessage)))
-      expect(promptCount).toBe(2)
-      finishRestore[1]!.resolve()
-      await secondModeChange
-      await finalPrompt
-      expect(calls).toEqual([
-        'new',
-        'prompt:1',
-        'retire',
-        'restore:agent-codebuddy-controls',
-        'mode:review',
-        'mode:plan',
-        'prompt:2',
-        'retire',
-        'restore:agent-codebuddy-controls',
-        'mode:review',
-        'prompt:3',
-      ])
-      expect(promptCount).toBe(3)
-    } finally {
-      finishRestore[0]!.resolve()
-      finishRestore[1]!.resolve()
-      await adapter.close()
-    }
-  })
-
-  it.each(['peer', 'user'] as const)(
-    'keeps a first-turn refusal in its own journal only for a delivered refusal (%s cancellation)',
-    async (source) => {
-      const { sidecar } = activitySidecar('dsh-acp-remote-decline-')
-      const sessionId = 'first-review'
-      const message = user('Only inspect the document')
-      const owner = {}
-      const viewer = Object.assign(session(message), { identity: owner })
-      const signal = new AbortController()
-      const decline = {
-        requestId: 'request-1',
-        toolCallId: 'edit-1',
-        operation: 'edit' as const,
-        detail: { paths: ['docs/README.md'] },
-        reason: 'The document is read-only.',
-        alternative: 'Read the document without changing it.',
-      }
-      const runtime: AcpProfileRuntime = {
-        acpSessionId: 'remote-review-thread',
-        start: async () => undefined,
-        prompt: async (_content, _update, _signal, _report, _conclusion, _result, options) => {
-          if (source === 'user') signal.abort()
-          else options?.onReviewReply?.({ ...decline, judgment: 'not_high', scope: 'conflicts', reply: 'reject_once' })
-          return { stopReason: 'cancelled' }
-        },
-        close: async () => {},
-      }
-      const adapter = new AcpProfileAdapter(
-        'test',
-        profile,
-        { ok: true, seam: { localExecution: true } as SubprocessSeam },
-        (id) => (id === sessionId ? viewer : undefined),
-        ledgerFor(sidecar),
-        undefined,
-        () => runtime,
-        sidecar,
-      )
-      adapter.configureApprovalReview(true, '')
-      await drain(adapter.stream(markAgentLoopRequest({ ...request(sessionId, message), signal: signal.signal })))
-      await adapter.disposeSession({ id: sessionId, identity: owner })
-      const rows = await sidecar.activitySnapshot(sessionId as never)
-      if (source === 'user') expect(rows).toHaveLength(0)
-      else {
-        expect(rows).toHaveLength(1)
-        expect(rows[0]).toMatchObject({
-          kind: 'review-decision',
-          dshSessionId: sessionId,
-          presentation: 'reject_once',
-          rawDetail: JSON.stringify({
-            judgment: 'not_high',
-            scope: 'conflicts',
-            operation: decline.operation,
-            detail: decline.detail,
-            reason: decline.reason,
-            alternative: decline.alternative,
-          }),
-        })
-        expect(await sidecar.activitySnapshot('different' as never)).toHaveLength(0)
-      }
-      await adapter.close()
-    },
-  )
-
   it.each(['end_turn', 'refusal', 'max_tokens', 'max_turn_requests', 'cancelled'] as const)(
     'keeps a tool without a reported terminal state unfinished after %s',
     async (stopReason) => {
@@ -1090,16 +303,15 @@ describe('provider activity bridge', () => {
           close: async () => undefined,
         }
       }
-      const adapter = new AcpProfileAdapter(
-        'unfinished-tool',
-        profile,
-        seam(),
-        (id) => sessions.get(id),
-        ledgerFor(sidecar),
-        undefined,
+      const adapter = new AcpProfileAdapter({
+        profileId: 'unfinished-tool',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: (id) => sessions.get(id),
+        ledgerStore: ledgerFor(sidecar),
         runtimeFactory,
         sidecar,
-      )
+      })
       for await (const _chunk of adapter.stream(request(sessionId, message))) {
         /* drain the response and persist its activity state */
       }
@@ -1149,16 +361,15 @@ describe('provider activity bridge', () => {
           return { stopReason: 'cancelled' } as never
         },
       })
-      const adapter = new AcpProfileAdapter(
-        'stop-unconfirmed',
-        profile,
-        seam(),
-        () => session(message),
-        ledgerFor(sidecar),
-        undefined,
+      const adapter = new AcpProfileAdapter({
+        profileId: 'stop-unconfirmed',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: () => session(message),
+        ledgerStore: ledgerFor(sidecar),
         runtimeFactory,
         sidecar,
-      )
+      })
       try {
         const pending = drain(adapter.stream({ ...request(sessionId, message), signal: controller.signal }))
         const settled = pending.then(
@@ -1223,16 +434,15 @@ describe('provider activity bridge', () => {
         close: async () => undefined,
       }
     }
-    const adapter = new AcpProfileAdapter(
-      'unfinished-next-request',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'unfinished-next-request',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     for await (const _chunk of adapter.stream(request(sessionId, firstMessage))) {
       /* drain first response */
     }
@@ -1339,16 +549,15 @@ describe('provider activity bridge', () => {
         close: async () => undefined,
       }
     }
-    const adapter = new AcpProfileAdapter(
-      'response-projection-failure',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'response-projection-failure',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     await expect(async () => {
       for await (const _chunk of adapter.stream(request(sessionId, firstMessage))) {
         /* drain the confirmed response */
@@ -1427,26 +636,18 @@ describe('provider activity bridge', () => {
       restore: async () => 'reused' as const,
       close: async () => undefined,
     })
-    instance = new AcpProfileAdapter(
-      'projection-stop-settlement',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledger,
-      undefined,
+    instance = new AcpProfileAdapter({
+      profileId: 'projection-stop-settlement',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledger,
       runtimeFactory,
       sidecar,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      (id) => {
+      controlsChanged: (id) => {
         if (instance.localSettlementStatus(id) === 'storage-error') resolveStorageError()
       },
-    )
+    })
 
     await expect(async () => {
       for await (const _chunk of instance.stream({ ...request(sessionId, firstMessage), signal: controller.signal })) {
@@ -1498,18 +699,16 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'activity',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
-      runtimeFactory as never,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'activity',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
+      runtimeFactory: runtimeFactory as never,
       sidecar,
-      undefined,
-      () => ({ userQuestions: {} as never, getAgent: () => stockAgent }),
-    )
+      resolveQuestions: () => ({ userQuestions: {} as never, getAgent: () => stockAgent }),
+    })
     for await (const _chunk of adapter.stream(request('command-session', message))) {
       /* drain */
     }
@@ -1581,17 +780,16 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'native-image',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'native-image',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-      attachments as never,
-    )
+      attachments: attachments as never,
+    })
     const chunks: unknown[] = []
     for await (const chunk of adapter.stream(request('native-image-session', message))) chunks.push(chunk)
     expect(chunks).toEqual(
@@ -1697,17 +895,16 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'nontext',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'nontext',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-      attachments as never,
-    )
+      attachments: attachments as never,
+    })
     const chunks: unknown[] = []
     for await (const chunk of adapter.stream(request('nontext-session', message))) chunks.push(chunk)
     const visible = chunks
@@ -1729,208 +926,6 @@ describe('provider activity bridge', () => {
     const finish = chunks.find((chunk) => (chunk as { type?: string }).type === 'finish') as
       { reason?: { kind?: string; failure?: { code?: string } } } | undefined
     expect(finish?.reason).toEqual({ kind: 'stop' })
-  })
-
-  it('projects visible fallbacks for a non-text Claude native child without leaking them into the root answer', async () => {
-    const { sidecar } = activitySidecar('dsh-acp-claude-child-')
-    const message = user('delegate this work')
-    const sessions = new Map<string, SessionLike>([['claude-root', session(message)]])
-    const projected: unknown[] = []
-    const runtimeFactory = (): AcpProfileRuntime => ({
-      acpSessionId: 'claude-agent-root',
-      agentInfo: { name: 'claude-agent-acp', version: '1' },
-      agentCapabilities: {},
-      protocolVersion: 1,
-      start: async () => undefined,
-      prompt: async (_content, onUpdate) => {
-        onUpdate({
-          sessionId: 'claude-agent-root',
-          update: {
-            sessionUpdate: 'subagent_spawned',
-            subagentSessionId: 'claude-agent-child',
-            name: 'Research',
-            task: 'Inspect source',
-            capabilities: {},
-          },
-        } as never)
-        onUpdate({
-          sessionId: 'claude-agent-child',
-          update: {
-            sessionUpdate: 'agent_message_chunk',
-            content: { type: 'image', mimeType: 'image/png', data: 'AQ==' },
-          },
-        } as never)
-        onUpdate({
-          sessionId: 'claude-agent-child',
-          update: {
-            sessionUpdate: 'agent_message_chunk',
-            content: { type: 'audio', mimeType: 'audio/wav', data: 'SECRET_AUDIO' },
-          },
-        } as never)
-        onUpdate({
-          sessionId: 'claude-agent-child',
-          update: {
-            sessionUpdate: 'agent_message_chunk',
-            content: { type: 'resource_link', name: 'report', uri: 'https://example.test/child?token=secret' },
-          },
-        } as never)
-        onUpdate({
-          sessionId: 'claude-agent-child',
-          update: {
-            sessionUpdate: 'agent_message_chunk',
-            content: {
-              type: 'resource',
-              resource: { uri: 'memory://notes', mimeType: 'text/plain', text: 'child embedded text' },
-            },
-          },
-        } as never)
-        onUpdate({
-          sessionId: 'claude-agent-root',
-          update: {
-            sessionUpdate: 'subagent_state_update',
-            subagentSessionId: 'claude-agent-child',
-            state: 'completed',
-          },
-        } as never)
-        onUpdate({
-          sessionId: 'claude-agent-root',
-          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'root-visible result' } },
-        } as never)
-        return { stopReason: 'end_turn' } as never
-      },
-      close: async () => undefined,
-    })
-    const adapter = new AcpProfileAdapter(
-      'claude',
-      claudeProfile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
-      runtimeFactory,
-      sidecar,
-      undefined,
-      undefined,
-      async (operation) => {
-        await operation(async (observation) => {
-          projected.push(observation)
-          return 'projected-child-session'
-        })
-      },
-    )
-    const chunks: unknown[] = []
-    for await (const chunk of adapter.stream(
-      markAgentLoopRequest({
-        provider: 'acp-claude',
-        model: 'claude-model',
-        sessionId: 'claude-root' as never,
-        messages: [message],
-      }),
-    ))
-      chunks.push(chunk)
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(chunks).toContainEqual({ type: 'text-delta', index: 0, text: 'root-visible result' })
-    const rootText = chunks
-      .flatMap((chunk) =>
-        typeof chunk === 'object' && chunk !== null && (chunk as { type?: unknown }).type === 'text-delta'
-          ? [String((chunk as { text?: unknown }).text ?? '')]
-          : [],
-      )
-      .join('')
-    expect(rootText).toBe('root-visible result')
-    expect(projected).toHaveLength(1)
-    expect(projected[0]).toMatchObject({
-      vendorDelegationKey: 'claude-agent-child',
-      task: { text: 'Inspect source' },
-      result: { completeness: 'final-output' },
-      projectionEligible: true,
-    })
-    const projectedText = (projected[0] as { result: { text: string } }).result.text
-    expect(projectedText).toContain('ACP image (image/png)')
-    expect(projectedText).toContain('ACP audio (audio/wav)')
-    expect(projectedText).toContain('ACP resource: report')
-    expect(projectedText).toContain('ACP embedded text resource (text/plain)')
-    expect(projectedText).toContain('child embedded text')
-    expect(projectedText).not.toContain('AQ==')
-    expect(projectedText).not.toContain('SECRET_AUDIO')
-    expect(projectedText).not.toContain('token=secret')
-  })
-
-  it.each([
-    'verified',
-    'verified-edit',
-    'verified-write',
-    'other-runtime',
-    'other-agent',
-    'missing-tool-identity',
-    'other-tool',
-    'conflicting-tool-name',
-    'conflicting-tool-kind',
-  ])('marks Claude display provenance only for %s producer', async (producer) => {
-    const { sidecar } = activitySidecar('dsh-acp-claude-presentation-')
-    const message = user('inspect')
-    const tool = producer === 'verified-edit' ? 'Edit' : producer === 'verified-write' ? 'Write' : 'Bash'
-    const output = tool === 'Bash' ? 'exact output\n' : '<tool_use_error>File operation failed.</tool_use_error>'
-    const wrapped = tool === 'Bash' ? `\`\`\`console\n${output.trimEnd()}\n\`\`\`` : `\`\`\`\n${output}\n\`\`\``
-    const runtimeFactory = (): AcpProfileRuntime => ({
-      acpSessionId: 'claude-presentation',
-      agentInfo: {
-        name: producer === 'other-agent' ? 'other-agent' : '@agentclientprotocol/claude-agent-acp',
-        version: '0.70.0',
-      },
-      agentCapabilities: {},
-      protocolVersion: 1,
-      start: async () => {},
-      close: async () => {},
-      prompt: async (_content, onUpdate) => {
-        onUpdate({
-          sessionId: 'claude-presentation',
-          update: {
-            sessionUpdate: 'tool_call',
-            toolCallId: 'bash-output',
-            title: tool === 'Bash' ? 'printf output' : `${tool} src/records.mjs`,
-            kind: producer === 'conflicting-tool-kind' ? 'read' : tool === 'Bash' ? 'execute' : 'edit',
-            ...(producer === 'conflicting-tool-name' ? { name: 'DifferentTool' } : {}),
-            status: tool === 'Bash' ? 'completed' : 'failed',
-            rawInput: tool === 'Bash' ? { command: 'printf output' } : { file_path: '/workspace/src/records.mjs' },
-            rawOutput: output,
-            content: [{ type: 'content', content: { type: 'text', text: wrapped } }],
-            _meta:
-              producer === 'missing-tool-identity'
-                ? {}
-                : { claudeCode: { toolName: producer === 'other-tool' ? 'Unknown' : tool } },
-            toolSource: 'claude:Bash',
-          },
-        } as never)
-        onUpdate({
-          sessionId: 'claude-presentation',
-          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } },
-        } as never)
-        return { stopReason: 'end_turn' }
-      },
-    })
-    const adapter = new AcpProfileAdapter(
-      'activity',
-      producer === 'other-runtime' ? profile : claudeProfile,
-      seam(),
-      () => session(message),
-      ledgerFor(sidecar),
-      undefined,
-      runtimeFactory,
-      sidecar,
-    )
-    try {
-      await drain(adapter.stream(request('claude-presentation', message)))
-      const activity = (await sidecar.activitySnapshot('claude-presentation' as never)).find(
-        (item) => item.kind === 'tool',
-      )!
-      const detail = JSON.parse(activity.rawDetail!)
-      expect(detail.toolSource).toBe(producer.startsWith('verified') ? `claude:${tool}` : undefined)
-      expect(detail.rawOutput).toBe(output)
-      expect(detail.content[0].content.text).toBe(wrapped)
-    } finally {
-      await adapter.close()
-    }
   })
 
   it('journals ACP tool/content updates without creating DSH tool chunks', async () => {
@@ -2000,16 +995,15 @@ describe('provider activity bridge', () => {
         close: async () => undefined,
       }
     }
-    const adapter = new AcpProfileAdapter(
-      'activity',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'activity',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     const chunks: unknown[] = []
     for await (const chunk of adapter.stream(request('session-1', message))) chunks.push(chunk)
     const activities = await sidecar.activitySnapshot('session-1' as never)
@@ -2090,16 +1084,15 @@ describe('provider activity bridge', () => {
         },
         close: async () => undefined,
       })
-      const adapter = new AcpProfileAdapter(
-        'activity',
-        profile,
-        seam(),
-        (id) => sessions.get(id),
-        ledgerFor(sidecar),
-        undefined,
+      const adapter = new AcpProfileAdapter({
+        profileId: 'activity',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: (id) => sessions.get(id),
+        ledgerStore: ledgerFor(sidecar),
         runtimeFactory,
         sidecar,
-      )
+      })
       try {
         await drain(adapter.stream(request('content-identity-session', message)))
         const activities = await sidecar.activitySnapshot('content-identity-session' as never)
@@ -2129,162 +1122,6 @@ describe('provider activity bridge', () => {
       }
     },
   )
-
-  it('shows Devin external child identity on its source tool row while the child is held', async () => {
-    const { sidecar } = activitySidecar('dsh-acp-live-external-child-')
-    const message = user('delegate this work')
-    const sessions = new Map<string, SessionLike>([['external-live-session', session(message)]])
-    const childStarted = Promise.withResolvers<void>()
-    const holdChild = Promise.withResolvers<void>()
-    const projected = vi.fn(async () => 'must-not-be-created-while-running')
-    const runtimeFactory = (): AcpProfileRuntime => ({
-      acpSessionId: 'devin-agent-session',
-      start: async () => undefined,
-      prompt: async (_content, onUpdate) => {
-        onUpdate({
-          sessionId: 'devin-agent-session',
-          update: {
-            sessionUpdate: 'tool_call',
-            toolCallId: 'external-call-1',
-            title: 'Inspect fixture',
-            name: 'tool"\\\u0000'.repeat(1_000),
-            kind: 'kind"\\\u0000'.repeat(1_000),
-            status: 'in_progress',
-            rawInput: { prompt: 'P'.repeat(4_096) },
-            _meta: {
-              'cognition.ai/subagent_started': {
-                agentId: 'external-child-1',
-                title: 'Research files',
-                task: 'Inspect the fixture source',
-              },
-            },
-          },
-        } as never)
-        for (let index = 2; index <= 64; index++) {
-          onUpdate({
-            sessionId: 'devin-agent-session',
-            update: {
-              sessionUpdate: 'tool_call_update',
-              toolCallId: 'external-call-1',
-              status: 'in_progress',
-              _meta: {
-                'cognition.ai/subagent_started': {
-                  agentId: `external-child-${index}`,
-                  title: '"\\\u0000'.repeat(400),
-                  task: 'A duplicated task that should remain only in terminal projection data',
-                },
-              },
-            },
-          } as never)
-        }
-        childStarted.resolve()
-        await holdChild.promise
-        onUpdate({
-          sessionId: 'devin-agent-session',
-          update: {
-            sessionUpdate: 'tool_call_update',
-            toolCallId: 'external-call-1',
-            status: 'completed',
-            rawOutput: 'O'.repeat(4_096),
-          },
-        } as never)
-        onUpdate({
-          sessionId: 'devin-agent-session',
-          update: {
-            sessionUpdate: 'usage_update',
-            toolCallId: 'external-call-1',
-            _meta: {
-              'cognition.ai/subagent_completed': {
-                agentId: 'external-child-1',
-                summary: 'Inspection complete',
-                success: true,
-              },
-            },
-          },
-        } as never)
-        onUpdate({
-          sessionId: 'devin-agent-session',
-          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } },
-        } as never)
-        return { stopReason: 'end_turn' } as never
-      },
-      close: async () => undefined,
-    })
-    const adapter = new AcpProfileAdapter(
-      'devin',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
-      runtimeFactory,
-      sidecar,
-      undefined,
-      undefined,
-      projected as never,
-    )
-    const drain = (async () => {
-      for await (const _chunk of adapter.stream(request('external-live-session', message))) {
-        /* drain until the held child is released */
-      }
-    })()
-    await childStarted.promise
-    let running = (await sidecar.activitySnapshot('external-live-session' as never)).find((activity) =>
-      activity.activityId.endsWith(':tool:external-call-1'),
-    )
-    for (let attempt = 0; running === undefined && attempt < 20; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 5))
-      running = (await sidecar.activitySnapshot('external-live-session' as never)).find((activity) =>
-        activity.activityId.endsWith(':tool:external-call-1'),
-      )
-    }
-    expect(running).toMatchObject({
-      status: 'running',
-      presentation: 'Inspect fixture',
-    })
-    expect(running?.activityId).toContain(':tool:external-call-1')
-    const runningDetail = JSON.parse(running!.rawDetail!) as { externalDelegations?: unknown[] }
-    expect(runningDetail.externalDelegations).toHaveLength(64)
-    expect(runningDetail.externalDelegations?.[0]).toMatchObject({ label: 'Research files', status: 'running' })
-    expect(runningDetail).not.toHaveProperty('task')
-    expect(runningDetail).toHaveProperty('detailsOmitted', true)
-    expect(running!.rawDetail!.length).toBeLessThan(16_384)
-    expect(
-      runningDetail.externalDelegations?.every(
-        (fact) =>
-          Object.keys(fact as object)
-            .sort()
-            .join(',') === 'label,status',
-      ),
-    ).toBe(true)
-    expect(projected).not.toHaveBeenCalled()
-
-    holdChild.resolve()
-    await drain
-    const completed = (await sidecar.activitySnapshot('external-live-session' as never)).find((activity) =>
-      activity.activityId.endsWith(':tool:external-call-1'),
-    )
-    expect(completed).toMatchObject({ status: 'completed' })
-    expect(completed?.rawDetail?.length).toBeLessThan(16_384)
-    const completedDetail = JSON.parse(completed!.rawDetail!) as {
-      externalDelegations?: { status?: string }[]
-      toolName?: string
-      toolKind?: string
-      detailsOmitted?: boolean
-    }
-    expect(completedDetail.externalDelegations).toHaveLength(64)
-    expect(completedDetail.externalDelegations?.[0]?.status).toBe('completed')
-    expect(completedDetail.externalDelegations?.slice(1).every((fact) => fact.status === 'unfinished')).toBe(true)
-    expect(completedDetail).toHaveProperty('detailsOmitted', true)
-    expect(completedDetail.toolName).toBeDefined()
-    expect(completedDetail.toolName!.length).toBeLessThanOrEqual(96)
-    expect(completedDetail.toolKind).toBeDefined()
-    expect(completedDetail.toolKind!.length).toBeLessThanOrEqual(32)
-    expect(completedDetail).not.toHaveProperty('rawInput')
-    expect(completedDetail).not.toHaveProperty('rawOutput')
-    expect(projected).toHaveBeenCalledOnce()
-    await adapter.close()
-  })
 
   it('settles replaced tool details after their queued first update', async () => {
     const { sidecar } = activitySidecar('dsh-acp-detail-order-')
@@ -2317,16 +1154,15 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'activity',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'activity',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     for await (const _chunk of adapter.stream(request('session-details', message))) {
       /* consume */
     }
@@ -2359,16 +1195,15 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'activity',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'activity',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     const chunks: unknown[] = []
     for await (const chunk of adapter.stream(request('session-2', message))) chunks.push(chunk)
     expect(
@@ -2409,16 +1244,15 @@ describe('provider activity bridge', () => {
       close,
     })
     const makeAdapter = (durableSidecar: AcpSidecar) =>
-      new AcpProfileAdapter(
-        'partial-response',
-        profile,
-        seam(),
-        (id) => sessions.get(id),
-        ledgerFor(durableSidecar),
-        undefined,
+      new AcpProfileAdapter({
+        profileId: 'partial-response',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: (id) => sessions.get(id),
+        ledgerStore: ledgerFor(durableSidecar),
         runtimeFactory,
-        durableSidecar,
-      )
+        sidecar: durableSidecar,
+      })
     const adapter = makeAdapter(sidecar)
     try {
       const chunks: unknown[] = []
@@ -2474,14 +1308,13 @@ describe('provider activity bridge', () => {
     const sessionId = 'confirmed-terminal'
     const message = user('Continue the background task.')
     const beginDispatch = vi.spyOn(sidecar, 'beginDispatch')
-    const adapter = new AcpProfileAdapter(
-      'confirmed',
-      profile,
-      seam(),
-      () => session(message),
-      ledgerFor(sidecar),
-      undefined,
-      () => ({
+    const adapter = new AcpProfileAdapter({
+      profileId: 'confirmed',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: () => session(message),
+      ledgerStore: ledgerFor(sidecar),
+      runtimeFactory: () => ({
         acpSessionId: 'agent-confirmed-terminal',
         agentInfo: { name: 'scripted', version: 'test' },
         start: async () => undefined,
@@ -2495,7 +1328,7 @@ describe('provider activity bridge', () => {
         close: async () => undefined,
       }),
       sidecar,
-    )
+    })
     try {
       const chunks: unknown[] = []
       for await (const chunk of adapter.stream(request(sessionId, message))) chunks.push(chunk)
@@ -2531,16 +1364,15 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'reasoning-only',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'reasoning-only',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     const chunks: unknown[] = []
     for await (const chunk of adapter.stream(request('session-reasoning-only', message))) chunks.push(chunk)
     expect(
@@ -2577,27 +1409,24 @@ describe('provider activity bridge', () => {
       const sessionId = 'session-delegated'
       const currentSession = session(message)
       const reason = 'DSH withheld approval for the optional tool.'
-      const reportBlockedToLead = vi.fn(async () => {})
       let nativeBlock: ((reason: string) => void) | undefined
       const stopObserving = vi.fn()
-      const adapter = new AcpProfileAdapter(
-        'delegated',
-        profile,
-        seam(),
-        (id) => (id === sessionId ? currentSession : undefined),
-        ledgerFor(sidecar),
-        undefined,
-        () => ({
+      const adapter = new AcpProfileAdapter({
+        profileId: 'delegated',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: (id) => (id === sessionId ? currentSession : undefined),
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: () => ({
           acpSessionId: 'acp-child',
           agentInfo: { name: 'delegated-agent', version: '1' },
           agentCapabilities: {},
           protocolVersion: 1,
           start: async () => {},
           close: async () => {},
-          prompt: async (_content, onUpdate, _signal, report, _concluded, _success, options) => {
+          prompt: async (_content, onUpdate, _signal, _concluded, _success, options) => {
             if (reported) nativeBlock?.(reason)
             else options?.onDelegationBlocked?.(reason)
-            if (reported) report?.()
             if (partial)
               onUpdate({
                 sessionId: 'acp-child',
@@ -2607,22 +1436,19 @@ describe('provider activity bridge', () => {
           },
         }),
         sidecar,
-        undefined,
-        () => ({
+        resolveQuestions: () => ({
           getAgent: () => currentSession,
-          reportBlockedToLead,
           observeNativeBlocks: (receive) => {
             nativeBlock = receive
             return stopObserving
           },
         }),
-      )
+      })
       try {
         const chunks = []
         for await (const chunk of adapter.stream(request(sessionId, message))) chunks.push(chunk)
         const text = chunks.flatMap((chunk) => (chunk.type === 'text-delta' ? [chunk.text] : [])).join('')
         expect(text).toBe(partial ? 'Read the notes.\n\n' + reason : reason)
-        expect(reportBlockedToLead).toHaveBeenCalledTimes(reported ? 1 : 0)
         expect(stopObserving).toHaveBeenCalledOnce()
         expect(chunks.at(-1)).toMatchObject({
           type: 'finish',
@@ -2646,22 +1472,21 @@ describe('provider activity bridge', () => {
       agentCapabilities: {},
       protocolVersion: 1,
       start: async () => undefined,
-      prompt: async (_content, _onUpdate, _signal, _onTeamReport, onTurnConcluded) => {
+      prompt: async (_content, _onUpdate, _signal, onTurnConcluded) => {
         onTurnConcluded?.()
         return { stopReason: 'end_turn' } as never
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'terminal-tool',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'terminal-tool',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     const chunks: unknown[] = []
     for await (const chunk of adapter.stream(request('session-terminal-tool', message))) chunks.push(chunk)
     const finish = chunks.find(
@@ -2680,22 +1505,21 @@ describe('provider activity bridge', () => {
       agentCapabilities: {},
       protocolVersion: 1,
       start: async () => undefined,
-      prompt: async (_content, _onUpdate, _signal, _onTeamReport, _onTurnConcluded, onSuccessfulToolResult) => {
+      prompt: async (_content, _onUpdate, _signal, _onTurnConcluded, onSuccessfulToolResult) => {
         onSuccessfulToolResult?.()
         return { stopReason: 'end_turn' } as never
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'successful-tool-only',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'successful-tool-only',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     const chunks: unknown[] = []
     for await (const chunk of adapter.stream(request('session-successful-tool-only', message))) chunks.push(chunk)
     const finish = chunks.find(
@@ -2719,22 +1543,21 @@ describe('provider activity bridge', () => {
       agentCapabilities: {},
       protocolVersion: 1,
       start: async () => undefined,
-      prompt: async (_content, _onUpdate, _signal, _onTeamReport, _onTurnConcluded, onSuccessfulToolResult) => {
+      prompt: async (_content, _onUpdate, _signal, _onTurnConcluded, onSuccessfulToolResult) => {
         onSuccessfulToolResult?.()
         return { stopReason } as never
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'tool-result-status',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'tool-result-status',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     const chunks: unknown[] = []
     for await (const chunk of adapter.stream(request(sessionId, message))) chunks.push(chunk)
     const finish = chunks.find(
@@ -2772,16 +1595,15 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'nontext-thought',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'nontext-thought',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     const chunks: unknown[] = []
     for await (const chunk of adapter.stream(request('session-nontext-thought', message))) chunks.push(chunk)
     const reasoning = chunks.filter(
@@ -2835,16 +1657,15 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'whitespace',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'whitespace',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     const chunks: unknown[] = []
     for await (const chunk of adapter.stream(request('session-whitespace', message))) chunks.push(chunk)
     const finish = chunks.find(
@@ -2894,16 +1715,15 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'activity',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'activity',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     for await (const _ of adapter.stream(request('session-3', message))) {
       /* drain */
     }
@@ -2936,16 +1756,15 @@ describe('provider activity bridge', () => {
       prompt: async () => ({ stopReason: 'end_turn' }) as never,
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'activity',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(failingSidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'activity',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(failingSidecar),
       runtimeFactory,
-      failingSidecar,
-    )
+      sidecar: failingSidecar,
+    })
     const chunks: unknown[] = []
     for await (const chunk of adapter.stream(request('session-4', message))) chunks.push(chunk)
     expect(
@@ -2990,16 +1809,15 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'activity',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'activity',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     const chunks: unknown[] = []
     for await (const chunk of adapter.stream(request('answer-content', message))) chunks.push(chunk)
     const entries = await sidecar.list('answer-content' as never)
@@ -3052,16 +1870,15 @@ describe('provider activity bridge', () => {
         },
       }
     })
-    const adapter = new AcpProfileAdapter(
-      'not-dispatched',
-      profile,
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'not-dispatched',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: (id) => sessions.get(id),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     await expect(async () => {
       for await (const _chunk of adapter.stream(request(sessionId, message))) {
         // Drain the public stream so the adapter's settlement path completes.
@@ -3094,113 +1911,6 @@ describe('provider activity bridge', () => {
     expect(instances[0]?.active).toBe(false)
   })
 
-  it('retains an explicit CodeBuddy runtime for a later same-binding refresh after transient pre-dispatch failure', async () => {
-    const { sidecar } = activitySidecar('dsh-acp-codebuddy-refresh-retry-')
-    const sessionId = 'codebuddy-refresh-session'
-    const firstMessage = user('continue the existing CodeBuddy session')
-    const sessions = new Map<string, SessionLike>([[sessionId, session(firstMessage)]])
-    let refreshPending = false
-    let failRefreshOnce = true
-    let promptCount = 0
-    let restoreCount = 0
-    let closeCount = 0
-    let retirementCount = 0
-    let refreshed = false
-    const runtimeFactory = vi.fn((options: AcpSessionRuntimeOptions): AcpProfileRuntime => {
-      expect(options.refreshSessionAfterCancelledPrompt?.(undefined)).toBe(true)
-      return {
-        acpSessionId: 'agent-codebuddy-refresh',
-        agentInfo: { name: 'codebuddy-code', version: '2.161.2' },
-        agentCapabilities: { loadSession: true },
-        protocolVersion: 1,
-        start: async () => undefined,
-        restore: async (binding) => {
-          restoreCount += 1
-          expect(binding.agentSessionId).toBe('agent-codebuddy-refresh')
-          if (refreshPending && failRefreshOnce) {
-            failRefreshOnce = false
-            throw new AcpSessionRefreshRetryError(new Error('transient load transport failure'))
-          }
-          if (refreshPending) {
-            refreshPending = false
-            refreshed = true
-          }
-          return refreshed ? 'loaded' : 'reused'
-        },
-        get lastRestoreRefreshedCancelledSession() {
-          return refreshed
-        },
-        get cancelledSessionRefreshPending() {
-          return refreshPending
-        },
-        prompt: async (_content, onUpdate) => {
-          promptCount += 1
-          if (promptCount === 1) {
-            refreshPending = true
-            return { stopReason: 'cancelled' } as never
-          }
-          onUpdate({
-            sessionId: 'agent-codebuddy-refresh',
-            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'continued' } },
-          } as never)
-          return { stopReason: 'end_turn' } as never
-        },
-        retireCancelledSession: async () => {
-          retirementCount += 1
-          closeCount += 1
-        },
-        close: async () => {
-          closeCount += 1
-        },
-      }
-    })
-    const adapter = new AcpProfileAdapter(
-      'codebuddy-code',
-      () => ({ ...profile(), runtime: 'codebuddy' }),
-      seam(),
-      (id) => sessions.get(id),
-      ledgerFor(sidecar),
-      undefined,
-      runtimeFactory,
-      sidecar,
-    )
-    const requestFor = (message: ReturnType<typeof user>) =>
-      markAgentLoopRequest({ ...request(sessionId, message), provider: 'acp-codebuddy-code' })
-    try {
-      const firstChunks: unknown[] = []
-      for await (const chunk of adapter.stream(requestFor(firstMessage))) firstChunks.push(chunk)
-      expect(firstChunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'aborted' } })
-      expect(retirementCount).toBe(1)
-      expect(await sidecar.readRecoveryState(sessionId as never)).toMatchObject({ kind: 'healthy' })
-
-      const failedRefreshMessage = user('continue after the cancellation')
-      sessions.set(sessionId, session(failedRefreshMessage))
-      await expect(async () => {
-        for await (const _chunk of adapter.stream(requestFor(failedRefreshMessage))) {
-          // Drain the failed pre-dispatch stream.
-        }
-      }).rejects.toMatchObject({ code: 'ACP_SESSION_REFRESH_FAILED' })
-      expect(await sidecar.readRecoveryState(sessionId as never)).toMatchObject({ kind: 'healthy' })
-      expect(runtimeFactory).toHaveBeenCalledOnce()
-      expect(closeCount).toBe(1)
-      expect(promptCount).toBe(1)
-
-      const retryMessage = user('continue after the temporary refresh failure')
-      sessions.set(sessionId, session(retryMessage))
-      const nextChunks: unknown[] = []
-      for await (const chunk of adapter.stream(requestFor(retryMessage))) nextChunks.push(chunk)
-      expect(nextChunks.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } })
-      expect(runtimeFactory).toHaveBeenCalledOnce()
-      expect(restoreCount).toBe(2)
-      expect(promptCount).toBe(2)
-      expect(closeCount).toBe(1)
-      expect(await sidecar.readRecoveryState(sessionId as never)).toMatchObject({ kind: 'healthy' })
-    } finally {
-      await adapter.close()
-      expect(closeCount).toBe(2)
-    }
-  })
-
   it('shares quarantined Host owners and WAL fallback across adapter replacement until explicit recovery', async () => {
     const { sidecar } = activitySidecar('dsh-acp-host-owner-adapter-')
     const hostRoot = new Context()
@@ -3226,25 +1936,16 @@ describe('provider activity bridge', () => {
       await writeRecovery(state, options)
     })
     const makeAdapter = (id: string) =>
-      new AcpProfileAdapter(
-        id,
-        profile,
-        seam(),
-        (key) => sessions.get(key),
-        ledgerFor(sidecar),
-        undefined,
+      new AcpProfileAdapter({
+        profileId: id,
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: (key) => sessions.get(key),
+        ledgerStore: ledgerFor(sidecar),
         runtimeFactory,
         sidecar,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
         hostRoot,
-      )
+      })
     const first = makeAdapter('first-profile')
     await expect(async () => {
       for await (const _chunk of first.stream(request(sessionId, message))) {
@@ -3310,16 +2011,15 @@ describe('provider activity bridge', () => {
       },
       close: async () => undefined,
     })
-    const adapter = new AcpProfileAdapter(
-      'stop-tool-status',
-      profile,
-      seam(),
-      () => session(message),
-      ledgerFor(sidecar),
-      undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'stop-tool-status',
+      readConfig: profile,
+      subprocess: seam(),
+      sessionOf: () => session(message),
+      ledgerStore: ledgerFor(sidecar),
       runtimeFactory,
       sidecar,
-    )
+    })
     try {
       const stopped = drain(adapter.stream({ ...request(sessionId, message), signal: controller.signal }))
       await toolStarted.promise
@@ -3337,4 +2037,58 @@ describe('provider activity bridge', () => {
       await adapter.close()
     }
   })
+})
+
+it('does not expose notices or accept idle events after a DSH owner replacement', async () => {
+  const { sidecar } = activitySidecar('dsh-acp-identity-')
+  const message = user('hello')
+  const fresh = () =>
+    Object.assign(session(message), { identity: {}, firstTurnAcpRoute: () => true, planReplayAnchor: () => 'anchor' })
+  let view = fresh()
+  let notify: NonNullable<AcpSessionRuntimeOptions['onSessionUpdate']> = () => {}
+  const adapter = new AcpProfileAdapter({
+    profileId: 'test',
+    readConfig: profile,
+    subprocess: seam(),
+    sessionOf: () => view,
+    ledgerStore: ledgerFor(sidecar),
+    controlsChanged: () => {},
+    runtimeFactory: (options) => {
+      notify = options.onSessionUpdate!
+      return {
+        acpSessionId: 'remote',
+        start: async () => {},
+        close: async () => {},
+        prompt: async (_content, update) => {
+          update({
+            sessionId: 'remote',
+            update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } },
+          })
+          return { stopReason: 'end_turn' }
+        },
+      }
+    },
+    sidecar,
+  })
+  const event = (id: string) => {
+    notify({ sessionId: 'remote', update: { sessionUpdate: 'notice', severity: 'info', title: id } })
+    notify({
+      sessionId: 'remote',
+      update: { sessionUpdate: 'compaction_update', compactionId: id, status: 'completed' },
+    })
+  }
+  try {
+    await drain(adapter.stream(request('owned', message)))
+    event('current')
+    expect((await adapter.agentSessionSnapshot('owned')).notice?.text).toBe('current')
+    const before = await sidecar.activityHead('owned' as never)
+    expect(before).toBeGreaterThan(0)
+    view = fresh()
+    expect((await adapter.agentSessionSnapshot('owned')).notice).toBeUndefined()
+    event('retired')
+    expect((await adapter.agentSessionSnapshot('owned')).notice).toBeUndefined()
+    expect(await sidecar.activityHead('owned' as never)).toBe(before)
+  } finally {
+    await adapter.close()
+  }
 })

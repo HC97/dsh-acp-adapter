@@ -20,7 +20,7 @@ const server = new Server(
     ...(client?.getInstructions() === undefined ? {} : { instructions: client.getInstructions()! }),
   },
 )
-// A standalone Devin sees an inert entry, never another session's tools.
+// A standalone client sees an inert entry, never another session's tools.
 server.setRequestHandler('tools/list', async () => (client === undefined ? { tools: [] } : await client.listTools()))
 server.setRequestHandler('tools/call', async (request, context) => {
   if (client === undefined) return { isError: true, content: [{ type: 'text', text: 'No active DSH session' }] }

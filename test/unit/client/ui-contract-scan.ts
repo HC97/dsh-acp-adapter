@@ -21,7 +21,7 @@ const copyProps = new Set([
 ])
 // Executable names, argument examples and environment syntax are input data,
 // not English instructions. This exception applies only to placeholder props.
-const commandExamples = new Set(['Devin', 'devin', 'acp', 'NO_COLOR=1'])
+const commandExamples = new Set(['Codex', 'codex-acp', 'Devin', 'devin', 'acp', 'NO_COLOR=1'])
 
 /** Follow display expressions, including local helper parameters and returns.
  * Protocol fields stay opaque; enum tuples and translation keys are not copy.

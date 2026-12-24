@@ -1,6 +1,5 @@
 /** Typed Remote entry points for the ACP client. */
 import type {} from '@deepseek-ai/dsh-api-remote-access'
-import type { AcpReviewHistoryPage, AcpReviewHistoryResponse } from '../contract/review-history.ts'
 import type {
   AcpRemoteServiceDeps,
   AcpAgentSessionControlLike,
@@ -17,7 +16,6 @@ export type {
 export type { AcpProbeSnapshotLike } from './provider-health.ts'
 import { AgentHealth } from './health.ts'
 import { SessionJournal } from './journal.ts'
-import { RemoteTeams } from './teams.ts'
 import { RemoteAccess, validateSessionId } from './access.ts'
 import { modelConfirmationSchema } from '../domain/session/unsent-model-switch.ts'
 import { acpRemoteError, acpRemoteFailure, badRequest, preserveAcpFailure } from './errors.ts'
@@ -33,11 +31,6 @@ import { acpAgentIdFromRoute, acpRouteId, ACP_AGENT_ID_PATTERN } from '../domain
 import { AcpClientError, publicAcpErrorMessage } from '../protocol/v1/errors.ts'
 import { AcpNativeForkError } from '../domain/session/native-fork-error.ts'
 import type {
-  AcpApprovalChildView,
-  AcpTeamMemberView,
-  AcpTeamInteractionView,
-  DelegationInteraction,
-  AcpTeamMemberModelsView,
   AcpBackendState,
   AcpBoundSessionsView,
   AcpRecoveryView,
@@ -67,7 +60,6 @@ import type {
 export class AcpRemoteService extends TypertRemoteService {
   private readonly storage: AcpRemoteServiceDeps['storage']
   private readonly healthReader: AgentHealth
-  private readonly recentReviews: AcpRemoteServiceDeps['recentApprovalReviews']
 
   private readonly createdSessions: AcpRemoteServiceDeps['createdSessions']
   private readonly accounts: AccountUsageService
@@ -84,10 +76,10 @@ export class AcpRemoteService extends TypertRemoteService {
       () => deps.registry.agents(),
       process.platform,
       deps.registry.registeredProviderGenerations,
+      deps.registry.probeCacheFor,
     )
     ctx.effect(() => () => this.accounts.close())
     this.healthReader = new AgentHealth(this.resolved)
-    this.recentReviews = deps.recentApprovalReviews
     ctx.effect(() => () => this.healthReader.close())
   }
 
@@ -98,10 +90,6 @@ export class AcpRemoteService extends TypertRemoteService {
 
   private get journal(): SessionJournal {
     return new SessionJournal(this.resolved, this.access)
-  }
-
-  private get teams(): RemoteTeams {
-    return new RemoteTeams(this.ctx, this.resolved, this.access, (id) => this.agentSessionControlFor(id))
   }
 
   /** Create or reconcile an owner-initiated transfer without exposing unrestricted history. */
@@ -192,6 +180,7 @@ export class AcpRemoteService extends TypertRemoteService {
     refresh?: boolean,
     peek?: boolean,
     automatic?: boolean,
+    allowPeer?: boolean,
   ): Promise<AcpAccountUsageView> {
     const principal = principalOf(this.ctx.invocation)
     const requireSettingsAccess = () => {
@@ -217,6 +206,7 @@ export class AcpRemoteService extends TypertRemoteService {
           false,
           automatic === true,
           requireSettingsAccess,
+          allowPeer === true,
         )
     requireSettingsAccess()
     return result
@@ -419,42 +409,6 @@ export class AcpRemoteService extends TypertRemoteService {
     yield* this.journal.activityFollow(sessionId, request, signal)
   }
 
-  @Remote({ resources: { session: (lead) => SessionId(lead) } })
-  async teamMembers(lead: string): Promise<readonly AcpTeamMemberView[]> {
-    return this.teams.teamMembers(lead)
-  }
-
-  @Remote({ resources: { session: (lead) => SessionId(lead) } })
-  async teamInteraction(lead: string): Promise<AcpTeamInteractionView | null> {
-    return this.teams.teamInteraction(lead)
-  }
-
-  @Remote({ resources: { session: (lead) => SessionId(lead) } })
-  async setTeamInteraction(lead: string, interaction: DelegationInteraction | null): Promise<AcpTeamInteractionView> {
-    return this.teams.setTeamInteraction(lead, interaction)
-  }
-
-  /** Authoritative eligible descendants; no approval is recreated or answered here. */
-  @Remote({ resources: { session: (parent) => SessionId(parent) } })
-  async approvalChildren(parent: string): Promise<readonly AcpApprovalChildView[]> {
-    return this.teams.approvalChildren(parent)
-  }
-
-  @Remote({ resources: { session: (lead, sessionId) => [SessionId(lead), SessionId(sessionId)] } })
-  async teamMemberModels(lead: string, sessionId: string): Promise<AcpTeamMemberModelsView> {
-    return this.teams.teamMemberModels(lead, sessionId)
-  }
-
-  @Remote({ resources: { session: (lead, sessionId) => [SessionId(lead), SessionId(sessionId)] } })
-  async setTeamMemberModel(lead: string, sessionId: string, model: string): Promise<AcpTeamMemberModelsView> {
-    return this.teams.setTeamMemberModel(lead, sessionId, model)
-  }
-
-  @Remote({ resources: { session: (lead, sessionId) => [SessionId(lead), SessionId(sessionId)] } })
-  async setTeamMemberMode(lead: string, sessionId: string, modeId: string): Promise<AcpAgentSessionSnapshotView> {
-    return this.teams.setTeamMemberMode(lead, sessionId, modeId)
-  }
-
   /** Live registrations for route admission and stored binding routes for historical session lookup. */
   @Remote('ownedProviderRoutes')
   async ownedProviderRoutes(): Promise<AcpOwnedRoutesView> {
@@ -530,8 +484,9 @@ export class AcpRemoteService extends TypertRemoteService {
       wake?.()
     }
     const unsubscribe = changes.subscribe(sessionId, notify)
-    const unsubscribeDiscovery =
-      typeof target === 'string' ? undefined : resolver(target.provider)?.subscribeDiscoveryChanges?.(notify)
+    let discoveryProvider = typeof target === 'string' ? undefined : target.provider
+    let unsubscribeDiscovery =
+      discoveryProvider === undefined ? undefined : resolver(discoveryProvider)?.subscribeDiscoveryChanges?.(notify)
     signal.addEventListener('abort', notify, { once: true })
     let previous: string | undefined
     try {
@@ -544,6 +499,14 @@ export class AcpRemoteService extends TypertRemoteService {
         if (signal.aborted) break
         dirty = false
         const bound = await facts.readBindingProvider(sessionId)
+        if (typeof target === 'string' && bound !== discoveryProvider) {
+          unsubscribeDiscovery?.()
+          discoveryProvider = bound
+          unsubscribeDiscovery =
+            discoveryProvider === undefined
+              ? undefined
+              : resolver(discoveryProvider)?.subscribeDiscoveryChanges?.(notify)
+        }
         // A pane can change its selected provider while the old binding still exists.
         const matches = typeof target === 'string' || !bound || target.provider === bound
         const provider = matches ? bound : undefined
@@ -568,7 +531,7 @@ export class AcpRemoteService extends TypertRemoteService {
           throw acpRemoteFailure('user-rejected', 'ACP Agent session access is not authorized')
         if (signal.aborted) break
         // A disconnect, directory withdrawal or binding switch during the read supersedes this frame.
-        if (dirty && snapshot?.nativeCommands) continue
+        if (dirty && (snapshot?.nativeCommands || snapshot?.notice)) continue
         yield { type: previous === undefined ? 'opened' : 'changed', snapshot }
         previous = key
       }
@@ -824,30 +787,6 @@ export class AcpRemoteService extends TypertRemoteService {
       )
     }
     return { agentId, count: await facts.countBoundSessions(acpRouteId(agentId)) }
-  }
-
-  /** Recent independent review facts from this session's ledger, projected before crossing the Remote boundary. */
-  @Remote({ resources: { session: (sessionId) => SessionId(sessionId) } })
-  async recentApprovalReviews(sessionId: string, beforeSeq?: number): Promise<AcpReviewHistoryResponse> {
-    const access = this.access
-    const principal = principalOf(this.ctx.invocation)
-    const authorize = async () => {
-      await access.requireOwnedSessionAccess(sessionId)
-      if (!access.sessionActionAllowed(sessionId, principal, 'dshAcp/recentApprovalReviews'))
-        throw acpRemoteFailure('user-rejected', 'ACP approval history access is not authorized for this session')
-    }
-    await authorize()
-    if (!this.recentReviews) throw acpRemoteFailure('config', 'ACP approval history is unavailable on this host')
-    if (beforeSeq !== undefined && (!Number.isSafeInteger(beforeSeq) || beforeSeq < 1))
-      throw badRequest('ACP approval history cursor must be a positive safe integer')
-    let page: AcpReviewHistoryPage
-    try {
-      page = await this.recentReviews(sessionId, beforeSeq)
-    } catch (cause) {
-      throw acpRemoteFailure('config', 'ACP approval history could not be read', cause)
-    }
-    await authorize()
-    return { sessionId, ...page }
   }
 }
 

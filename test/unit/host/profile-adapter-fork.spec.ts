@@ -168,16 +168,15 @@ describe('provider adapter ACP fork boundary', () => {
     let live: AcpProfileRuntime['liveAgentCapabilities'] = {}
     const runtime = runtimeFactory({ starts: 0, forks: 0, prompts: 0 })({})
     Object.defineProperty(runtime, 'liveAgentCapabilities', { get: () => live })
-    const adapter = new AcpProfileAdapter(
-      'test',
-      () => currentProfile,
-      seam(),
-      () => source,
-      ledgerFor(sidecar),
-      undefined,
-      () => runtime,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => currentProfile,
+      subprocess: seam(),
+      sessionOf: () => source,
+      ledgerStore: ledgerFor(sidecar),
+      runtimeFactory: () => runtime,
       sidecar,
-    )
+    })
     try {
       await drain(adapter.stream(request('parent', message)))
       const lookup = await sidecar.readLatestBinding('parent' as never)
@@ -211,16 +210,15 @@ describe('provider adapter ACP fork boundary', () => {
       const counts = { starts: 0, forks: 0, prompts: 0 }
       let available = when === 'after-intent'
       const factory = runtimeFactory(counts, async () => undefined)
-      const adapter = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        (id) => sessions.get(id),
-        ledgerFor(sidecar),
-        undefined,
-        (options) => ({ ...factory(options), isHistoryForkPointAvailable: () => available }),
+      const adapter = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: (id) => sessions.get(id),
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: (options) => ({ ...factory(options), isHistoryForkPointAvailable: () => available }),
         sidecar,
-      )
+      })
       try {
         const parentMessage = user('parent')
         const parent = makeSession(parentMessage)
@@ -262,16 +260,15 @@ describe('provider adapter ACP fork boundary', () => {
       const parentMessage = user('parent first turn')
       const parent = makeSession(parentMessage)
       sessions.set('parent', parent)
-      const parentAdapter = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        (id) => sessions.get(id),
-        ledgerFor(sidecar),
-        undefined,
-        runtimeFactory({ starts: 0, forks: 0, prompts: 0 }),
+      const parentAdapter = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: (id) => sessions.get(id),
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: runtimeFactory({ starts: 0, forks: 0, prompts: 0 }),
         sidecar,
-      )
+      })
       adapters.push(parentAdapter)
       await drain(parentAdapter.stream(request('parent', parentMessage)))
       const firstBoundary = await parentWithReplay(sidecar, 'parent', parent, point)
@@ -286,18 +283,17 @@ describe('provider adapter ACP fork boundary', () => {
       sessions.set('child', childFromParent(firstBoundary, 'parent', childMessage))
       const counts = { starts: 0, forks: 0, prompts: 0 }
       let received: AcpHistoryForkPoint | undefined
-      const childAdapter = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        (id) => sessions.get(id),
-        ledgerFor(sidecar),
-        undefined,
-        runtimeFactory(counts, async (_parent, position) => {
+      const childAdapter = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: (id) => sessions.get(id),
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: runtimeFactory(counts, async (_parent, position) => {
           received = position
         }),
         sidecar,
-      )
+      })
       adapters.push(childAdapter)
       if (point === undefined) {
         await expect(drain(childAdapter.stream(request('child', childMessage)))).rejects.toMatchObject({
@@ -327,16 +323,15 @@ describe('provider adapter ACP fork boundary', () => {
       const parent = makeSession(parentMessage)
       sessions.set('parent', parent)
       await drain(
-        new AcpProfileAdapter(
-          'test',
-          profile,
-          seam(),
-          (id) => sessions.get(id),
-          ledgerFor(sidecar),
-          undefined,
-          runtimeFactory({ starts: 0, forks: 0, prompts: 0 }),
+        new AcpProfileAdapter({
+          profileId: 'test',
+          readConfig: profile,
+          subprocess: seam(),
+          sessionOf: (id) => sessions.get(id),
+          ledgerStore: ledgerFor(sidecar),
+          runtimeFactory: runtimeFactory({ starts: 0, forks: 0, prompts: 0 }),
           sidecar,
-        ).stream(request('parent', parentMessage)),
+        }).stream(request('parent', parentMessage)),
       )
       const markedParent = await parentWithReplay(sidecar, 'parent', parent)
       sessions.set('parent', markedParent)
@@ -345,16 +340,15 @@ describe('provider adapter ACP fork boundary', () => {
       const counts = { starts: 0, forks: 0, prompts: 0 }
       await expect(
         drain(
-          new AcpProfileAdapter(
-            'test',
-            profile,
-            seam(),
-            (id) => sessions.get(id),
-            ledgerFor(sidecar),
-            undefined,
-            runtimeFactory(counts, async () => undefined, undefined, new AcpForkPreDispatchError(code)),
+          new AcpProfileAdapter({
+            profileId: 'test',
+            readConfig: profile,
+            subprocess: seam(),
+            sessionOf: (id) => sessions.get(id),
+            ledgerStore: ledgerFor(sidecar),
+            runtimeFactory: runtimeFactory(counts, async () => undefined, undefined, new AcpForkPreDispatchError(code)),
             sidecar,
-          ).stream(request('child', childMessage)),
+          }).stream(request('child', childMessage)),
         ),
       ).rejects.toMatchObject({ code: 'ACP_FORK_UNAVAILABLE', message: expect.stringMatching(reason) })
       expect(counts).toEqual({ starts: 0, forks: 0, prompts: 0 })
@@ -375,21 +369,20 @@ describe('provider adapter ACP fork boundary', () => {
     const source = makeSession(input)
     sessions.set('parent', source)
     const create = () =>
-      new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        (id) => sessions.get(id),
-        ledgerFor(sidecar),
-        undefined,
-        (options) => ({
+      new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: (id) => sessions.get(id),
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: (options) => ({
           ...runtimeFactory(counts, async () => {
             throw new AcpForkHistoryUnverifiedError(new Error('mismatch'))
           })(options),
           restore,
         }),
         sidecar,
-      )
+      })
     const original = create(),
       reopened = create()
     try {
@@ -430,16 +423,15 @@ describe('provider adapter ACP fork boundary', () => {
         const parent = makeSession(parentMessage)
         sessions.set('parent', parent)
         await drain(
-          new AcpProfileAdapter(
-            'test',
-            profile,
-            seam(),
-            (id) => sessions.get(id),
-            ledgerFor(sidecar),
-            undefined,
-            runtimeFactory({ starts: 0, forks: 0, prompts: 0 }),
+          new AcpProfileAdapter({
+            profileId: 'test',
+            readConfig: profile,
+            subprocess: seam(),
+            sessionOf: (id) => sessions.get(id),
+            ledgerStore: ledgerFor(sidecar),
+            runtimeFactory: runtimeFactory({ starts: 0, forks: 0, prompts: 0 }),
             sidecar,
-          ).stream(request('parent', parentMessage)),
+          }).stream(request('parent', parentMessage)),
         )
         const markedParent = await parentWithReplay(sidecar, 'parent', parent)
         sessions.set('parent', markedParent)
@@ -448,18 +440,17 @@ describe('provider adapter ACP fork boundary', () => {
         const counts = { starts: 0, forks: 0, prompts: 0 }
         await expect(
           drain(
-            new AcpProfileAdapter(
-              'test',
-              profile,
-              seam(),
-              (id) => sessions.get(id),
-              ledgerFor(sidecar),
-              undefined,
-              runtimeFactory(counts, async () => {
+            new AcpProfileAdapter({
+              profileId: 'test',
+              readConfig: profile,
+              subprocess: seam(),
+              sessionOf: (id) => sessions.get(id),
+              ledgerStore: ledgerFor(sidecar),
+              runtimeFactory: runtimeFactory(counts, async () => {
                 throw new Error(message)
               }),
               sidecar,
-            ).stream(request('child', childMessage)),
+            }).stream(request('child', childMessage)),
           ),
         ).rejects.toMatchObject({ code: 'ACP_FORK_FAILED' })
         expect(counts).toEqual({ starts: 0, forks: 1, prompts: 0 })
@@ -491,16 +482,15 @@ describe('provider adapter ACP fork boundary', () => {
         const parent = makeSession(parentMessage)
         sessions.set('parent', parent)
         const parentCounts = { starts: 0, forks: 0, prompts: 0 }
-        const parentAdapter = new AcpProfileAdapter(
-          'test',
-          profile,
-          seam(),
-          (id) => sessions.get(id),
-          ledgerFor(sidecar),
-          undefined,
-          runtimeFactory(parentCounts),
+        const parentAdapter = new AcpProfileAdapter({
+          profileId: 'test',
+          readConfig: profile,
+          subprocess: seam(),
+          sessionOf: (id) => sessions.get(id),
+          ledgerStore: ledgerFor(sidecar),
+          runtimeFactory: runtimeFactory(parentCounts),
           sidecar,
-        )
+        })
         adapters.push(parentAdapter)
         const parentChunks: unknown[] = []
         for await (const chunk of parentAdapter.stream(request('parent', parentMessage))) parentChunks.push(chunk)
@@ -547,18 +537,17 @@ describe('provider adapter ACP fork boundary', () => {
           await sidecar.recordNativeFork({ dshSessionId: 'child', sourceSessionId: 'parent', atSeq: 2 })
         sessions.set('child', child)
         const childCounts = { starts: 0, forks: 0, prompts: 0 }
-        const childAdapter = new AcpProfileAdapter(
-          'test',
-          profile,
-          seam(),
-          (id) => sessions.get(id),
-          ledgerFor(sidecar),
-          undefined,
-          runtimeFactory(childCounts, async (parentId) => {
+        const childAdapter = new AcpProfileAdapter({
+          profileId: 'test',
+          readConfig: profile,
+          subprocess: seam(),
+          sessionOf: (id) => sessions.get(id),
+          ledgerStore: ledgerFor(sidecar),
+          runtimeFactory: runtimeFactory(childCounts, async (parentId) => {
             expect(parentId).toBe('agent-parent')
           }),
           sidecar,
-        )
+        })
         adapters.push(childAdapter)
         if (provenance === 'missing') {
           await expect(drain(childAdapter.stream(request('child', childMessage)))).rejects.toMatchObject({
@@ -607,16 +596,15 @@ describe('provider adapter ACP fork boundary', () => {
       const parentCounts = { starts: 0, forks: 0, prompts: 0 }
       const parent = sessions.get('parent')!
       await drain(
-        new AcpProfileAdapter(
-          'test',
-          profile,
-          seam(),
-          (id) => sessions.get(id),
-          ledgerFor(sidecar),
-          undefined,
-          runtimeFactory(parentCounts),
+        new AcpProfileAdapter({
+          profileId: 'test',
+          readConfig: profile,
+          subprocess: seam(),
+          sessionOf: (id) => sessions.get(id),
+          ledgerStore: ledgerFor(sidecar),
+          runtimeFactory: runtimeFactory(parentCounts),
           sidecar,
-        ).stream(request('parent', parentMessage)),
+        }).stream(request('parent', parentMessage)),
       )
       const parentWithMarker = await parentWithReplay(sidecar, 'parent', parent)
       sessions.set('parent', parentWithMarker)
@@ -625,16 +613,15 @@ describe('provider adapter ACP fork boundary', () => {
       const childCounts = { starts: 0, forks: 0, prompts: 0 }
       await expect(
         drain(
-          new AcpProfileAdapter(
-            'test',
-            profile,
-            seam(),
-            (id) => sessions.get(id),
-            ledgerFor(sidecar),
-            undefined,
-            runtimeFactory(childCounts),
+          new AcpProfileAdapter({
+            profileId: 'test',
+            readConfig: profile,
+            subprocess: seam(),
+            sessionOf: (id) => sessions.get(id),
+            ledgerStore: ledgerFor(sidecar),
+            runtimeFactory: runtimeFactory(childCounts),
             sidecar,
-          ).stream(request('child', childMessage)),
+          }).stream(request('child', childMessage)),
         ),
       ).rejects.toMatchObject({
         code: 'ACP_FORK_UNAVAILABLE',
@@ -657,16 +644,15 @@ describe('provider adapter ACP fork boundary', () => {
       sessions.set('parent', parent)
       const parentCounts = { starts: 0, forks: 0, prompts: 0 }
       await drain(
-        new AcpProfileAdapter(
-          'test',
-          profile,
-          seam(),
-          (id) => sessions.get(id),
-          ledgerFor(sidecar),
-          undefined,
-          runtimeFactory(parentCounts),
+        new AcpProfileAdapter({
+          profileId: 'test',
+          readConfig: profile,
+          subprocess: seam(),
+          sessionOf: (id) => sessions.get(id),
+          ledgerStore: ledgerFor(sidecar),
+          runtimeFactory: runtimeFactory(parentCounts),
           sidecar,
-        ).stream(request('parent', parentMessage)),
+        }).stream(request('parent', parentMessage)),
       )
       const parentWithMarker = await parentWithReplay(sidecar, 'parent', parent)
       sessions.set('parent', parentWithMarker)
@@ -683,16 +669,15 @@ describe('provider adapter ACP fork boundary', () => {
       const oldCounts = { starts: 0, forks: 0, prompts: 0 }
       await expect(
         drain(
-          new AcpProfileAdapter(
-            'test',
-            profile,
-            seam(),
-            (id) => sessions.get(id),
-            ledgerFor(sidecar),
-            undefined,
-            runtimeFactory(oldCounts, async () => undefined),
+          new AcpProfileAdapter({
+            profileId: 'test',
+            readConfig: profile,
+            subprocess: seam(),
+            sessionOf: (id) => sessions.get(id),
+            ledgerStore: ledgerFor(sidecar),
+            runtimeFactory: runtimeFactory(oldCounts, async () => undefined),
             sidecar,
-          ).stream(request('old-child', oldCut)),
+          }).stream(request('old-child', oldCut)),
         ),
       ).rejects.toMatchObject({ code: 'ACP_FORK_UNAVAILABLE' })
       expect(oldCounts).toEqual({ starts: 0, forks: 0, prompts: 0 })
@@ -703,18 +688,17 @@ describe('provider adapter ACP fork boundary', () => {
       const unknownCounts = { starts: 0, forks: 0, prompts: 0 }
       await expect(
         drain(
-          new AcpProfileAdapter(
-            'test',
-            profile,
-            seam(),
-            (id) => sessions.get(id),
-            ledgerFor(sidecar),
-            undefined,
-            runtimeFactory(unknownCounts, async () => {
+          new AcpProfileAdapter({
+            profileId: 'test',
+            readConfig: profile,
+            subprocess: seam(),
+            sessionOf: (id) => sessions.get(id),
+            ledgerStore: ledgerFor(sidecar),
+            runtimeFactory: runtimeFactory(unknownCounts, async () => {
               throw new Error('transport closed')
             }),
             sidecar,
-          ).stream(request('unknown-child', unknownMessage)),
+          }).stream(request('unknown-child', unknownMessage)),
         ),
       ).rejects.toMatchObject({ code: 'ACP_FORK_FAILED' })
       expect(unknownCounts).toEqual({ starts: 0, forks: 1, prompts: 0 })
@@ -734,16 +718,15 @@ describe('provider adapter ACP fork boundary', () => {
       sessions.set('parent', parent)
       const parentCounts = { starts: 0, forks: 0, prompts: 0 }
       await drain(
-        new AcpProfileAdapter(
-          'test',
-          profile,
-          seam(),
-          (id) => sessions.get(id),
-          ledgerFor(sidecar),
-          undefined,
-          runtimeFactory(parentCounts),
+        new AcpProfileAdapter({
+          profileId: 'test',
+          readConfig: profile,
+          subprocess: seam(),
+          sessionOf: (id) => sessions.get(id),
+          ledgerStore: ledgerFor(sidecar),
+          runtimeFactory: runtimeFactory(parentCounts),
           sidecar,
-        ).stream(request('parent', parentMessage)),
+        }).stream(request('parent', parentMessage)),
       )
       const parentWithMarker = await parentWithReplay(sidecar, 'parent', parent)
       sessions.set('parent', parentWithMarker)
@@ -768,16 +751,15 @@ describe('provider adapter ACP fork boundary', () => {
       const busyCounts = { starts: 0, forks: 0, prompts: 0 }
       await expect(
         drain(
-          new AcpProfileAdapter(
-            'test',
-            profile,
-            seam(),
-            (id) => sessions.get(id),
-            ledgerFor(sidecar),
-            undefined,
-            runtimeFactory(busyCounts, async () => undefined),
+          new AcpProfileAdapter({
+            profileId: 'test',
+            readConfig: profile,
+            subprocess: seam(),
+            sessionOf: (id) => sessions.get(id),
+            ledgerStore: ledgerFor(sidecar),
+            runtimeFactory: runtimeFactory(busyCounts, async () => undefined),
             sidecar,
-          ).stream(request('busy', busyMessage)),
+          }).stream(request('busy', busyMessage)),
         ),
       ).rejects.toMatchObject({ code: 'ACP_FORK_UNAVAILABLE' })
       expect(busyCounts).toEqual({ starts: 0, forks: 0, prompts: 0 })
@@ -796,16 +778,15 @@ describe('provider adapter ACP fork boundary', () => {
       const recoveryCounts = { starts: 0, forks: 0, prompts: 0 }
       await expect(
         drain(
-          new AcpProfileAdapter(
-            'test',
-            profile,
-            seam(),
-            (id) => sessions.get(id),
-            ledgerFor(sidecar),
-            undefined,
-            runtimeFactory(recoveryCounts, async () => undefined),
+          new AcpProfileAdapter({
+            profileId: 'test',
+            readConfig: profile,
+            subprocess: seam(),
+            sessionOf: (id) => sessions.get(id),
+            ledgerStore: ledgerFor(sidecar),
+            runtimeFactory: runtimeFactory(recoveryCounts, async () => undefined),
             sidecar,
-          ).stream(request('recovery', recoveryMessage)),
+          }).stream(request('recovery', recoveryMessage)),
         ),
       ).rejects.toMatchObject({ code: 'ACP_FORK_UNAVAILABLE' })
       expect(recoveryCounts).toEqual({ starts: 0, forks: 0, prompts: 0 })
@@ -824,16 +805,15 @@ describe('provider adapter ACP fork boundary', () => {
       const parent = makeSession(parentMessage)
       sessions.set('parent', parent)
       await drain(
-        new AcpProfileAdapter(
-          'test',
-          profile,
-          seam(),
-          (id) => sessions.get(id),
-          ledgerFor(sidecar),
-          undefined,
-          runtimeFactory({ starts: 0, forks: 0, prompts: 0 }),
+        new AcpProfileAdapter({
+          profileId: 'test',
+          readConfig: profile,
+          subprocess: seam(),
+          sessionOf: (id) => sessions.get(id),
+          ledgerStore: ledgerFor(sidecar),
+          runtimeFactory: runtimeFactory({ starts: 0, forks: 0, prompts: 0 }),
           sidecar,
-        ).stream(request('parent', parentMessage)),
+        }).stream(request('parent', parentMessage)),
       )
       const markedParent = await parentWithReplay(sidecar, 'parent', parent)
       sessions.set('parent', markedParent)
@@ -842,16 +822,15 @@ describe('provider adapter ACP fork boundary', () => {
       const counts = { starts: 0, forks: 0, prompts: 0 }
       await expect(
         drain(
-          new AcpProfileAdapter(
-            'test',
-            profile,
-            seam(),
-            (id) => sessions.get(id),
-            ledgerFor(sidecar),
-            undefined,
-            runtimeFactory(counts, undefined, new Error('blank start failed')),
+          new AcpProfileAdapter({
+            profileId: 'test',
+            readConfig: profile,
+            subprocess: seam(),
+            sessionOf: (id) => sessions.get(id),
+            ledgerStore: ledgerFor(sidecar),
+            runtimeFactory: runtimeFactory(counts, undefined, new Error('blank start failed')),
             sidecar,
-          ).stream(request('child', childMessage)),
+          }).stream(request('child', childMessage)),
         ),
       ).rejects.toMatchObject({ code: 'ACP_FORK_UNAVAILABLE' })
       expect(counts).toEqual({ starts: 0, forks: 0, prompts: 0 })
@@ -870,16 +849,15 @@ describe('provider adapter ACP fork boundary', () => {
       const parent = makeSession(parentMessage)
       sessions.set('parent', parent)
       await drain(
-        new AcpProfileAdapter(
-          'test',
-          profile,
-          seam(),
-          (id) => sessions.get(id),
-          ledgerFor(sidecar),
-          undefined,
-          runtimeFactory({ starts: 0, forks: 0, prompts: 0 }),
+        new AcpProfileAdapter({
+          profileId: 'test',
+          readConfig: profile,
+          subprocess: seam(),
+          sessionOf: (id) => sessions.get(id),
+          ledgerStore: ledgerFor(sidecar),
+          runtimeFactory: runtimeFactory({ starts: 0, forks: 0, prompts: 0 }),
           sidecar,
-        ).stream(request('parent', parentMessage)),
+        }).stream(request('parent', parentMessage)),
       )
       const markedParent = await parentWithReplay(sidecar, 'parent', parent)
       sessions.set('parent', markedParent)
@@ -895,16 +873,15 @@ describe('provider adapter ACP fork boundary', () => {
       })
       await expect(
         drain(
-          new AcpProfileAdapter(
-            'test',
-            profile,
-            seam(),
-            (id) => sessions.get(id),
-            ledgerFor(sidecar),
-            undefined,
-            runtimeFactory(counts, async () => undefined),
-            broken,
-          ).stream(request('child', childMessage)),
+          new AcpProfileAdapter({
+            profileId: 'test',
+            readConfig: profile,
+            subprocess: seam(),
+            sessionOf: (id) => sessions.get(id),
+            ledgerStore: ledgerFor(sidecar),
+            runtimeFactory: runtimeFactory(counts, async () => undefined),
+            sidecar: broken,
+          }).stream(request('child', childMessage)),
         ),
       ).rejects.toMatchObject({
         code: 'ACP_FORK_INTENT_FAILED',
@@ -925,16 +902,15 @@ describe('provider adapter ACP fork boundary', () => {
       const parent = makeSession(parentMessage)
       sessions.set('parent', parent)
       await drain(
-        new AcpProfileAdapter(
-          'test',
-          profile,
-          seam(),
-          (id) => sessions.get(id),
-          ledgerFor(sidecar),
-          undefined,
-          runtimeFactory({ starts: 0, forks: 0, prompts: 0 }),
+        new AcpProfileAdapter({
+          profileId: 'test',
+          readConfig: profile,
+          subprocess: seam(),
+          sessionOf: (id) => sessions.get(id),
+          ledgerStore: ledgerFor(sidecar),
+          runtimeFactory: runtimeFactory({ starts: 0, forks: 0, prompts: 0 }),
           sidecar,
-        ).stream(request('parent', parentMessage)),
+        }).stream(request('parent', parentMessage)),
       )
       const markedParent = await parentWithReplay(sidecar, 'parent', parent)
       sessions.set('parent', markedParent)
@@ -949,16 +925,15 @@ describe('provider adapter ACP fork boundary', () => {
       })
       await expect(
         drain(
-          new AcpProfileAdapter(
-            'test',
-            profile,
-            seam(),
-            (id) => sessions.get(id),
-            ledgerFor(sidecar),
-            undefined,
-            runtimeFactory(counts, async () => undefined),
-            broken,
-          ).stream(request('child', childMessage)),
+          new AcpProfileAdapter({
+            profileId: 'test',
+            readConfig: profile,
+            subprocess: seam(),
+            sessionOf: (id) => sessions.get(id),
+            ledgerStore: ledgerFor(sidecar),
+            runtimeFactory: runtimeFactory(counts, async () => undefined),
+            sidecar: broken,
+          }).stream(request('child', childMessage)),
         ),
       ).rejects.toMatchObject({ code: 'ACP_BINDING_PERSIST_FAILED' })
       expect(counts).toEqual({ starts: 0, forks: 1, prompts: 0 })
@@ -966,16 +941,15 @@ describe('provider adapter ACP fork boundary', () => {
       const retryCounts = { starts: 0, forks: 0, prompts: 0 }
       await expect(
         drain(
-          new AcpProfileAdapter(
-            'test',
-            profile,
-            seam(),
-            (id) => sessions.get(id),
-            ledgerFor(sidecar),
-            undefined,
-            runtimeFactory(retryCounts, async () => undefined),
+          new AcpProfileAdapter({
+            profileId: 'test',
+            readConfig: profile,
+            subprocess: seam(),
+            sessionOf: (id) => sessions.get(id),
+            ledgerStore: ledgerFor(sidecar),
+            runtimeFactory: runtimeFactory(retryCounts, async () => undefined),
             sidecar,
-          ).stream(request('child', childMessage)),
+          }).stream(request('child', childMessage)),
         ),
       ).rejects.toMatchObject({ code: 'ACP_RECOVERY_REQUIRED' })
       expect(retryCounts.forks).toBe(0)
@@ -997,16 +971,15 @@ describe('delegated fork history contract', () => {
         const parent = makeSession(parentMessage)
         sessions.set('parent', parent)
         const counts = { starts: 0, forks: 0, prompts: 0 }
-        const adapter = new AcpProfileAdapter(
-          'test',
-          profile,
-          seam(),
-          (id) => sessions.get(id),
-          ledgerFor(sidecar),
-          undefined,
-          runtimeFactory(counts, async () => undefined),
+        const adapter = new AcpProfileAdapter({
+          profileId: 'test',
+          readConfig: profile,
+          subprocess: seam(),
+          sessionOf: (id) => sessions.get(id),
+          ledgerStore: ledgerFor(sidecar),
+          runtimeFactory: runtimeFactory(counts, async () => undefined),
           sidecar,
-        )
+        })
         await drain(adapter.stream(request('parent', parentMessage)))
         const marked = await parentWithReplay(sidecar, 'parent', parent)
         sessions.set('parent', marked)
@@ -1077,16 +1050,15 @@ describe('delegated fork history contract', () => {
       sessions.set('parent', parent)
       if (scenario !== 'missing-parent-binding') {
         await drain(
-          new AcpProfileAdapter(
-            'test',
-            profile,
-            seam(),
-            (id) => sessions.get(id),
-            ledgerFor(sidecar),
-            undefined,
-            runtimeFactory({ starts: 0, forks: 0, prompts: 0 }),
+          new AcpProfileAdapter({
+            profileId: 'test',
+            readConfig: profile,
+            subprocess: seam(),
+            sessionOf: (id) => sessions.get(id),
+            ledgerStore: ledgerFor(sidecar),
+            runtimeFactory: runtimeFactory({ starts: 0, forks: 0, prompts: 0 }),
             sidecar,
-          ).stream(request('parent', parentMessage)),
+          }).stream(request('parent', parentMessage)),
         )
       }
       const marked = scenario === 'missing-parent-binding' ? parent : await parentWithReplay(sidecar, 'parent', parent)
@@ -1106,14 +1078,13 @@ describe('delegated fork history contract', () => {
         withSessionFacts({ ...child, header: { ...child.header, origin: 'subagent', isSeeded: true } }),
       )
       const counts = { starts: 0, forks: 0, prompts: 0 }
-      const adapter = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        (id) => sessions.get(id),
-        ledgerFor(sidecar),
-        undefined,
-        runtimeFactory(
+      const adapter = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: (id) => sessions.get(id),
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: runtimeFactory(
           counts,
           scenario === 'unsupported' ? undefined : async () => undefined,
           undefined,
@@ -1124,7 +1095,7 @@ describe('delegated fork history contract', () => {
               : undefined,
         ),
         sidecar,
-      )
+      })
       await expect(drain(adapter.stream(request('child', message)))).rejects.toMatchObject({
         code: 'ACP_DELEGATED_FORK_UNAVAILABLE',
         ...(scenario === 'pre-dispatch-unsupported' && {
@@ -1147,16 +1118,15 @@ describe('delegated fork history contract', () => {
       const parent = makeSession(parentMessage)
       sessions.set('parent', parent)
       await drain(
-        new AcpProfileAdapter(
-          'test',
-          profile,
-          seam(),
-          (id) => sessions.get(id),
-          ledgerFor(sidecar),
-          undefined,
-          runtimeFactory({ starts: 0, forks: 0, prompts: 0 }),
+        new AcpProfileAdapter({
+          profileId: 'test',
+          readConfig: profile,
+          subprocess: seam(),
+          sessionOf: (id) => sessions.get(id),
+          ledgerStore: ledgerFor(sidecar),
+          runtimeFactory: runtimeFactory({ starts: 0, forks: 0, prompts: 0 }),
           sidecar,
-        ).stream(request('parent', parentMessage)),
+        }).stream(request('parent', parentMessage)),
       )
       const marked = await parentWithReplay(sidecar, 'parent', parent)
       sessions.set('parent', marked)
@@ -1168,16 +1138,15 @@ describe('delegated fork history contract', () => {
       )
       const seededCounts = { starts: 0, forks: 0, prompts: 0 }
       await drain(
-        new AcpProfileAdapter(
-          'test',
-          profile,
-          seam(),
-          (id) => sessions.get(id),
-          ledgerFor(sidecar),
-          undefined,
-          runtimeFactory(seededCounts, async () => undefined),
+        new AcpProfileAdapter({
+          profileId: 'test',
+          readConfig: profile,
+          subprocess: seam(),
+          sessionOf: (id) => sessions.get(id),
+          ledgerStore: ledgerFor(sidecar),
+          runtimeFactory: runtimeFactory(seededCounts, async () => undefined),
           sidecar,
-        ).stream(request('seeded', message)),
+        }).stream(request('seeded', message)),
       )
       expect(seededCounts).toEqual({ starts: 0, forks: 1, prompts: 1 })
       const fresh = makeSession(message, { parentSession: 'parent' })
@@ -1187,16 +1156,15 @@ describe('delegated fork history contract', () => {
       )
       const freshCounts = { starts: 0, forks: 0, prompts: 0 }
       await drain(
-        new AcpProfileAdapter(
-          'test',
-          profile,
-          seam(),
-          (id) => sessions.get(id),
-          ledgerFor(sidecar),
-          undefined,
-          runtimeFactory(freshCounts),
+        new AcpProfileAdapter({
+          profileId: 'test',
+          readConfig: profile,
+          subprocess: seam(),
+          sessionOf: (id) => sessions.get(id),
+          ledgerStore: ledgerFor(sidecar),
+          runtimeFactory: runtimeFactory(freshCounts),
           sidecar,
-        ).stream(request('fresh', message)),
+        }).stream(request('fresh', message)),
       )
       expect(freshCounts).toEqual({ starts: 1, forks: 0, prompts: 1 })
     } finally {
@@ -1217,16 +1185,15 @@ describe('ordinary seeded fork admission', () => {
         const parent = makeSession(parentMessage)
         sessions.set('parent', parent)
         await drain(
-          new AcpProfileAdapter(
-            'test',
-            profile,
-            seam(),
-            (id) => sessions.get(id),
-            ledgerFor(sidecar),
-            undefined,
-            runtimeFactory({ starts: 0, forks: 0, prompts: 0 }),
+          new AcpProfileAdapter({
+            profileId: 'test',
+            readConfig: profile,
+            subprocess: seam(),
+            sessionOf: (id) => sessions.get(id),
+            ledgerStore: ledgerFor(sidecar),
+            runtimeFactory: runtimeFactory({ starts: 0, forks: 0, prompts: 0 }),
             sidecar,
-          ).stream(request('parent', parentMessage)),
+          }).stream(request('parent', parentMessage)),
         )
         const marked = await parentWithReplay(sidecar, 'parent', parent)
         sessions.set(
@@ -1244,16 +1211,15 @@ describe('ordinary seeded fork admission', () => {
         const counts = { starts: 0, forks: 0, prompts: 0 }
         await expect(
           drain(
-            new AcpProfileAdapter(
-              'test',
-              profile,
-              seam(),
-              (id) => sessions.get(id),
-              ledgerFor(sidecar),
-              undefined,
-              runtimeFactory(counts, scenario === 'unsupported' ? undefined : async () => undefined),
+            new AcpProfileAdapter({
+              profileId: 'test',
+              readConfig: profile,
+              subprocess: seam(),
+              sessionOf: (id) => sessions.get(id),
+              ledgerStore: ledgerFor(sidecar),
+              runtimeFactory: runtimeFactory(counts, scenario === 'unsupported' ? undefined : async () => undefined),
               sidecar,
-            ).stream(request('child', message)),
+            }).stream(request('child', message)),
           ),
         ).rejects.toMatchObject({ code: 'ACP_FORK_UNAVAILABLE' })
         expect(counts).toEqual({ starts: 0, forks: 0, prompts: 0 })
@@ -1274,16 +1240,15 @@ describe('ordinary seeded fork admission', () => {
       const parent = makeSession(parentMessage)
       sessions.set('parent', parent)
       await drain(
-        new AcpProfileAdapter(
-          'test',
-          profile,
-          seam(),
-          (id) => sessions.get(id),
-          ledgerFor(sidecar),
-          undefined,
-          runtimeFactory({ starts: 0, forks: 0, prompts: 0 }),
+        new AcpProfileAdapter({
+          profileId: 'test',
+          readConfig: profile,
+          subprocess: seam(),
+          sessionOf: (id) => sessions.get(id),
+          ledgerStore: ledgerFor(sidecar),
+          runtimeFactory: runtimeFactory({ starts: 0, forks: 0, prompts: 0 }),
           sidecar,
-        ).stream(request('parent', parentMessage)),
+        }).stream(request('parent', parentMessage)),
       )
       const marked = await parentWithReplay(sidecar, 'parent', parent)
       sessions.set('parent', marked)
@@ -1305,16 +1270,15 @@ describe('ordinary seeded fork admission', () => {
       }
       await expect(
         drain(
-          new AcpProfileAdapter(
-            'test',
-            profile,
-            seam(),
-            (id) => sessions.get(id),
-            ledgerFor(sidecar),
-            undefined,
-            runtimeFactory(counts, async () => undefined),
-            changing,
-          ).stream(request('child', message)),
+          new AcpProfileAdapter({
+            profileId: 'test',
+            readConfig: profile,
+            subprocess: seam(),
+            sessionOf: (id) => sessions.get(id),
+            ledgerStore: ledgerFor(sidecar),
+            runtimeFactory: runtimeFactory(counts, async () => undefined),
+            sidecar: changing,
+          }).stream(request('child', message)),
         ),
       ).rejects.toMatchObject({ code: 'ACP_FORK_UNAVAILABLE' })
       expect(counts).toEqual({ starts: 0, forks: 0, prompts: 0 })
@@ -1340,16 +1304,15 @@ describe('empty native fork seed admission', () => {
         snapshotEvents: source.snapshotEvents,
       })
       const counts = { starts: 0, forks: 0, prompts: 0 }
-      const adapter = new AcpProfileAdapter(
-        'test',
-        profile,
-        seam(),
-        (id) => (id === 'empty-child' ? session : undefined),
-        ledgerFor(sidecar),
-        undefined,
-        runtimeFactory(counts),
+      const adapter = new AcpProfileAdapter({
+        profileId: 'test',
+        readConfig: profile,
+        subprocess: seam(),
+        sessionOf: (id) => (id === 'empty-child' ? session : undefined),
+        ledgerStore: ledgerFor(sidecar),
+        runtimeFactory: runtimeFactory(counts),
         sidecar,
-      )
+      })
       const result = drain(adapter.stream(request('empty-child', message)))
       if (count === 0) {
         await expect(result).resolves.toBeUndefined()

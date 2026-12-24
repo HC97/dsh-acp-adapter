@@ -22,7 +22,6 @@ import {
   type AuditRecoverySnapshot,
 } from '../data/audit-status.ts'
 import type { AcpDiagnosticView } from '../../contract/remote.ts'
-import { isApprovalReviewFailureCode } from '../../contract/approval-review.ts'
 import { matchesDiagnosticView } from '../../contract/diagnostics.ts'
 import { useAuditSupport } from './AcpAuditSupport.ts'
 import { localSettlementText, recoveryText } from './AcpRecoveryDock.ts'
@@ -66,6 +65,18 @@ export function auditEntryMatchesQuery(t: Translate, entry: AcpAuditTimelineEntr
   ].some((value) => value.toLocaleLowerCase().includes(normalized))
 }
 
+const legacyReviewFailureCodes = new Set<AcpLocaleKey>([
+  'incomplete-evidence',
+  'invalid-response',
+  'unverified-reviewer',
+  'model-unavailable',
+  'review-unavailable',
+])
+
+function isLegacyReviewFailureCode(value: unknown): value is AcpLocaleKey {
+  return typeof value === 'string' && legacyReviewFailureCodes.has(value as AcpLocaleKey)
+}
+
 /** Display only explicit recorded reasons, never infer a cause from an outcome. */
 export function auditRecordedCause(t: Translate, entry: AcpAuditTimelineEntry): string | null {
   if (entry.detail === null) return null
@@ -83,7 +94,7 @@ export function auditRecordedCause(t: Translate, entry: AcpAuditTimelineEntry): 
     if (
       entry.summaryCode === 'permission.ai-review-result' &&
       entry.status === 'error' &&
-      isApprovalReviewFailureCode(value?.failureCode)
+      isLegacyReviewFailureCode(value?.failureCode)
     )
       return t(value.failureCode)
     const reason = [value?.reason, value?.detail, value?.cause, value?.note].find(

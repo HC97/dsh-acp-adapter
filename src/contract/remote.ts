@@ -13,10 +13,9 @@
  * @module @zaimokuza/dsh-acp-adapter/contract/remote
  */
 
-export type AcpAccountProvider = 'codex' | 'devin' | 'antigravity' | 'claude' | 'opencode'
+export type AcpAccountProvider = 'codex' | 'antigravity' | 'acp'
 
 export type { AcpStorageView } from './storage.ts'
-export type { AcpReviewHistoryEntry, AcpReviewHistoryResponse } from './review-history.ts'
 export type { AcpCreatedAgentSession } from './created-agent-session.ts'
 export type { AcpHandoffCommand, AcpHandoffTarget, AcpHandoffView } from './handoff.ts'
 
@@ -34,6 +33,7 @@ export type AcpAccountWindow = {
 )
 
 export interface AcpAccountUsageView {
+  readonly source?: 'acp'
   /** The previous verified snapshot survived a temporary transport failure. checkedAt is still the original time. */
   readonly stale?: true
   /** Unless stale is set, partial reads retain only fields reported by this query. */
@@ -97,7 +97,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
 export interface AcpCapabilityFacts {
   /** `session/load`（重启后恢复 ACP 上下文的前提）。 */
   readonly loadSession: boolean
-  /** `session/list`（恢复前查重/列会话）。 */
+  /** `session/list`（恢复失败后的有界诊断）。 */
   readonly sessionList: boolean
   /** `session/close`（probe/会话清理的「释放资源」步）。 */
   readonly sessionClose: boolean
@@ -209,13 +209,6 @@ export type AcpProbePhaseView = 'initialize' | 'session'
  * **密钥边界** 只回显 command/args/loginHint，env 永不在响应里（钉版）。
  */
 export interface AcpProviderHealth {
-  /** @deprecated Older Hosts may report a version-specific restriction. */
-  readonly reviewVersionUnsupported?: true
-  /** Verified launch configuration for an explicit review selection. Settings managers only. */
-  readonly reviewIdentity?: string
-  /** Available review models from a verified local peer. */
-  readonly openCodeReviewModels?: readonly { readonly id: string; readonly name: string }[]
-  readonly devinReviewModels?: readonly { readonly id: string; readonly name: string }[]
   readonly id: string
   readonly name: string
   readonly command: string
@@ -231,7 +224,6 @@ export interface AcpProviderHealth {
   /** Same configuration is being probed. State and diagnostics describe the last completed check. */
   readonly checking?: true
   /** Configuration refusal is not a protocol probe or process failure. */
-  readonly unavailableReason?: 'agent-retired'
   /**
    * 上次 probe 快照（llm-stub 缓存；首次目录构建前为 'never'）。成功分支携带
    * authMethods（收窄后）、agentInfo/capabilities（initialize 握手实际值）、
@@ -279,6 +271,16 @@ export interface AcpProviderHealth {
       }
 }
 
+/** Live activation snapshot of DSH host-owned capabilities that pass through to ACP routes. */
+export interface AcpHostLinkedCapabilitiesView {
+  readonly computerUse: boolean
+  readonly forge: boolean
+  readonly worktree: boolean
+  readonly externalMcpToolCount: number
+  readonly mcpResources: boolean
+  readonly archiveNeedsReview?: boolean
+}
+
 /** `health()` 的整包视图。 */
 export interface AcpHealthView {
   readonly providers: readonly AcpProviderHealth[]
@@ -286,8 +288,8 @@ export interface AcpHealthView {
   readonly liveSessions: readonly AcpLiveSessionContinuity[] | null
   /** Present only when this Host runs a DSH version other than the one the adapter is built for. */
   readonly hostVersion?: AcpHostVersionMismatchView
-  /** This Host cannot run an isolated review process on its execution backend. */
-  readonly localReviewUnavailable?: true
+  /** Live DSH host capability state for read-only display in ACP host supplements settings. */
+  readonly hostCapabilities?: AcpHostLinkedCapabilitiesView
 }
 
 export interface AcpHostVersionMismatchView {
@@ -606,10 +608,22 @@ export interface AcpAgentModeView {
   readonly description?: string | null
 }
 
+export type AcpNativeCommandKind = 'command' | 'skill'
+
+export type AcpNativeCommandOrigin = 'workspace' | 'user' | 'agent'
+
+export interface AcpNativeCommandEntry {
+  readonly name: string
+  readonly description: string
+  readonly inputHint?: string
+  readonly kind?: AcpNativeCommandKind
+  readonly origin?: AcpNativeCommandOrigin
+}
+
 /** A whole-list announcement from this connected conversation's Agent. Never restored from disk or discovery. */
 export interface AcpNativeCommandDirectory {
   readonly connectionId: string
-  readonly commands: readonly { readonly name: string; readonly description: string; readonly inputHint?: string }[]
+  readonly commands: readonly AcpNativeCommandEntry[]
 }
 
 /** A composer requesting pre-binding discovery must name its selected route. */
@@ -620,22 +634,9 @@ export interface AcpSessionControlsTarget {
   readonly preselectionRevision?: number
 }
 
-/** Current eligibility and activity for this connection, independent of past audit events. */
-type ReviewAvailability =
-  | { readonly state: 'ready' | 'reviewing'; readonly model: string }
-  | { readonly state: 'manual'; readonly reason: 'agent' | 'environment' | 'reconnect' }
-  /** @deprecated Earlier Hosts reported fixed-version restrictions here. */
-  | { readonly state: 'manual'; readonly reason: 'version'; readonly version: string }
-  | { readonly state: 'model-unavailable' }
-
-export type AcpSessionApprovalReviewView = ReviewAvailability & {
-  /** Session-local invalidation for committed review facts. Open views reread the durable ledger. */
-  readonly historyRevision?: number
-}
-
 export interface AcpAgentSessionSnapshotView {
+  readonly notice?: { readonly id: string; readonly text: string; readonly severity: 'info' | 'warning' | 'error' }
   readonly nativeCommands?: AcpNativeCommandDirectory
-  readonly approvalReview?: AcpSessionApprovalReviewView
   /** Only a discovery hint. No write has been acknowledged by this conversation's Agent. */
   readonly preselection?: true
   readonly preselectionRevision?: number
@@ -644,6 +645,8 @@ export interface AcpAgentSessionSnapshotView {
   readonly firstPromptCommitted?: true
   readonly sessionId: string
   readonly profileId: string
+  /** Host-resolved preset. Only this signal permits preset-specific copy. */
+  readonly agentRuntime?: 'antigravity' | 'codex' | undefined
   readonly modeWritable?: boolean
   readonly pendingModeId?: string | null
   /** Present for an established main session that delegated its model to the Agent. */
@@ -686,45 +689,3 @@ export const ACP_AGENT_CONFIG_STATES = [
   'incompatible',
 ] as const
 export type AcpAgentConfigState = (typeof ACP_AGENT_CONFIG_STATES)[number]
-
-/** A live ACP descendant whose exact runtime ownership was verified by the Host. */
-export interface AcpApprovalChildView {
-  readonly sessionId: string
-  readonly parentSessionId: string
-  readonly name: string
-  readonly mode: 'continuable' | 'one-shot'
-  /** Optional display identity for the one live binary ACP approval. Never authorizes an answer. */
-  readonly pendingApproval?: { readonly requestId: string; readonly toolCallId: string }
-  /** Direct-child to descendant path; never includes unrelated or inherited history. */
-  readonly path: readonly { readonly sessionId: string; readonly name: string }[]
-}
-
-export type { DelegationInteraction } from './delegation.ts'
-export interface AcpTeamInteractionView {
-  readonly interaction: import('./delegation.ts').DelegationInteraction | null
-  readonly defaultInteraction: import('./delegation.ts').DelegationInteraction
-  readonly availableBeforeMembers: boolean
-}
-
-/** ACP team management facts; unknown model state is explicit, never inherited from the Lead. */
-export interface AcpTeamMemberView {
-  readonly profileId: string | null
-  readonly sessionId: string
-  readonly name: string
-  readonly status: 'running' | 'inactive'
-  readonly model: string | null
-  readonly pendingModel?: string | null
-  readonly modelWritable?: boolean
-  readonly modelUnavailableReason?: 'model-switch' | null
-  readonly description: string | null
-}
-
-/** Model choices belong to one member's existing ACP profile. */
-export interface AcpTeamMemberModelsView {
-  readonly currentModel: string | null
-  readonly pendingModel: string | null
-  readonly models: readonly { readonly id: string; readonly name: string }[]
-  readonly writable: boolean
-  /** Only restoring currentModel is supported after this member has started. */
-  readonly unavailableReason?: 'model-switch'
-}

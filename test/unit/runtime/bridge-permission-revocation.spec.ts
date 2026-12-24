@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type * as acp from '@agentclientprotocol/sdk'
-import { createDshToolBridge } from '../../../src/host/tools/bridge.ts'
+import { createFixtureToolBridge } from '../../support/fixture-tool-lease.ts'
 import type { AcpMcpLease } from '../../../src/runtime/session/mcp-lease.ts'
 import { AcpSessionRuntime } from '../../../src/runtime/session/session-runtime.ts'
 import { sharedTestSubprocess } from '../../fixtures/subprocess-seam-testing.ts'
@@ -39,7 +39,7 @@ it('revokes a title-only manual target without granting identity or cancelling i
       return () => listeners.delete(name)
     },
   } as unknown as Context
-  const lease = await createDshToolBridge(ctx, agent.id, { mcpCapabilities: { http: true } }, 'antigravity', [
+  const lease = await createFixtureToolBridge(ctx, agent.id, { mcpCapabilities: { http: true } }, 'antigravity', [
     ...definitions.values(),
   ])
   if (lease === undefined) throw new Error('Missing bridge fixture')
@@ -147,6 +147,7 @@ it.each(['unchanged', 'ended', 'replaced', 'unattended', 'worktree', 'worktree-r
     const argv = [process.execPath, '-e', script]
     const runtime = new AcpSessionRuntime({
       profileId: 'elicitation-admission-fixture',
+      agentRuntime: 'codex',
       config: { command: process.execPath, args: argv.slice(1), env: {} },
       subprocess: seam,
       cwd: process.cwd(),
@@ -169,7 +170,6 @@ it.each(['unchanged', 'ended', 'replaced', 'unattended', 'worktree', 'worktree-r
         if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text')
           received.push(update.content.text)
       },
-      undefined,
       undefined,
       undefined,
       undefined,

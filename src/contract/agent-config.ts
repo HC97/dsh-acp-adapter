@@ -1,6 +1,4 @@
 /** Browser-safe profile contract and identity rules. */
-import type { NativeFileToolName } from './delegation.ts'
-import type { OpenCodeProjectTool } from './opencode-project-tools.ts'
 /**
  * Settings namespace storing the ACP agent list.
  * 当前设置区段与包名一致。旧 `dsh-acp` settings 由
@@ -54,21 +52,10 @@ export interface AcpStubAgentConfig {
   env: Record<string, string>
   /** Login guidance shown when a probe fails with auth_required. */
   loginHint?: string
-  /** Explicit specialized runtime; the original supported built-in profile IDs remain a fallback.
-   * Catalog metadata never grants runtime behavior. Unknown profiles use generic ACP.
-   */
+  /** Optional preset binding. Catalog metadata never grants runtime behavior. */
   runtime?: AcpConfiguredRuntime
   /** Registry identity for display metadata only; never grants runtime behavior. */
   catalogId?: string
-  /** Optional review model when AI approval is enabled. By default, use the confirmed session model. */
-  openCodeReviewModel?: string
-  /** DSH tools explicitly allowed for the listed local OpenCode projects. */
-  openCodeProjectTools?: readonly OpenCodeProjectTool[]
-  /** Exact native mode ID requested for fresh delegated sessions of this profile. */
-  delegatedMode?: string
-  nativeFileTools?: readonly NativeFileToolName[]
-  /** Exact local workspace directories whose native file operations the user enabled. */
-  nativeFileWorkspaces?: readonly string[]
 }
 
 /** One ACP agent's stored configuration (the `dsh-acp-adapter` settings per-id value). */
@@ -76,15 +63,22 @@ export type AcpAgentConfig = AcpStubAgentConfig
 
 /** Identity of a probe result. Labels, login guidance and environment ordering do not change the launch. */
 export function acpProbeConfigKey<
-  C extends Pick<AcpStubAgentConfig, 'command' | 'args' | 'env'> & { readonly runtime?: AcpConfiguredRuntime },
+  C extends {
+    readonly command: string
+    readonly args?: readonly string[] | undefined
+    readonly env?: Readonly<Record<string, string>> | undefined
+    readonly runtime?: AcpConfiguredRuntime | undefined
+  },
 >(config: C): string {
-  const envKeys = Object.keys(config.env).sort()
-  const envHashes = Object.entries(config.env)
+  const args = Array.isArray(config.args) ? config.args : []
+  const env = config.env && typeof config.env === 'object' ? config.env : {}
+  const envKeys = Object.keys(env).sort()
+  const envHashes = Object.entries(env)
     .sort(([left], [right]) => left.localeCompare(right))
-    .map(([key, value]) => [key, shortSecretHash(value)])
+    .map(([key, value]) => [key, shortSecretHash(String(value))])
   return JSON.stringify({
     command: config.command,
-    args: config.args,
+    args,
     envKeys,
     envHashes,
     runtime: config.runtime ?? null,
@@ -103,58 +97,69 @@ function shortSecretHash(value: string): string {
 
 // Runtime identities are shared; their trusted execution behavior stays host-side.
 
-/** Explicitly supported ACP backend identity bindings. */
-export type AcpAgentId = 'devin' | 'codex' | 'claude' | 'codebuddy' | 'antigravity'
+export const ACP_AGENT_IDS = ['codex', 'antigravity'] as const
+export type AcpAgentId = (typeof ACP_AGENT_IDS)[number]
+// Unknown persisted identifiers are inert. Only AcpAgentId can select an adapter.
+export type AcpConfiguredRuntime = string
 
-/** Read compatibility only: a retired binding remains unavailable until explicitly removed. */
-export type AcpConfiguredRuntime = AcpAgentId | 'kimi'
+type LaunchIdentity = {
+  readonly runtime?: AcpConfiguredRuntime | undefined
+  readonly command?: string | undefined
+  readonly args?: readonly string[] | undefined
+}
 
-/** 所有可显式绑定的合法 runtime（settings schema 使用）。 */
-export const ACP_AGENT_IDS: readonly AcpAgentId[] = ['devin', 'codex', 'claude', 'codebuddy', 'antigravity']
-
-/** Profile-ID fallback predates explicit runtime bindings and is limited to the original supported IDs. */
-const LEGACY_RUNTIME_IDS: readonly AcpAgentId[] = ['devin', 'codex', 'claude']
+/** Only explicitly selected presets own a singleton slot. Manual commands can have several profiles. */
+export function presetRuntime(config?: LaunchIdentity) {
+  return config?.runtime === 'codex' || config?.runtime === 'antigravity' ? config.runtime : undefined
+}
 
 const RUNTIME_REGISTRY_IDS: Readonly<Record<AcpAgentId, string>> = {
-  devin: 'devin',
   codex: 'codex-acp',
-  claude: 'claude-acp',
-  codebuddy: 'codebuddy-code',
   antigravity: 'antigravity-acp',
 }
 
-/** Explicit binding wins; only the original built-in profile IDs retain legacy fallback. */
-export function effectiveRuntimeOf(
-  id: string,
-  config?: { readonly runtime?: AcpConfiguredRuntime },
-): AcpAgentId | undefined {
-  if (retiredAgentReason(id, config) !== undefined) return undefined
-  return (
-    (config?.runtime as AcpAgentId | undefined) ??
-    (LEGACY_RUNTIME_IDS.includes(id as AcpAgentId) ? (id as AcpAgentId) : undefined)
-  )
-}
-
-/** Retained settings are never silently rebound to generic ACP or launched. */
-export function retiredAgentReason(
-  id: string,
-  config?: { readonly runtime?: AcpConfiguredRuntime },
-): string | undefined {
-  return config?.runtime === 'kimi' || (config?.runtime === undefined && id === 'kimi')
-    ? 'Kimi support has been removed. This saved configuration and its history are retained; remove the configuration explicitly when no longer needed.'
-    : undefined
+/** A user-chosen ID and display metadata do not identify a protocol implementation. */
+export function effectiveRuntimeOf(id: string, config?: LaunchIdentity): AcpAgentId | undefined {
+  const preset = presetRuntime(config)
+  if (preset || !config?.command) return preset
+  if (isDirectAntigravityLaunch(id, { command: config.command, args: config.args })) return 'antigravity'
+  if (/[\\/]/.test(config.command) && !absoluteLaunchPath(config.command)) return undefined
+  return /(?:^|[\\/])codex-acp(?:\.(?:exe|cmd))?$/i.test(config.command) && !config.args?.length ? 'codex' : undefined
 }
 
 /** Catalog metadata does not participate in execution identity. */
 export function catalogIdOf(
   id: string,
-  config: { readonly runtime?: AcpConfiguredRuntime; readonly catalogId?: string },
-): string {
+  config: LaunchIdentity & { readonly catalogId?: string | undefined },
+): string | undefined {
   const runtime = effectiveRuntimeOf(id, config)
-  return config.catalogId ?? (runtime === undefined ? id : RUNTIME_REGISTRY_IDS[runtime])
+  return config.catalogId ?? (runtime === undefined ? undefined : RUNTIME_REGISTRY_IDS[runtime])
 }
 
-/** Used only when creating a catalog preset; never infer runtime from saved catalogId. */
-export function runtimeForCatalogId(id: string): AcpAgentId | undefined {
-  return ACP_AGENT_IDS.find((runtime) => RUNTIME_REGISTRY_IDS[runtime] === id)
+export function absoluteLaunchPath(value: string, platform?: string): boolean {
+  const windows = /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/.test(value)
+  return platform === 'win32' ? windows : value.startsWith('/') || (platform === undefined && windows)
+}
+
+/** Match the direct CLI form shared by billing and conversation cleanup.
+ * Never infer this from catalog metadata, wrappers or relative paths. */
+export function isDirectAntigravityLaunch(
+  _id: string,
+  config: {
+    readonly command: string
+    readonly args?: readonly string[] | undefined
+    readonly runtime?: AcpConfiguredRuntime | undefined
+  },
+  platform?: string,
+): boolean {
+  if (/[\\/]/.test(config.command) && !absoluteLaunchPath(config.command, platform)) return false
+  const runtime = presetRuntime(config)
+  const file = config.command.split(/[\\/]/).at(-1)?.toLowerCase()
+  const args = Array.isArray(config.args) ? config.args : []
+  return (
+    (runtime === undefined || runtime === 'antigravity') &&
+    (file === 'agy' || (file === 'agy.exe' && (platform === undefined || platform === 'win32'))) &&
+    args[0] === 'acp' &&
+    (args.length === 1 || (args.length === 2 && args[1] === '--stdio'))
+  )
 }

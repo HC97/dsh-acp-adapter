@@ -28,6 +28,12 @@ describe('ACP profile route launch contract', () => {
       // A real executable copy also works on Windows without symlink privileges.
       fs.copyFileSync(process.execPath, command, fs.constants.COPYFILE_FICLONE)
       fs.chmodSync(command, 0o700)
+      // Homebrew Node loads libnode relative to its executable on macOS.
+      if (process.platform === 'darwin') {
+        const library = 'libnode.' + process.versions.modules + '.dylib'
+        const file = path.resolve(path.dirname(fs.realpathSync(process.execPath)), '../lib', library)
+        if (fs.existsSync(file)) fs.symlinkSync(file, path.join(directory, library))
+      }
       const config = acpSettingsSchema({
         agents: {
           'path-test': {
@@ -40,10 +46,15 @@ describe('ACP profile route launch contract', () => {
       }).agents['path-test']!
       const subprocess = (await sharedTestSubprocess()).seam
       expect(await subprocess.resolveExecutable(config.command)).toBe(command)
-      adapter = new AcpProfileAdapter('path-test', () => config, { ok: true, seam: subprocess }, undefined, {
-        begin: async () => undefined,
-        settle: async () => undefined,
-        read: async () => undefined,
+      adapter = new AcpProfileAdapter({
+        profileId: 'path-test',
+        readConfig: () => config,
+        subprocess: { ok: true, seam: subprocess },
+        ledgerStore: {
+          begin: async () => undefined,
+          settle: async () => undefined,
+          read: async () => undefined,
+        },
       })
       expect((await adapter.listModels('acp-path-test')).length).toBeGreaterThan(0)
     } finally {
@@ -71,10 +82,15 @@ describe('ACP profile route launch contract', () => {
         MOCK_LOG: path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-acp-profile-route-')), 'agent.log'),
       },
     }
-    const adapter = new AcpProfileAdapter('route-test', () => config, { ok: true, seam: subprocess }, undefined, {
-      begin: async () => undefined,
-      settle: async () => undefined,
-      read: async () => undefined,
+    const adapter = new AcpProfileAdapter({
+      profileId: 'route-test',
+      readConfig: () => config,
+      subprocess: { ok: true, seam: subprocess },
+      ledgerStore: {
+        begin: async () => undefined,
+        settle: async () => undefined,
+        read: async () => undefined,
+      },
     })
 
     const models = await adapter.listModels('acp-route-test')

@@ -2,7 +2,7 @@ import type * as acp from '@agentclientprotocol/sdk'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import type { Locator, Page } from 'playwright'
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { connectFreshWorkspaceZh, writeComposerDraft } from '#host-support'
@@ -13,8 +13,6 @@ import {
 import { launchAdapterWorld, root } from './scaffold.ts'
 import { launchBrowser, newEnglishPage, type TestBrowser } from './browser.ts'
 import { required } from './required.ts'
-import { isOpenCodeQuestion } from '../../src/agents/compatibility.ts'
-import { openCodeQuestionFixture } from '../fixtures/opencode-question.ts'
 
 const provider = 'elicitation-ui-control'
 const model = 'elicitation-ui-model'
@@ -483,199 +481,6 @@ it('renders ACP elicitation detail once in the native question composer', async 
     }
     if (page !== undefined) await page.screenshot({ path: join(evidence, 'failure.png') }).catch(() => undefined)
     throw error
-  } finally {
-    await browser?.close()
-    await host.close()
-  }
-})
-
-it('keeps OpenCode custom answers on one page, independent fields separate and permission Skip a cancellation', async () => {
-  const host = await launchAdapterWorld()
-  let browser: TestBrowser | undefined
-  let mode: 'fields' | 'skip' | 'permission' | 'opencode-choice' | 'opencode-custom' = 'fields'
-  let outcome: acp.CreateElicitationResponse | undefined
-  const evidence = join(root, '.local/e2e-acp-elicitation-detail', process.env.DSH_E2E_ELECTRON ? 'electron' : 'web')
-  mkdirSync(evidence, { recursive: true })
-  try {
-    await host.ctx.settings.replace('locale', { preference: 'zh' })
-    host.ctx.effect(() =>
-      host.ctx.llm.registerAdapter(
-        [provider],
-        new ElicitationUiControl(async (request) => {
-          const agent = required(host.ctx.agents.get(required(request.sessionId)))
-          const permission = mode === 'permission'
-          const openCode = mode.startsWith('opencode-') ? openCodeQuestionFixture() : undefined
-          const handler = createAcpNativeElicitationHandler({
-            userQuestions: required(host.ctx.get('userQuestions') as AcpNativeElicitationDeps['userQuestions']),
-            getAgent: () => agent,
-            locale: 'zh-CN',
-            ...(permission ? { hostToolName: 'bash' } : {}),
-            ...(openCode && isOpenCodeQuestion('OpenCode', openCode.request, openCode.tool)
-              ? { pairedQuestion: 'opencode' }
-              : {}),
-          })
-          const params: acp.CreateElicitationRequest = {
-            requestId: `acp-elicitation-optional-${mode}`,
-            mode: 'form',
-            message: permission ? 'Allow the tool?' : '选择方案并按需补充独立的部署说明。',
-            ...(permission ? { _meta: { codex_approval_kind: 'mcp_tool_call' } } : {}),
-            requestedSchema: {
-              type: 'object',
-              properties: permission
-                ? { persist: { type: 'string', enum: ['once', 'session', 'always'] } }
-                : {
-                    plan: {
-                      type: 'string',
-                      title: '方案',
-                      oneOf: [{ const: 'pro', title: '专业版' }],
-                    },
-                    plan_custom: {
-                      type: 'string',
-                      title: '部署说明',
-                      description: '描述所选方案需要的部署调整。',
-                      minLength: 3,
-                    },
-                  },
-              required: [],
-            },
-          }
-          outcome = await handler(openCode?.request ?? params, request.signal)
-        }),
-      ),
-    )
-    await host.ctx.agentDefaultModel.saveSelection({ provider, model })
-    browser = await launchBrowser({ headless: true, channel: process.env.DSH_E2E_BROWSER_CHANNEL })
-    const page = await newEnglishPage(browser, 844)
-    page.setDefaultTimeout(10_000)
-    const errors: string[] = []
-    page.on('pageerror', (error) => errors.push(error.message))
-    await page.goto(host.authenticatedUrl)
-    await connectFreshWorkspaceZh(page, host.workspaceCwd)
-    await page.setViewportSize({ width: 390, height: 844 })
-    expect(await page.evaluate(() => window.innerWidth)).toBe(390)
-    const card = page.locator('div[data-question-key] > section')
-
-    for (const next of ['opencode-choice', 'opencode-custom', 'fields', 'skip', 'permission'] as const) {
-      mode = next
-      outcome = undefined
-      const theme = next === 'skip' ? 'dark' : 'light'
-      await host.ctx.settings.replace('ui-theme', { preference: theme })
-      await expect.poll(() => page.evaluate(() => document.documentElement.style.colorScheme)).toBe(theme)
-      const settled = host.whenTurnSettled(60_000)
-      await writeComposerDraft(page, page.locator('[data-composer-input]').first(), `ELICITATION_OPTIONAL_${next}`)
-      await page.getByRole('button', { name: /^(?:Send message|发送消息)$/ }).click()
-      await card.waitFor()
-      let expected: acp.CreateElicitationResponse
-      if (next === 'opencode-choice' || next === 'opencode-custom') {
-        expected = { action: 'accept', content: next === 'opencode-choice' ? { q0: 'B' } : { q0_custom: 'My plan' } }
-        await expect.poll(() => card.locator('h2').innerText()).toBe('Plan')
-        if (next === 'opencode-choice') await card.getByRole('radio', { name: 'B', exact: true }).click()
-        else await card.getByPlaceholder('输入你的答案').fill('My plan')
-        expect(await card.locator('h2').innerText()).toBe('Plan')
-        await card.locator('footer button').last().click()
-      } else if (next === 'permission') {
-        expected = { action: 'cancel' }
-        await expect.poll(() => card.locator('h2').innerText()).toBe('授权范围')
-        expect(await card.getByText('可选', { exact: true }).count()).toBe(0)
-        await page.screenshot({ path: join(evidence, 'permission-skip-390-light.png'), animations: 'disabled' })
-        await card.getByRole('button', { name: '跳过', exact: true }).click()
-      } else {
-        expected = {
-          action: 'accept',
-          content: { plan: 'pro', ...(next === 'fields' ? { plan_custom: '沿用已有部署' } : {}) },
-        }
-        await expect.poll(() => card.locator('h2').innerText()).toBe('方案')
-        await card.getByText('可选', { exact: true }).waitFor()
-        await card.getByRole('radio', { name: '专业版', exact: true }).click()
-        await expect.poll(() => card.locator('h2').innerText()).toBe('部署说明')
-        await card.getByText('描述所选方案需要的部署调整。', { exact: true }).waitFor()
-        await card.getByText('可选', { exact: true }).waitFor()
-        if (next === 'fields') await card.getByPlaceholder('输入你的答案').fill('沿用已有部署')
-        await page.screenshot({ path: join(evidence, `optional-${next}-390-${theme}.png`), animations: 'disabled' })
-        if (next === 'fields') await card.locator('footer button').last().click()
-        else await card.getByRole('button', { name: '跳过', exact: true }).click()
-      }
-      await settled
-      await card.waitFor({ state: 'hidden' })
-      await page.locator('[data-composer-input][contenteditable="true"]').waitFor()
-      expect(outcome).toEqual(expected)
-    }
-    expect(errors).toEqual([])
-  } finally {
-    await browser?.close()
-    await host.close()
-  }
-})
-
-it('round-trips Claude AskUserQuestion custom answers through native DSH pages and ACP', async () => {
-  const host = await launchAdapterWorld()
-  let browser: TestBrowser | undefined
-  const log = join(host.workspaceCwd, 'claude-questions.log')
-  const evidence = join(root, '.local/e2e-acp-elicitation-detail', process.env.DSH_E2E_ELECTRON ? 'electron' : 'web')
-  mkdirSync(evidence, { recursive: true })
-  try {
-    await host.ctx.settings.replace('locale', { preference: 'zh' })
-    await host.ctx.settings.replace('dsh-acp-adapter', {
-      agents: {
-        'claude-acp': {
-          name: 'Claude question fixture',
-          runtime: 'claude',
-          command: process.execPath,
-          args: [join(root, 'test/mock-agent/mock-agent.ts')],
-          env: {
-            HOME: host.workspaceCwd,
-            MOCK_SCENARIO: 'regression',
-            MOCK_PROFILE: 'claude',
-            MOCK_AGENT_NAME: '@agentclientprotocol/claude-agent-acp',
-            MOCK_AGENT_VERSION: '0.113.0',
-            MOCK_LOG: log,
-          },
-        },
-      },
-    })
-    const provider = 'acp-claude-acp'
-    await expect.poll(() => host.ctx.llm.listProviders().some((entry) => entry.id === provider)).toBe(true)
-    await host.ctx.agentDefaultModel.saveSelection({ provider, model: 'mock-model-a' })
-    browser = await launchBrowser({ headless: true, channel: process.env.DSH_E2E_BROWSER_CHANNEL })
-    const page = await newEnglishPage(browser)
-    page.setDefaultTimeout(15_000)
-    await page.goto(host.authenticatedUrl)
-    await connectFreshWorkspaceZh(page, host.workspaceCwd)
-    const card = page.locator('div[data-question-key] > section')
-    const answers = () =>
-      [...readFileSync(log, 'utf8').matchAll(/claude answer=(.+)/g)].map((match) => JSON.parse(match[1]!))
-    for (const mode of ['SINGLE', 'BATCH'] as const) {
-      await writeComposerDraft(page, page.locator('[data-composer-input]').first(), `E2E_CLAUDE_ASK_${mode}`)
-      const settled = host.whenTurnSettled(35_000)
-      void settled.catch(() => undefined)
-      await page.getByRole('button', { name: '发送消息', exact: true }).click()
-      await card.getByRole('radio', { name: 'Two', exact: true }).waitFor()
-      expect(await card.locator('h2').innerText()).toBe('Branch stack')
-      if (mode === 'SINGLE') {
-        await card.getByPlaceholder('输入你的答案').fill('My custom branch')
-        await card.screenshot({ path: join(evidence, 'claude-single.png'), animations: 'disabled' })
-        expect(await card.getByText('1 / 1', { exact: true }).count()).toBe(1)
-      } else {
-        await card.getByRole('radio', { name: 'Two', exact: true }).click()
-        await card.getByRole('checkbox', { name: 'Linux', exact: true }).click()
-        await card.getByRole('checkbox', { name: 'macOS', exact: true }).click()
-        await card.getByPlaceholder('输入你的答案').fill('Windows')
-        expect(await card.getByText('2 / 2', { exact: true }).count()).toBe(1)
-        await card.screenshot({ path: join(evidence, 'claude-batch.png'), animations: 'disabled' })
-      }
-      await card.locator('footer button').last().click()
-      await settled
-      await card.waitFor({ state: 'hidden' })
-      await page.locator('[data-composer-input][contenteditable="true"]').waitFor()
-      expect(answers().at(-1)).toEqual({
-        action: 'accept',
-        content:
-          mode === 'SINGLE'
-            ? { question_0_custom: 'My custom branch' }
-            : { question_0: 'Two', question_1: ['Linux', 'macOS'], question_1_custom: 'Windows' },
-      })
-    }
-    expect(answers()).toHaveLength(2)
   } finally {
     await browser?.close()
     await host.close()

@@ -1,5 +1,4 @@
 /** Host services available to the ACP Remote endpoints. */
-import type { AcpReviewHistoryPage } from '../contract/review-history.ts'
 import type { AcpCreatedAgentSession } from '../contract/created-agent-session.ts'
 import type { AcpProbeSnapshotLike } from './provider-health.ts'
 import type { AcpHandoffCommand, AcpHandoffTarget, AcpHandoffView } from '../contract/handoff.ts'
@@ -8,16 +7,11 @@ import type { AcpAgentConfig } from '../domain/session/agent-config.ts'
 import type { AcpSessionContinuityState } from '../runtime/session/continuity.ts'
 import { ACP_SUBPROCESS_UNAVAILABLE_MESSAGE, type SubprocessSeamResolution } from '../runtime/process/subprocess.ts'
 import { queryExecutableVersion } from '../runtime/process/executable-version.ts'
-import { supportsLocalApprovalReview } from '../contract/approval-review.ts'
 import type {
   AcpStorageView,
-  AcpApprovalChildView,
-  AcpTeamMemberView,
-  AcpTeamInteractionView,
-  DelegationInteraction,
-  AcpTeamMemberModelsView,
   AcpRecoveryView,
   AcpHostVersionMismatchView,
+  AcpHostLinkedCapabilitiesView,
   AcpAuditTimelineEntry,
   AcpActivityFilterView,
   AcpActivityView,
@@ -26,6 +20,13 @@ import type {
 } from '../contract/remote.ts'
 
 export interface AcpProbeCacheLike {
+  readonly accountRevision?: number
+  readPeerAccount?(
+    signal: AbortSignal,
+    authorize: () => void,
+  ): Promise<
+    (import('../protocol/v1/peer-status.ts').PeerAccountStatus & { readonly isCurrent: () => boolean }) | undefined
+  >
   probeSnapshot(routeId: string): AcpProbeSnapshotLike | undefined
   probeInFlight?(routeId: string, key: string): boolean
   invalidateProbe(routeId: string): void
@@ -58,7 +59,6 @@ export interface AcpAgentSessionControlLike {
     authorized: () => boolean,
     expectedRevision: number | undefined,
   ): AcpAgentSessionSnapshotView
-  setTeamMemberMode?(sessionId: string, modeId: string): Promise<AcpAgentSessionSnapshotView>
   agentSessionSnapshot(sessionId: string): Promise<AcpAgentSessionSnapshotView>
   setAgentSessionOption(
     sessionId: string,
@@ -73,8 +73,6 @@ export interface AcpRemoteServiceDeps {
     status(): AcpStorageView
     schedule(enabled: boolean): AcpStorageView
   }
-  /** Returns only allowlisted review facts from the current session’s durable ledger. */
-  recentApprovalReviews?: (sessionId: string, beforeSeq?: number) => Promise<AcpReviewHistoryPage>
   createdSessions?: (source: string) => readonly AcpCreatedAgentSession[]
   selectBlankSessionModel?: (id: string, target: AcpHandoffTarget, authorize: () => void) => Promise<void>
   restoreHandoffSource?: (
@@ -103,19 +101,6 @@ export interface AcpRemoteServiceDeps {
     canSelectModel: () => boolean,
     confirmation: { only: boolean; allowed: () => boolean; expected?: { provider: string; model: string } },
   ) => Promise<void>
-  /** Live runtime ownership; deliberately accepts native as well as ACP parents. */
-  approvalChildren?: (parent: string) => readonly AcpApprovalChildView[] | Promise<readonly AcpApprovalChildView[]>
-  teamManagement?: {
-    readInteraction?(lead: string): AcpTeamInteractionView | null
-    setInteraction?(lead: string, interaction: DelegationInteraction | null): Promise<AcpTeamInteractionView>
-    /** Internal resource ancestry; Remote filters it before exposing each member. */
-    members(
-      lead: string,
-      canRead?: (id: string) => boolean,
-    ): Promise<readonly (AcpTeamMemberView & { readonly resourcePath: readonly string[] })[]>
-    models?(lead: string, member: string): Promise<AcpTeamMemberModelsView>
-    selectModel?(lead: string, member: string, model: string, authorize?: () => void): Promise<AcpTeamMemberModelsView>
-  }
 
   /** Registry：agent 列表 + probe 缓存（快照/刷新）。 */
   registry: AcpHealthRegistryLike
@@ -128,6 +113,8 @@ export interface AcpRemoteServiceDeps {
   hostCompatible?: () => boolean
   /** Exact Host version this adapter is built for versus the running one; absent when they agree or cannot be read. */
   hostVersion?: () => AcpHostVersionMismatchView | undefined
+  /** Live DSH host capability state exposed to the ACP settings panel. */
+  hostCapabilities?: () => AcpHostLinkedCapabilitiesView | undefined
   /** 可执行存在性检查；缺省 `seam.resolveExecutable`（seam 缺席时恒 false）。 */
   checkExecutable?: (command: string, searchEnv: Record<string, string>, signal: AbortSignal) => Promise<boolean>
   /** 版本查询；缺省经 seam 的 `<command> --version` 尽力而为（seam 缺席时恒 null）。 */
@@ -300,10 +287,9 @@ export function resolveRemoteDependencies(deps: AcpRemoteServiceDeps) {
     nativeFork: deps.nativeFork,
     retryModelSwitchInput: deps.retryModelSwitchInput,
     registry: deps.registry,
-    approvalChildren: deps.approvalChildren,
-    teamManagement: deps.teamManagement,
     hostCompatible: deps.hostCompatible ?? (() => true),
     hostVersion: deps.hostVersion ?? (() => undefined),
+    hostCapabilities: deps.hostCapabilities ?? (() => undefined),
     checkExecutable,
     queryVersion,
     listLiveSessions: deps.listLiveSessions ?? null,
@@ -319,8 +305,6 @@ export function resolveRemoteDependencies(deps: AcpRemoteServiceDeps) {
     activityReadStatus: deps.activityReadStatus ?? null,
     projectedSubagentIds: deps.projectedSubagentIds ?? null,
     imageInputAvailable: deps.imageInputAvailable ?? false,
-    localAiReview:
-      subprocess.ok && subprocess.seam.localExecution === true && supportsLocalApprovalReview(process.platform),
   } as const
 }
 

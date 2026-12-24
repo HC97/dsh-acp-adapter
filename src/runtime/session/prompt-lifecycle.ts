@@ -47,18 +47,7 @@ function structuredJsonRpcCode(error: unknown): number | null {
 }
 
 function structuredProviderErrorKind(error: unknown): 'resource_exhausted' | 'unavailable' {
-  try {
-    if (error instanceof AcpClientError && error.kind === 'resource-exhausted') return 'resource_exhausted'
-    if (typeof error !== 'object' || error === null || !('cause' in error)) return 'unavailable'
-    const cause = (error as { readonly cause?: unknown }).cause
-    if (typeof cause !== 'object' || cause === null || !('data' in cause)) return 'unavailable'
-    const data = (cause as { readonly data?: unknown }).data
-    return typeof data === 'object' && data !== null && 'errorKind' in data && data.errorKind === 'resource_exhausted'
-      ? 'resource_exhausted'
-      : 'unavailable'
-  } catch {
-    return 'unavailable'
-  }
+  return error instanceof AcpClientError && error.kind === 'resource-exhausted' ? 'resource_exhausted' : 'unavailable'
 }
 
 export function startPromptTrace(

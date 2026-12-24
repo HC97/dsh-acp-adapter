@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { appendFileSync, chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
-import { isAbsolute, join, resolve } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { Page } from 'playwright'
 import { expect, it } from 'vitest'
@@ -23,15 +23,15 @@ type MainRequestEvidence = {
   effectiveProvider: string
   effectiveModel: string
   toolSchemaCount: number
-  requiredToolSchemas: { read: boolean; todo_write: boolean }
+  requiredToolSchemas: { todo_write: boolean }
 }
 type RequestRouteEvidence = { sessionId: string; provider: string; model: string }
 
 const optedIn = process.env.DSH_E2E_LIVE_MCP_CONTINUATION === '1'
 const TOTAL_TIMEOUT_MS = 6 * 60_000
 const PHASE_TIMEOUT_MS = 120_000
-const HOST_TOOL_LIMIT = 8
-const profiles = ['devin', 'codebuddy', 'antigravity'] as const
+const HOST_TOOL_LIMIT = 1
+const profiles = ['codex', 'antigravity'] as const
 type Profile = (typeof profiles)[number]
 
 type ObservedToolResult = {
@@ -114,7 +114,7 @@ function safeDiagnostic(event: LiveDiagnosticEvent, hash: (value: string) => str
 }
 
 it.skipIf(!optedIn)(
-  'continues a real DSH MCP todo and file read for the selected ACP profile',
+  'continues a real DSH MCP todo for the selected ACP profile',
   async () => {
     const startedAt = Date.now()
     const deadlineAt = startedAt + TOTAL_TIMEOUT_MS
@@ -248,7 +248,7 @@ it.skipIf(!optedIn)(
       }
     }
 
-    let profile: Profile = 'devin'
+    let profile: Profile = 'antigravity'
     let model = ''
     let envKeys: string[] = []
     let args: string[] = []
@@ -286,7 +286,7 @@ it.skipIf(!optedIn)(
         void closeHost()
         throw new Error(`LIVE_MCP_STOPPED:${stickyViolation}`)
       }
-      const profileId = profile === 'codebuddy' ? 'codebuddy-code' : profile
+      const profileId = profile
       const provider = `acp-${profileId}`
       await host.ctx.settings.replace('dsh-acp-adapter', {
         agents: {
@@ -308,9 +308,7 @@ it.skipIf(!optedIn)(
       ).toBe(true)
       await host.ctx.agentDefaultModel.saveSelection({ provider, model })
 
-      const workspace = resolve(host.workspaceCwd, 'workspace')
-      const marker = `MCP_READ_${runId.slice(0, 12)}`
-      const markerPath = join(workspace, `live-mcp-${runId}.txt`)
+      const marker = `MCP_TODO_${runId.slice(0, 12)}`
       host.ctx.tools.guard((execution) => {
         hostToolCount += 1
         if (stickyViolation !== undefined) return `LIVE_MCP_GUARD:${stickyViolation}`
@@ -322,11 +320,6 @@ it.skipIf(!optedIn)(
         const args = asRecord(execution.arguments)
         const todos = args?.todos
         const todoArgs = asRecord(Array.isArray(todos) ? todos[0] : undefined)
-        const allowedRead =
-          execution.name === 'read' &&
-          args !== undefined &&
-          args.file_path === markerPath &&
-          Object.keys(args).length === 1
         const allowedTodo =
           execution.name === 'todo_write' &&
           args !== undefined &&
@@ -335,9 +328,9 @@ it.skipIf(!optedIn)(
           todos.length === 1 &&
           todoArgs !== undefined &&
           Object.keys(todoArgs).length === 2 &&
-          todoArgs.content === 'Read the temporary marker file' &&
+          todoArgs.content === marker &&
           todoArgs.status === 'completed'
-        const allowed = allowedRead || allowedTodo
+        const allowed = allowedTodo
         if (!allowed || hostToolCount > HOST_TOOL_LIMIT) {
           stop(!allowed ? `TOOL_SCOPE_${execution.name}` : 'HOST_TOOL_LIMIT')
           return `LIVE_MCP_GUARD:${stickyViolation}`
@@ -375,7 +368,6 @@ it.skipIf(!optedIn)(
         const toolSchemas = request.tools ?? []
         const toolNames = new Set(toolSchemas.map((schema) => schema.name))
         const requiredToolSchemas = {
-          read: toolNames.has('read'),
           todo_write: toolNames.has('todo_write'),
         }
         const agent = host?.ctx.agents.get(request.sessionId as never)
@@ -405,7 +397,7 @@ it.skipIf(!optedIn)(
             `LIVE_MCP_ROUTE_MISMATCH:${requestedProvider}:${requestedModel}:${effectiveProvider}:${effectiveModel}`,
           )
         }
-        if (!requiredToolSchemas.read || !requiredToolSchemas.todo_write) {
+        if (!requiredToolSchemas.todo_write) {
           stop('REQUIRED_DSH_MCP_TOOL_SCHEMA_MISSING')
           throw new Error('LIVE_MCP_REQUIRED_DSH_MCP_TOOL_SCHEMA_MISSING')
         }
@@ -458,8 +450,6 @@ it.skipIf(!optedIn)(
       page.on('pageerror', (error) => pageErrors.push(error.message))
       await page.goto(host.authenticatedUrl)
       await connectFreshWorkspace(page, host.workspaceCwd)
-      writeFileSync(markerPath, `${marker}\n`, { mode: 0o600 })
-      expect(existsSync(markerPath)).toBe(true)
       const waitForAssistantText = async (text: string): Promise<void> => {
         await page!
           .locator('[data-chat-flow-kind="assistant-step"]')
@@ -502,39 +492,34 @@ it.skipIf(!optedIn)(
       await evidenceShot('start')
       const firstMainRequestCount = mainRequests.length
       const initialHostToolCount = hostToolCount
-      const discovery =
-        profile === 'codebuddy'
-          ? ' CodeBuddy defers MCP schemas: first use ToolSearch to discover read and todo_write on the exact server named in "Current DSH tools connection". Invoke those returned fully qualified MCP tool names through DeferExecuteTool with {toolName,params}. These two discovery/dispatch wrappers are allowed solely to reach the current DSH MCP tools; private Read, TaskCreate, TaskUpdate and other native tools are forbidden.'
-          : ''
       await writeComposerDraft(
         page,
         page.locator('[data-composer-input]').first(),
-        `For this isolated verification, use only the current DSH MCP connection tools listed by tools/list: read and todo_write.${discovery} Do not use shell, bash, Python, or tools outside this route. Call the DSH read exactly once with arguments {"file_path":${JSON.stringify(markerPath)}} and no other arguments. Also call the DSH todo_write exactly once with arguments {"todos":[{"content":"Read the temporary marker file","status":"completed"}]}. These are independent read and persistence probes; their completion order does not matter. Reply with the exact file contents only.`,
+        'Use the DSH MCP connection to call todo_write exactly once with a single completed todo. Set content to ' +
+          marker +
+          ' and status to completed. Do not use any other tools. After success reply with exactly ' +
+          marker,
       )
       const settled = host.whenTurnSettled(PHASE_TIMEOUT_MS)
       void settled.catch(() => undefined)
       await page.getByRole('button', { name: 'Send message', exact: true }).click()
       sessionId = await phase('mcp-turn', () => settled)
       await assertPhaseRoutes(firstMainRequestCount, sessionId, true)
-      expect(hostToolCount - initialHostToolCount).toBe(2)
+      expect(hostToolCount - initialHostToolCount).toBe(1)
       const firstSessionId = sessionId
       const completed = snapshotEvents(sessionId)
       const turnEnd = completed.findLast((event) => event.type === 'turn/end')
       expect(turnEnd?.type === 'turn/end' ? turnEnd.data.reason.kind : undefined).toBe('completed')
       const todoEvent = completed.filter((event) => event.type === 'todo/write').at(-1)
       expect(todoEvent?.type === 'todo/write' ? todoEvent.data.todos : undefined).toEqual([
-        { content: 'Read the temporary marker file', status: 'completed' },
+        { content: marker, status: 'completed' },
       ])
-      const readResult = observedResults.find((result) => result.name === 'read')
-      expect(readResult).toBeDefined()
-      expect(readResult?.isError).toBe(false)
-      expect(readResult?.result).toContain(marker)
       const todoResult = observedResults.find((result) => result.name === 'todo_write')
       expect(todoResult).toBeDefined()
       expect(todoResult?.isError).toBe(false)
       const todoArgs = asRecord(todoResult?.args)
-      expect(todoArgs?.todos).toEqual([{ content: 'Read the temporary marker file', status: 'completed' }])
-      expect(observedResults.map((result) => result.name).sort()).toEqual(['read', 'todo_write'])
+      expect(todoArgs?.todos).toEqual([{ content: marker, status: 'completed' }])
+      expect(observedResults.map((result) => result.name).sort()).toEqual(['todo_write'])
       const firstAssistant = completed.filter((event) => event.type === 'assistant/message').at(-1)
       const firstAssistantText =
         firstAssistant?.type === 'assistant/message'
@@ -600,11 +585,11 @@ it.skipIf(!optedIn)(
       expect(markerReply(lastAssistantText)).toBe(followupMarker)
       expect(continued.filter((event) => event.type === 'todo/write').at(-1)).toMatchObject({
         type: 'todo/write',
-        data: { todos: [{ content: 'Read the temporary marker file', status: 'completed' }] },
+        data: { todos: [{ content: marker, status: 'completed' }] },
       })
-      expect(observedResults).toHaveLength(2)
-      expect(observedResults.map((result) => result.name).sort()).toEqual(['read', 'todo_write'])
-      expect(hostToolCount).toBe(2)
+      expect(observedResults).toHaveLength(1)
+      expect(observedResults.map((result) => result.name).sort()).toEqual(['todo_write'])
+      expect(hostToolCount).toBe(1)
       expect(providerToolStatuses.size).toBeLessThanOrEqual(16)
       expect(mainRequests.length).toBeGreaterThanOrEqual(2)
       expect(
@@ -617,10 +602,7 @@ it.skipIf(!optedIn)(
         ),
       ).toBe(true)
       expect(
-        mainRequests.every(
-          (request) =>
-            request.toolSchemaCount > 0 && request.requiredToolSchemas.read && request.requiredToolSchemas.todo_write,
-        ),
+        mainRequests.every((request) => request.toolSchemaCount > 0 && request.requiredToolSchemas.todo_write),
       ).toBe(true)
       expect(requestRoutes.length).toBeGreaterThan(0)
       expect(requestRoutes.every((route) => route.provider === provider && route.model === model)).toBe(true)

@@ -248,9 +248,7 @@ function Draft({
       current = false
     }
   }, [loadModelCatalog])
-  const historyAvailable = useAgentSettings((state) =>
-    state.status === 'ready' && state.value ? state.value.handoffHistoryTool !== false : !record.historyToolDisabled,
-  )
+  const historyAvailable = false
   const managed = useRouteOwnership((routes) => includesRoute(routes.providers, record.target.provider))
   const id = managed ? acpAgentIdFromRoute(record.target.provider) : undefined
   const profile = useAgentSettings((state) => (id ? iconProfiles(state)?.[id] : undefined))

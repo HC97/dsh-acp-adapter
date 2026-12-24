@@ -30,27 +30,16 @@ const b = 'local/b'
 const models = new Set([a, b])
 const config = {
   name: 'Local',
-  command: 'opencode',
-  args: ['acp'],
-  env: {
-    OPENCODE_CONFIG_CONTENT: JSON.stringify({
-      provider: {
-        local: {
-          models: {
-            a: { limit: { context: 32000 } },
-            b: { limit: { context: 12000 }, modalities: { input: ['text'] } },
-          },
-        },
-      },
-    }),
-  },
+  command: 'local-agent',
+  args: [],
+  env: { TEST_SETTING: 'a' },
 }
 const binding: AcpBindingData = {
   provider: 'acp-local',
   profileId: 'local',
   agentSessionId: 'remote-id',
   canonicalCwd: realpathSync.native(process.cwd()),
-  agent: { name: 'OpenCode' },
+  agent: { name: 'example-acp' },
   protocolVersion: 1,
   generation: 1,
   bindingEpoch: 1,
@@ -78,98 +67,111 @@ function usage(model: string, used: number, size: number, sessionId = binding.ag
   return turn
 }
 
-it.each(['same confirmation', 'still pending', 'changed choice', 'reselected'] as const)(
-  'checks the pending resend inside the control queue (%s)',
-  async (scenario) => {
-    const id = SessionId('queued-retry')
-    await store.append(id, { kind: 'binding', data: binding })
-    const option = {
-      type: 'select' as const,
-      id: 'model',
-      category: 'model',
-      name: 'Model',
-      currentValue: a,
-      options: [a, b].map((value) => ({ value, name: value })),
+it.each([
+  'same confirmation',
+  'still pending',
+  'changed choice',
+  'reselected',
+  'no load',
+  'ambiguous',
+  'changed id',
+] as const)('checks the pending resend inside the control queue (%s)', async (scenario) => {
+  const id = SessionId('queued-retry')
+  await store.append(id, { kind: 'binding', data: binding })
+  const option = {
+    type: 'select' as const,
+    id: 'model',
+    category: 'model',
+    name: 'Model',
+    currentValue: a,
+    options: [a, b].map((value) => ({ value, name: value })),
+  }
+  await store.changeManagedModelIntent(id, {
+    bindingKey: modeIntentBindingKey(binding),
+    optionId: option.id,
+    target: a,
+    confirmed: true,
+  })
+  const session = withSessionFacts({
+    workingDirectory: binding.canonicalCwd,
+    managedModelRoute: () => true,
+    snapshotEvents: () => [],
+  })
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let refuseFirst = scenario === 'still pending'
+  const set = vi.fn(async (_id: string, value: string | boolean) => {
+    entered.resolve()
+    await release.promise
+    if (refuseFirst) {
+      refuseFirst = false
+      return
     }
-    await store.changeManagedModelIntent(id, {
-      bindingKey: modeIntentBindingKey(binding),
-      optionId: option.id,
-      target: a,
+    option.currentValue = String(value)
+    if (scenario === 'changed id') option.id = 'replaced'
+  })
+  const subprocess = await sharedTestSubprocess()
+  const adapter = new AcpProfileAdapter({
+    profileId: 'local',
+    readConfig: () => config,
+    subprocess: { ok: true, seam: { ...subprocess.seam, localExecution: true } },
+    sessionOf: () => session,
+    ledgerStore: {} as never,
+    runtimeFactory: () => ({
+      acpSessionId: binding.agentSessionId,
+      agentInfo: { name: 'example-acp', version: '1' },
+      agentCapabilities: { loadSession: scenario !== 'no load' },
+      configOptions: scenario === 'ambiguous' ? [option, { ...option, id: 'other' }] : [option],
+      setConfigOption: set,
+      start: async () => undefined,
+      restore: async () => 'reused',
+      prompt: async () => {
+        throw new Error('A control must never send a prompt')
+      },
+      close: async () => undefined,
+    }),
+    sidecar: store,
+  })
+  const select = (value: string, retry?: AcpManagedModelIntent) =>
+    adapter.setAgentSessionOption(id, { kind: 'config', id: option.id, value }, () => true, undefined, retry)
+  try {
+    if (scenario === 'ambiguous' || scenario === 'no load' || scenario === 'changed id') {
+      release.resolve()
+      await expect(select(b)).rejects.toThrow()
+      expect(set).toHaveBeenCalledTimes(scenario === 'changed id' ? 1 : 0)
+      expect(await store.readManagedModelIntent(id)).not.toMatchObject({ target: b, confirmed: true })
+      return
+    }
+    const first = select(b)
+    await Promise.race([entered.promise, first])
+    const pending = await store.readManagedModelIntent(id)
+    expect(pending).toMatchObject({ target: b, confirmed: false })
+    const choices = [first]
+    if (scenario === 'changed choice' || scenario === 'reselected') choices.push(select(a))
+    if (scenario === 'reselected') choices.push(select(b))
+    const resend = select(b, pending)
+    const results = Promise.allSettled([...choices, resend])
+    release.resolve()
+    const settled = await results
+    if (scenario === 'still pending') {
+      expect(settled.map(({ status }) => status)).toEqual(['rejected', 'fulfilled'])
+      expect(set.mock.calls.map(([, value]) => value)).toEqual([b, b])
+      expect(await store.readManagedModelIntent(id)).toMatchObject({ confirmed: true, target: b, revision: 4 })
+      return
+    }
+    expect(settled.slice(0, -1).map(({ status }) => status)).toEqual(choices.map(() => 'fulfilled'))
+    expect(settled.at(-1)?.status).toBe(scenario === 'same confirmation' ? 'fulfilled' : 'rejected')
+    expect(set.mock.calls.map(([, value]) => value)).toEqual([b, a, b].slice(0, choices.length))
+    expect(await store.readManagedModelIntent(id)).toMatchObject({
       confirmed: true,
+      target: scenario === 'changed choice' ? a : b,
+      revision: 1 + 2 * choices.length,
     })
-    const session = withSessionFacts({
-      workingDirectory: binding.canonicalCwd,
-      managedModelRoute: () => true,
-      snapshotEvents: () => [],
-    })
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
-    let refuseFirst = scenario === 'still pending'
-    const set = vi.fn(async (_id: string, value: string | boolean) => {
-      entered.resolve()
-      await release.promise
-      if (refuseFirst) {
-        refuseFirst = false
-        return
-      }
-      option.currentValue = String(value)
-    })
-    const subprocess = await sharedTestSubprocess()
-    const adapter = new AcpProfileAdapter(
-      'local',
-      () => config,
-      { ok: true, seam: { ...subprocess.seam, localExecution: true } },
-      () => session,
-      {} as never,
-      undefined,
-      () => ({
-        acpSessionId: binding.agentSessionId,
-        agentInfo: { name: 'OpenCode', version: '1' },
-        configOptions: [option],
-        setConfigOption: set,
-        start: async () => undefined,
-        restore: async () => 'reused',
-        prompt: async () => {
-          throw new Error('A control must never send a prompt')
-        },
-        close: async () => undefined,
-      }),
-      store,
-    )
-    const select = (value: string, retry?: AcpManagedModelIntent) =>
-      adapter.setAgentSessionOption(id, { kind: 'config', id: option.id, value }, () => true, undefined, retry)
-    try {
-      const first = select(b)
-      await Promise.race([entered.promise, first])
-      const pending = await store.readManagedModelIntent(id)
-      expect(pending).toMatchObject({ target: b, confirmed: false })
-      const choices = [first]
-      if (scenario === 'changed choice' || scenario === 'reselected') choices.push(select(a))
-      if (scenario === 'reselected') choices.push(select(b))
-      const resend = select(b, pending)
-      const results = Promise.allSettled([...choices, resend])
-      release.resolve()
-      const settled = await results
-      if (scenario === 'still pending') {
-        expect(settled.map(({ status }) => status)).toEqual(['rejected', 'fulfilled'])
-        expect(set.mock.calls.map(([, value]) => value)).toEqual([b, b])
-        expect(await store.readManagedModelIntent(id)).toMatchObject({ confirmed: true, target: b, revision: 4 })
-        return
-      }
-      expect(settled.slice(0, -1).map(({ status }) => status)).toEqual(choices.map(() => 'fulfilled'))
-      expect(settled.at(-1)?.status).toBe(scenario === 'same confirmation' ? 'fulfilled' : 'rejected')
-      expect(set.mock.calls.map(([, value]) => value)).toEqual([b, a, b].slice(0, choices.length))
-      expect(await store.readManagedModelIntent(id)).toMatchObject({
-        confirmed: true,
-        target: scenario === 'changed choice' ? a : b,
-        revision: 1 + 2 * choices.length,
-      })
-    } finally {
-      release.resolve()
-      await adapter.close()
-    }
-  },
-)
+  } finally {
+    release.resolve()
+    await adapter.close()
+  }
+})
 
 it('restores only the last successful model at the exact binding head with settled delivery', async () => {
   await usage(a, 100, 32000).commit(store, 's', binding, a)
@@ -194,7 +196,7 @@ it('restores only the last successful model at the exact binding head with settl
   expect(await lastConfirmedBindingModel(store, 's', binding, a)).toBe(false)
 })
 
-it('can reselect the cancelled CodeBuddy model on its original binding without reporting a successful answer or usage', async () => {
+it('can reselect the cancelled ACP model on its original binding without reporting a successful answer or usage', async () => {
   const cancelled = { ...binding, agent: {}, profileId: 'codebuddy', provider: 'acp-codebuddy' }
   const observe = usage(a, 100, 32000)
   await observe.commit(store, 's', cancelled, a, 'cancelled')
@@ -232,8 +234,13 @@ it.each(['completed', 'cancelled'] as const)(
 it.each(['original', 'pre-upgrade'])('recovers the picker label only for its %s binding', async (kind) => {
   const id = SessionId('old-session')
   let currentBinding: AcpBindingData =
-    kind === 'original'
-      ? { ...binding, executionHost: 'local', workspaceId: 'original-workspace' }
+    kind !== 'pre-upgrade'
+      ? {
+          ...binding,
+
+          executionHost: 'local',
+          workspaceId: 'original-workspace',
+        }
       : { ...binding, launchFingerprint: acpLaunchFingerprint({ profileId: 'local', config, platform: 'linux' }) }
   await store.append(id, { kind: 'binding', data: currentBinding })
   await store.changeManagedModelIntent(id, {
@@ -268,16 +275,14 @@ it.each(['original', 'pre-upgrade'])('recovers the picker label only for its %s 
     throw new Error('Restoring a picker label must not spawn an Agent')
   })
   const adapterFor = (local: boolean) =>
-    new AcpProfileAdapter(
-      'local',
-      () => profile,
-      { ok: true, seam: { ...subprocess.seam, ...(local && { localExecution: true as const }), spawn } },
-      () => ({ workingDirectory, transferLocation: { cwd: workingDirectory, workspaceId } }) as never,
-      {} as never,
-      undefined,
-      undefined,
-      store,
-    )
+    new AcpProfileAdapter({
+      profileId: 'local',
+      readConfig: () => profile,
+      subprocess: { ok: true, seam: { ...subprocess.seam, ...(local && { localExecution: true as const }), spawn } },
+      sessionOf: () => ({ workingDirectory, transferLocation: { cwd: workingDirectory, workspaceId } }) as never,
+      ledgerStore: {} as never,
+      sidecar: store,
+    })
   const adapter = adapterFor(true)
   const otherHost = adapterFor(false)
   try {
@@ -295,7 +300,7 @@ it.each(['original', 'pre-upgrade'])('recovers the picker label only for its %s 
       workspaceId = 'original-workspace'
     }
     expect(await adapter.confirmedLegacyModel(id, 'acp-local')).toBe(b)
-    profile = { ...config, env: { OPENCODE_CONFIG_CONTENT: '{}' } }
+    profile = { ...config, env: { TEST_SETTING: 'changed' } }
     expect(await adapter.confirmedLegacyModel(id, 'acp-local')).toBeUndefined()
     profile = config
     workingDirectory = root
@@ -322,13 +327,13 @@ it.each(['original', 'pre-upgrade'])('recovers the picker label only for its %s 
   }
 })
 
-it('warns on a first switch using a corroborated inline model limit, without exposing the previous usage on B', async () => {
+it('does not infer an unobserved model limit or expose the previous usage on B', async () => {
   await usage(a, 16280, 32000).commit(store, 's', binding, a)
-  const feedback = await readManagedModelFeedback(store, 's', binding, config, models)
+  const feedback = await readManagedModelFeedback(store, 's', binding, models)
   expect(feedback).toMatchObject({
     lastSuccessfulModel: a,
-    capacityRisks: [{ model: b, lastUsed: 16280, targetSize: 12000 }],
   })
+  expect(feedback.capacityRisks).toBeUndefined()
   const reading = { used: 16280, size: 32000, percent: 50.9, cost: null }
   expect(matchedManagedContextUsage(reading, b, feedback)).toBeNull()
   expect(matchedManagedContextUsage(reading, a, feedback)).toEqual(reading)
@@ -336,14 +341,9 @@ it('warns on a first switch using a corroborated inline model limit, without exp
     matchedManagedContextUsage({ ...reading, cost: { amount: 42, currency: 'USD' } }, a, feedback)?.cost,
   ).toBeNull()
   expect(matchedManagedContextUsage({ ...reading, size: 9000 }, a, feedback)).toBeNull()
-  expect((await readManagedModelFeedback(store, 's', binding, config, new Set([a]))).capacityRisks).toBeUndefined()
-  const changedConfig = { ...config, env: { OPENCODE_CONFIG_CONTENT: config.env.OPENCODE_CONFIG_CONTENT + ' ' } }
-  expect((await readManagedModelFeedback(store, 's', binding, changedConfig, models)).capacityRisks).toBeUndefined()
-  expect(
-    (await readManagedModelFeedback(store, 's', binding, { ...config, command: 'other-server' }, models)).capacityRisks,
-  ).toBeUndefined()
+  expect((await readManagedModelFeedback(store, 's', binding, new Set([a]))).capacityRisks).toBeUndefined()
   await usage(a, 16280, 25600).commit(store, 's', { ...binding, committedPromptOrdinal: 2 }, a)
-  expect((await readManagedModelFeedback(store, 's', binding, config, models)).capacityRisks).toBeUndefined()
+  expect((await readManagedModelFeedback(store, 's', binding, models)).capacityRisks).toBeUndefined()
 })
 
 it('retains the last successful model after reopening and trusts previously observed windows only inside the same binding', async () => {
@@ -404,10 +404,9 @@ it('ignores usage from child sessions and discards outcomes whose actual model c
   expect(await readManagedModelFeedback(store, 's', binding)).toEqual({ lastSuccessfulModel: a })
 })
 
-it('validates image input on the actual connection and the bound OpenCode model before sending', () => {
+it('validates image input on the actual ACP connection before sending', () => {
   const image = [{ type: 'image' as const, data: 'AA==', mimeType: 'image/png' }]
-  expect(() => assertManagedModelImageInput(binding, config, b, true, image)).toThrow(/attached image/)
-  expect(() => assertManagedModelImageInput(binding, config, a, false, image)).toThrow(/attached image/)
-  expect(() => assertManagedModelImageInput(binding, config, a, true, image)).not.toThrow()
-  expect(() => assertManagedModelImageInput(binding, config, b, false, [{ type: 'text', text: 'hello' }])).not.toThrow()
+  expect(() => assertManagedModelImageInput(false, image)).toThrow(/attached image/)
+  expect(() => assertManagedModelImageInput(true, image)).not.toThrow()
+  expect(() => assertManagedModelImageInput(false, [{ type: 'text', text: 'hello' }])).not.toThrow()
 })

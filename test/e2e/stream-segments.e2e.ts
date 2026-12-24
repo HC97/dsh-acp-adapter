@@ -17,7 +17,7 @@ declare global {
   }
 }
 
-it.each(['claude', 'codex', 'devin'])(
+it.each(['antigravity', 'codex', 'generic'])(
   'preserves %s reasoning, message and tool boundaries live and after reload',
   async (profile) => {
     const host = await launchAdapterWorld({ renderProbe: true })
@@ -31,6 +31,7 @@ it.each(['claude', 'codex', 'devin'])(
         agents: {
           [profile]: {
             name: profile,
+            ...(profile === 'generic' ? {} : { runtime: profile }),
             command: process.execPath,
             args: [join(root, 'test/mock-agent/mock-agent.ts')],
             env: {
@@ -283,7 +284,7 @@ it.each(['claude', 'codex', 'devin'])(
         }
       }
       await host.ctx.settings.replace('ui-chat', { transcriptView: 'compact' })
-      if (profile === 'devin') {
+      if (profile === 'generic') {
         const dir = join(root, '.local/message-order-review')
         mkdirSync(dir, { recursive: true })
         await page.screenshot({ path: join(dir, 'stream.en.png'), fullPage: true })
@@ -298,7 +299,7 @@ it.each(['claude', 'codex', 'devin'])(
       await page.getByRole('button', { name: 'Send message', exact: true }).click()
       await page.locator('[data-chat-call-id$=":tool:segment-tail"]').waitFor({ state: 'attached' })
       await verifyOrder(true)
-      if (profile === 'devin')
+      if (profile === 'generic')
         await page.screenshot({ path: join(root, '.local/message-order-review/stream.live.png'), fullPage: true })
       await page.getByRole('button', { name: 'Stop generating', exact: true }).click()
       await cancelledTurn
@@ -309,7 +310,7 @@ it.each(['claude', 'codex', 'devin'])(
         await page.locator('[data-chat-flow-kind=assistant-step]').getByText('Stopped', { exact: true }).count(),
       ).toBe(1)
       expect(await page.getByRole('button', { name: 'Stopped', exact: true }).count()).toBe(1)
-      if (profile === 'claude') {
+      if (profile === 'antigravity') {
         // Reconnect can restore the transcript before either live or stored routes arrive.
         const remote = host.ctx.get('dshAcp') as AcpRemoteService
         const routes = vi.spyOn(remote, 'ownedProviderRoutes').mockResolvedValue({

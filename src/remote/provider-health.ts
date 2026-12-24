@@ -1,5 +1,5 @@
 /** Public provider status and the additional diagnostics visible to Host settings managers. */
-import type * as acp from '@agentclientprotocol/sdk'
+import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { AcpAuthMethod, AcpCapabilityFacts, AcpProbeCleanupView, AcpProviderHealth } from '../contract/remote.ts'
 import { acpModelSelection } from '../contract/model-selection.ts'
 import { acpCapabilityMatrix } from '../domain/policy/capability-matrix.ts'
@@ -98,7 +98,6 @@ export function sharedProviderStatus(row: AcpProviderHealth): AcpProviderHealth 
     version: null,
     state: row.state,
     ...(row.checking && { checking: true as const }),
-    ...(row.unavailableReason && { unavailableReason: row.unavailableReason }),
     probe:
       probe.status === 'ok'
         ? { ...probe, authMethods: null, agentInfo: null, cleanup: null }
@@ -132,9 +131,16 @@ export function probeRow(
       versionCompatibility: acpVersionCompatibility(referenceVersion, result.agentInfo?.version),
       // 端到端能力矩阵（广告 × adapter path；纯函数
       // 直通，形状与 contract `AcpCapabilityMatrixRow` 结构一致，无映射）
-      matrix: acpCapabilityMatrix(capabilities, {
-        imageInput: imageInputAvailable,
-      }),
+      matrix: acpCapabilityMatrix(
+        capabilities,
+        { imageInput: imageInputAvailable },
+        result.agentCapabilities == null
+          ? undefined
+          : {
+              resume: result.agentCapabilities.sessionCapabilities?.resume != null,
+              fork: result.agentCapabilities.sessionCapabilities?.fork != null,
+            },
+      ),
     }
   }
   return {

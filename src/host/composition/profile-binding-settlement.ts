@@ -1,8 +1,10 @@
-import type { AcpProfileRuntime } from './profile-adapter.ts'
+import type { AcpProfileRuntime } from './profile-runtime.ts'
 import { SessionId } from '@deepseek-ai/dsh-session/types'
 import { isDeepStrictEqual } from 'node:util'
-import type { AcpSidecar, AcpBindingData } from '../../persistence/sidecar.ts'
+import type { AcpBindingStore, AcpDispatchStore, AcpModeStore, AcpBindingData } from '../../persistence/sidecar.ts'
 import { acpOptionsSnapshotOf } from '../../persistence/options-snapshot.ts'
+import type { AcpStubAgentConfig } from '../../contract/agent-config.ts'
+import { normalizeAcpNativeCommandDirectory } from '../tools/native-command-catalog.ts'
 import type { DispatchLedger } from '../../runtime/session/dispatch-ledger.ts'
 import type { SessionLike } from '../../domain/session/current-step-admission.ts'
 
@@ -44,7 +46,11 @@ export interface AcpLocalSettlementSink {
 
 /** Persist a confirmed remote result against the exact binding it advanced. */
 export function profileBindingSettlement(
-  sidecar: AcpSidecar | undefined,
+  sidecar:
+    | (Pick<AcpBindingStore, 'readLatestBinding' | 'append' | 'commitDirectoryFork' | 'readRecoveryState'> &
+        Pick<AcpDispatchStore, 'clearDispatch'> &
+        Pick<AcpModeStore, 'writeOptionSnapshot'>)
+    | undefined,
   ledger: DispatchLedger,
   advanceBinding: (sessionId: string, parent: AcpBindingData, replacement: AcpBindingData) => void,
 ) {
@@ -163,9 +169,26 @@ export function profileBindingSettlement(
 }
 
 export function runtimeControlsSnapshot(
-  runtime: Pick<AcpProfileRuntime, 'configOptions' | 'currentModeId' | 'contextUsage' | 'modes'>,
+  runtime: Pick<AcpProfileRuntime, 'configOptions' | 'currentModeId' | 'contextUsage' | 'modes' | 'nativeCommands'>,
   generation: string,
+  commandContext?: {
+    readonly profileId: string
+    readonly profile: AcpStubAgentConfig | undefined
+    readonly cwd?: string | undefined
+  },
 ) {
+  const normalizedCommands =
+    runtime.nativeCommands === undefined
+      ? undefined
+      : commandContext === undefined
+        ? runtime.nativeCommands.commands
+        : normalizeAcpNativeCommandDirectory({
+            profileId: commandContext.profileId,
+            profile: commandContext.profile,
+            directory: runtime.nativeCommands,
+            cwd: commandContext.cwd,
+            enrichFromFilesystem: false,
+          })?.commands
   return acpOptionsSnapshotOf(runtime.configOptions, runtime.currentModeId, generation, Date.now(), {
     contextUsage: runtime.contextUsage === undefined ? null : runtime.contextUsage,
     modes:
@@ -179,6 +202,7 @@ export function runtimeControlsSnapshot(
               ...(mode.description === undefined ? {} : { description: mode.description }),
             })),
           },
+    ...(normalizedCommands === undefined ? {} : { commands: normalizedCommands }),
   })
 }
 

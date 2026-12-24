@@ -4,15 +4,12 @@ import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { questionTextIn } from '../../../src/contract/permission-question.ts'
 import { externalAgentPermissionQuestions } from '../../../src/host/composition/external-agent-questions.ts'
 import {
   createAcpNativePermissionHandler,
-  withDshTeamPermissionPresentation,
   type AcpPermissionAuditRecord,
 } from '../../../src/domain/policy/permissions.ts'
 import type { AcpNativeUserQuestionService } from '../../../src/domain/policy/elicitation.ts'
-import { intactPermissionInput } from '../../e2e/live-devin-team-scope.ts'
 
 // Use the pinned, published service through the existing Host installation.
 const requireDsh = createRequire(import.meta.resolve('@deepseek-ai/dsh/package.json'))
@@ -118,132 +115,6 @@ const question = {
 type Answer = Awaited<ReturnType<AcpNativeUserQuestionService['ask']>>
 
 describe('external permission root presentation', () => {
-  it.each([
-    ['en', 'send_message'],
-    ['zh', 'send_message'],
-    ['en', 'subagent'],
-    ['zh', 'subagent'],
-  ] as const)('keeps an exact original input proof in forwarded %s %s details', async (locale, tool) => {
-    const f = await fixture()
-    const text = 'Token: TEAM_forwarded. Verify the calculation, then report it.\n'.repeat(100)
-    const input =
-      tool === 'send_message'
-        ? { agent: 'lead', message: text }
-        : { name: 'calculator', description: 'Calculate 1+1', prompt: text }
-    const records: AcpPermissionAuditRecord[] = []
-    const ask = vi.fn<AcpNativeUserQuestionService['ask']>(async (request) => {
-      expect(request.agent).toBe(f.root)
-      const detail = request.questions[0]!.detail!
-      expect(detail).toMatch(locale === 'en' ? /^Source child session:/ : /^来源子会话:/)
-      const alternate = questionTextIn(request.questions[0]!, locale === 'en' ? 'zh' : 'en')
-      expect(alternate.detail).toMatch(locale === 'en' ? /^来源子会话:/ : /^Source child session:/)
-      expect(alternate.header).toMatch(locale === 'en' ? /^子会话授权:/ : /^Child permission:/)
-      expect(JSON.stringify(request.questions[0]!.acpTranslation)).not.toContain('TEAM_forwarded')
-      expect(alternate.detail).toContain(JSON.stringify(text).slice(1, -1))
-      const asked = records.find((entry) => entry.data.phase === 'asked')!.data
-      if (asked.phase !== 'asked') throw new Error('expected asked audit')
-      expect(() => intactPermissionInput(asked.toolCall.rawInputSummary, asked.toolCall.rawInputHash)).toThrow()
-      expect(intactPermissionInput(asked.toolCall.rawInputSummary, asked.toolCall.rawInputHash, detail)).toEqual(input)
-      expect(() =>
-        intactPermissionInput(asked.toolCall.rawInputSummary, asked.toolCall.rawInputHash, `${detail}\n\n${detail}`),
-      ).toThrow('DETAIL_INVALID')
-      return { answers: [] }
-    })
-    f.ctx.on('user-questions/request', ask as never)
-    await createAcpNativePermissionHandler({
-      getAgent: () => f.child,
-      userQuestions: f.native,
-      permissionQuestions: f.presenter(f.child, locale),
-      permissionProfile: 'devin',
-      audit: {
-        append: async (entry) => {
-          records.push(entry)
-        },
-      },
-    })({
-      sessionId: 'external-child',
-      toolCall: withDshTeamPermissionPresentation(
-        { toolCallId: 'long-input', title: tool, name: tool, rawInput: input },
-        { tool },
-      ),
-      options: [
-        { optionId: 'once', name: 'Allow', kind: 'allow_once' },
-        { optionId: 'session', name: 'Allow this session', kind: 'allow_always' },
-        { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
-      ],
-    })
-    expect(ask).toHaveBeenCalledOnce()
-  })
-
-  it.each([
-    ['root', 'subagent'],
-    ['child', 'subagent'],
-    ['root', 'send_message'],
-    ['child', 'send_message'],
-  ] as const)(
-    'keeps %s %s task details and authorization choices under the same native request',
-    async (owner, tool) => {
-      const f = await fixture()
-      const agent = f[owner]
-      const task = 'Review every case, then report the results.\n'.repeat(60)
-      const rawInput =
-        tool === 'subagent'
-          ? {
-              name: 'parser-reviewer',
-              description: 'Review parser',
-              prompt: task,
-              context: 'fresh',
-              model: 'explicit-model',
-              extra_scope: { path: '/restricted' },
-            }
-          : { agent: 'lead', message: task, extra_scope: { path: '/restricted' } }
-      const options = [
-        { optionId: 'once', kind: 'allow_once' as const, name: 'Allow once' },
-        { optionId: 'session', kind: 'allow_always' as const, name: 'Allow only this tool for this session' },
-        { optionId: 'deny', kind: 'reject_once' as const, name: 'Reject' },
-      ]
-      const ask = vi.fn(async (request: Parameters<AcpNativeUserQuestionService['ask']>[0]) => ({
-        answers: [{ id: request.questions[0]!.id, selected: [request.questions[0]!.options![1]!.label] }],
-      }))
-      f.ctx.on('user-questions/request', ask as never)
-      const audit: AcpPermissionAuditRecord[] = []
-      const handler = createAcpNativePermissionHandler({
-        getAgent: () => agent,
-        userQuestions: f.native,
-        permissionQuestions: f.presenter(agent),
-        audit: {
-          append: async (record) => {
-            audit.push(record)
-          },
-        },
-      })
-      const rawCall = { toolCallId: `${owner}-${tool}`, name: tool, title: tool, rawInput }
-      const result = await handler({
-        sessionId: `external-${owner}`,
-        toolCall: withDshTeamPermissionPresentation(rawCall, { tool, workspace: '/shared/workspace' }),
-        options,
-      })
-      expect(result).toEqual({ outcome: { outcome: 'selected', optionId: 'session' } })
-      const request = ask.mock.calls[0]![0]
-      const question = request.questions[0]!
-      expect(request.agent).toBe(f.root)
-      expect(question.header).toBe(owner === 'root' ? 'Permission request' : 'Child permission: Worker child · child')
-      expect(question.question).not.toContain('Review every case')
-      expect(question.question).toContain(tool === 'subagent' ? 'Member: parser-reviewer' : 'Recipient: lead')
-      expect(question.question).toContain('extra_scope')
-      expect(question.question).toContain('/restricted')
-      expect(question.detail).toContain(JSON.stringify(task).slice(1, -1))
-      if (owner === 'child') expect(question.detail).toContain('Worker child (child)')
-      expect(question.options!.map(({ label }) => label)).toEqual(options.map(({ name }) => name))
-      expect(audit[1]?.data).toMatchObject({
-        agentSessionId: `external-${owner}`,
-        toolCallId: rawCall.toolCallId,
-        optionId: 'session',
-      })
-      expect(rawCall.rawInput).toBe(rawInput)
-    },
-  )
-
   it.each(['native', 'acp-test'])(
     'preserves child decision identity under an idle %s root and leaves direct child questions unavailable',
     async (provider) => {

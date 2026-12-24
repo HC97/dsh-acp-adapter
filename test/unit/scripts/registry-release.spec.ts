@@ -40,7 +40,7 @@ function fixture() {
   }
   reset()
   const mock = join(directory, 'fetch.mjs')
-  const run = (fault = '', upstream = candidate, sha = 'test-commit', requireFrozen = false) => {
+  const run = (fault = '', upstream = candidate, sha = 'test-commit', requireFrozen = false, reuse = true) => {
     writeFileSync(
       mock,
       `
@@ -63,7 +63,7 @@ function fixture() {
         '--import',
         pathToFileURL(mock).href,
         resolve('scripts/sync-release-registry.ts'),
-        '--reuse',
+        ...(reuse ? ['--reuse'] : []),
         ...(requireFrozen ? ['--require-frozen'] : []),
         '--directory',
         target,
@@ -86,6 +86,20 @@ function fixture() {
 }
 
 describe('optional Registry refresh for releases', () => {
+  it('reports a review artifact for manual sync and fetches again after a failure', () => {
+    const f = fixture()
+    const sync = (fault: string) => f.run(fault, candidate, 'test-commit', false, false)
+    expect(sync('network').status).toBe(0)
+    expect(f.report().status).toBe('fallback')
+    const summary = () => readFileSync(join(f.evidence, 'summary.md'), 'utf8')
+    expect(summary()).toContain('registry-snapshot-for-review')
+    expect(summary()).not.toMatch(/release-registry-snapshot|deployment|this release/i)
+    expect(sync('').status).toBe(0)
+    expect(f.report().status).toBe('updated')
+    expect(summary()).toContain('registry-snapshot-for-review')
+    expect(summary()).not.toMatch(/deployment|this release/i)
+  })
+
   it('selects a complete new snapshot and describes additions, removals and updates', () => {
     const f = fixture(),
       result = f.run()
@@ -94,7 +108,7 @@ describe('optional Registry refresh for releases', () => {
     expect(f.report()).toMatchObject({
       status: 'updated',
       agentCount: 2,
-      icons: { online: true, review: { added: 'no reviewed icon' } },
+      icons: { online: true, review: { 'codex-acp': 'absent from catalog', 'antigravity-acp': 'absent from catalog' } },
       changes: {
         added: ['added'],
         removed: ['removed'],
@@ -104,6 +118,7 @@ describe('optional Registry refresh for releases', () => {
     for (const name of ['registry.json', 'executables.json'])
       expect(readFileSync(join(f.target, name))).toEqual(readFileSync(join(f.evidence, name)))
     expect(readFileSync(join(f.directory, 'summary'), 'utf8')).toContain('Added: 1; removed: 1; updated: 1')
+    expect(readFileSync(join(f.evidence, 'summary.md'), 'utf8')).toContain('release-registry-snapshot')
   })
 
   it('reports launch changes separately from version-only updates', () => {
@@ -230,12 +245,16 @@ describe('non-blocking Registry issue notification', () => {
     expect(n.issues.create).toHaveBeenCalledWith(
       expect.objectContaining({ body: expect.stringContaining('https://github.com/owner/repo/actions/runs/42') }),
     )
+    const [{ title, body }] = n.issues.create.mock.calls[0]!
+    expect(title + body).not.toMatch(/发布|部署/)
     expect(n.core.warning).not.toHaveBeenCalled()
   })
   it('updates an existing open bot issue without creating a duplicate', async () => {
     const n = notification([{ number: 7, body: '<!-- dsh-acp-registry-sync-fallback -->' }])
     await notify({ github: n.github, context, core: n.core }, n.f.evidence)
-    expect(n.issues.update).toHaveBeenCalledWith(expect.objectContaining({ issue_number: 7 }))
+    expect(n.issues.update).toHaveBeenCalledWith(
+      expect.objectContaining({ issue_number: 7, title: 'ACP Registry 同步失败，已保留仓库快照' }),
+    )
     expect(n.issues.create).not.toHaveBeenCalled()
   })
   it('does not fail the release when GitHub issue permissions are unavailable', async () => {

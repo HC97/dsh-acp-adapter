@@ -7,6 +7,27 @@ import {
   type AcpActivityNodeData,
   type ActivityPresentationRow,
 } from './AcpActivityNode.ts'
+import { normalizeAcpFileLinks } from './acp-file-links.ts'
+
+export { normalizeAcpFileLinks }
+
+export function hasNormalizableAcpFileLinks(node: ChatConversationViewNode): boolean {
+  if (node.kind !== 'assistant-step') return false
+  const { blocks } = node.data as ChatNode<'assistant-step'>['data']
+  return blocks.some((block) => block.kind === 'text' && normalizeAcpFileLinks(block.text) !== block.text)
+}
+
+function normalizeAssistantStepTextBlocks(blocks: readonly AssistantBlock[]): readonly AssistantBlock[] {
+  let changed = false
+  const next = blocks.map((block) => {
+    if (block.kind !== 'text') return block
+    const normalized = normalizeAcpFileLinks(block.text)
+    if (normalized === block.text) return block
+    changed = true
+    return { ...block, text: normalized }
+  })
+  return changed ? next : blocks
+}
 
 export interface ActivityWindow {
   readonly rows: readonly ActivityPresentationRow[]
@@ -215,17 +236,19 @@ export function normalizeAcpChatNodes(
     if (fallback !== undefined) for (const marker of markers) if (marker !== fallback) duplicateMarkers.add(marker.key)
   }
   const liveMarkersByStep = new Map<string, ChatConversationViewNode[]>()
+  const acpMarkerSteps = new Set<string>()
   for (const markers of markersByWindow.values()) {
     for (const marker of markers) {
-      if (!marker.id.startsWith('input:') || duplicateMarkers.has(marker.key) || marker.visibility === 'hidden')
-        continue
+      if (duplicateMarkers.has(marker.key) || marker.visibility === 'hidden') continue
+      const markerStep = stepKey(marker)
+      if (markerStep !== undefined) acpMarkerSteps.add(markerStep)
+      if (!marker.id.startsWith('input:')) continue
       const data = marker.data as AcpActivityNodeData
       if ((windows.get(activityWindowKey(data, fallbackSessionId))?.rows.length ?? 0) === 0) continue
-      const key = stepKey(marker)
-      if (key === undefined) continue
-      const group = liveMarkersByStep.get(key) ?? []
+      if (markerStep === undefined) continue
+      const group = liveMarkersByStep.get(markerStep) ?? []
       group.push(marker)
-      liveMarkersByStep.set(key, group)
+      liveMarkersByStep.set(markerStep, group)
     }
   }
   for (const node of nodes) {
@@ -289,7 +312,19 @@ export function normalizeAcpChatNodes(
   for (const base of nodes) {
     if (base.kind !== 'assistant-step') continue
     const data = stepActivityData(base, liveMarkersByStep)
-    if (data === undefined) continue
+    if (data === undefined) {
+      const baseStep = stepKey(base)
+      if (baseStep !== undefined && acpMarkerSteps.has(baseStep)) {
+        const node = base as ChatNode<'assistant-step'>
+        const normalizedBlocks = normalizeAssistantStepTextBlocks(node.data.blocks)
+        if (normalizedBlocks !== node.data.blocks) {
+          replaced.set(node.key, [
+            reuseProjectedNode({ ...node, data: { ...node.data, blocks: normalizedBlocks } }, previous),
+          ])
+        }
+      }
+      continue
+    }
     const node = base as ChatNode<'assistant-step'>
     const windowKey = activityWindowKey(data, fallbackSessionId)
     // The public activity contract identifies a prompt window, not the owning
@@ -297,7 +332,16 @@ export function normalizeAcpChatNodes(
     // is ambiguous instead of repeating rows under every step.
     const window = owners.get(windowKey) === 1 ? windows.get(windowKey) : undefined
     const journalReady = window !== undefined && !window.unavailable
-    if (data.historicalLookup && (!journalReady || window.rows.length === 0)) continue
+    if (data.historicalLookup && (!journalReady || window.rows.length === 0)) {
+      const normalizedBlocks = normalizeAssistantStepTextBlocks(node.data.blocks)
+      if (normalizedBlocks !== node.data.blocks) {
+        replaced.set(node.key, [
+          reuseProjectedNode({ ...node, data: { ...node.data, blocks: normalizedBlocks } }, previous),
+        ])
+      }
+      cache?.delete(node.key)
+      continue
+    }
     // A committed response keeps its final record even before its journal loads.
     // Native ChatNodeSeat owns whether earlier replies fold with the process,
     // according to ui-chat.foldedReplies; projection must not override placement.
@@ -305,6 +349,12 @@ export function normalizeAcpChatNodes(
     // Keep the additive journal fallback until its sidecar is available. A
     // persisted response can still retain its native reply seat independently.
     if (!journalReady && !committedReply) {
+      const normalizedBlocks = normalizeAssistantStepTextBlocks(node.data.blocks)
+      if (normalizedBlocks !== node.data.blocks) {
+        replaced.set(node.key, [
+          reuseProjectedNode({ ...node, data: { ...node.data, blocks: normalizedBlocks } }, previous),
+        ])
+      }
       cache?.delete(node.key)
       continue
     }
@@ -323,9 +373,17 @@ export function normalizeAcpChatNodes(
       })
       continue
     }
-    const blocks = node.data.blocks.map((block) =>
-      block.kind === 'reasoning' ? { ...block, text: block.text.replace(/^\s*\n/, '') } : block,
-    )
+    const blocks = node.data.blocks.map((block) => {
+      if (block.kind === 'reasoning') {
+        const text = block.text.replace(/^\s*\n/, '')
+        return text === block.text ? block : { ...block, text }
+      }
+      if (block.kind === 'text') {
+        const text = normalizeAcpFileLinks(block.text)
+        return text === block.text ? block : { ...block, text }
+      }
+      return block
+    })
     const rows = journalReady ? window.rows : []
     const boundaries = activityBoundaries(rows, blocks.length, node.data.status !== 'running')
     const answer = finalAnswerStart(blocks, boundaries)

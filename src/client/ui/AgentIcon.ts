@@ -1,10 +1,10 @@
 import { createElement as h } from 'react'
 import { IconTerminalOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import { catalogIdOf, type AcpAgentConfig } from '../../contract/agent-config.ts'
+import { catalogIdOf, effectiveRuntimeOf, type AcpAgentConfig } from '../../contract/agent-config.ts'
 import type { AcpScopeSnapshot } from '../data/logic.ts'
 import artwork from '../../../assets/agent-icons/icons.json' with { type: 'json' }
 
-type Identity = Pick<AcpAgentConfig, 'catalogId' | 'runtime'>
+type Identity = Partial<Pick<AcpAgentConfig, 'catalogId' | 'runtime' | 'command' | 'args'>>
 type Mark = { key: string; url: string; monochrome: boolean }
 const cache = new Map<string, Mark>()
 
@@ -15,19 +15,22 @@ export function iconProfiles(state: AcpScopeSnapshot) {
 /** Keep commands and environment data out of elements passed to other slots. */
 export function profileIcon(id: string, profile: Identity | undefined, size = 16) {
   // A profile ID can be reused. Only a readable profile can resolve its catalog identity.
-  return h(AgentIcon, { id: profile ? catalogIdOf(id, profile) : undefined, size })
+  const runtime = effectiveRuntimeOf(id, profile)
+  return h(AgentIcon, {
+    id: runtime ? catalogIdOf(id, { runtime }) : undefined,
+    size,
+  })
 }
 
 /** Only fixed artwork is eligible. A profile name, executable or remote URL is never an image source. */
-function agentMark(catalog: string): Mark | undefined {
-  const key = catalog === 'opencode-v2' ? 'opencode' : catalog === 'kimi' ? 'kimi-code' : catalog
+function agentMark(key: string): Mark | undefined {
   if (!Object.hasOwn(artwork, key)) return
   const found = cache.get(key)
   if (found) return found
   const image = artwork[key as keyof typeof artwork]
   const mark = {
     key,
-    url: image.startsWith('data:image/png;base64,') ? image : `data:image/svg+xml,${encodeURIComponent(image)}`,
+    url: `data:image/svg+xml,${encodeURIComponent(image)}`,
     monochrome: image.includes('currentColor'),
   }
   cache.set(key, mark)

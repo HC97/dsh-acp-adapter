@@ -19,6 +19,16 @@ export async function openNativeSettings(page: Page, locale: 'en' | 'zh' = 'en')
   return dialog
 }
 
+/** Entering this section starts the native quota reads, before any manual refresh. */
+export async function openExternalAgentQuotas(page: Page): Promise<Locator> {
+  // The section can already be selected when it is the first available entry.
+  const settings = await openNativeSettings(page)
+  await settings.getByRole('button', { name: 'External Agent Quotas', exact: true }).click()
+  const section = settings.locator('[data-dsh-acp-external-accounts]')
+  await section.waitFor({ state: 'visible' })
+  return section
+}
+
 /** Open ACP through the real Plugins inventory and bundle detail page. */
 export async function openAcpPluginDetail(page: Page, locale: 'en' | 'zh' = 'en'): Promise<Locator> {
   await openNativeSidebar(page)

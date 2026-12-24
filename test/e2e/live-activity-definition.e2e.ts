@@ -123,9 +123,9 @@ function makeAssembler(includeRequestPrompt = true, includeSettledActivity = fal
   const definitions: readonly ConversationNodeDefinition[] = [
     ...(includeRequestPrompt ? [requestPromptDefinition()] : []),
     createAcpEffectiveRouteDefinition(),
-    createAcpLiveActivityDefinition((provider) => provider === 'acp-devin'),
+    createAcpLiveActivityDefinition((provider) => provider === 'acp-generic'),
     acpPromptAnchorDefinition,
-    ...(includeSettledActivity ? [createAcpActivityDefinition((provider) => provider === 'acp-devin')] : []),
+    ...(includeSettledActivity ? [createAcpActivityDefinition((provider) => provider === 'acp-generic')] : []),
   ]
   return assemblerFor({ entries: () => definitions, fallbackEntry: () => undefined })
 }
@@ -240,13 +240,13 @@ it('restores the journal anchor of an interrupted turn when the current route re
     .fn<() => Promise<AcpOwnedRoutesView>>()
     .mockReturnValueOnce(older.promise)
     .mockReturnValueOnce(current.promise)
-    .mockResolvedValueOnce({ providers: ['acp-codex', 'acp-claude'], historicalProviders: ['acp-claude'] })
-    .mockResolvedValueOnce({ providers: ['acp-codex'], historicalProviders: ['acp-claude'] })
+    .mockResolvedValueOnce({ providers: ['acp-codex', 'acp-other'], historicalProviders: ['acp-other'] })
+    .mockResolvedValueOnce({ providers: ['acp-codex'], historicalProviders: ['acp-other'] })
     .mockReturnValueOnce(reconnect.promise)
   const catalog = new ManagedAcpRouteCatalog(read)
   const initialRead = catalog.refresh()
   const currentRead = catalog.refresh()
-  older.resolve({ providers: ['acp-claude'], historicalProviders: [] })
+  older.resolve({ providers: ['acp-other'], historicalProviders: [] })
   await initialRead
 
   const registry = new ConversationEventRegistry(new Context())
@@ -267,10 +267,10 @@ it('restores the journal anchor of an interrupted turn when the current route re
         turnStart(1),
         stepStart(1, 1),
         userMessage('cancelled-input'),
-        header('acp-claude'),
+        header('acp-other'),
         event('assistant/message', {
           interrupted: true,
-          message: { source: { kind: 'model', provider: 'acp-claude' }, content: [{ type: 'text', text: 'partial' }] },
+          message: { source: { kind: 'model', provider: 'acp-other' }, content: [{ type: 'text', text: 'partial' }] },
         }),
         event('step/end', { turn: 1, step: 1 }),
         event('turn/end', { turn: 1 }),
@@ -280,9 +280,9 @@ it('restores the journal anchor of an interrupted turn when the current route re
     expect(anchor()).toBeUndefined()
     expect(liveNodes(harness).filter((node) => node.visibility === 'visible')).toEqual([])
 
-    current.resolve({ providers: ['acp-claude', 'acp-codex'], historicalProviders: [] })
+    current.resolve({ providers: ['acp-other', 'acp-codex'], historicalProviders: [] })
     await currentRead
-    expect(anchor()).toMatchObject({ settled: true, profileId: 'acp-claude', promptAnchorMessageId: 'cancelled-input' })
+    expect(anchor()).toMatchObject({ settled: true, profileId: 'acp-other', promptAnchorMessageId: 'cancelled-input' })
     expect(liveNodes(harness).find((node) => node.id === 'input:cancelled-input')?.visibility).toBe('visible')
 
     const admittedRules = registry.entries()
@@ -291,7 +291,7 @@ it('restores the journal anchor of an interrupted turn when the current route re
     await catalog.refresh()
     expect(anchor()).toMatchObject({ historicalLookup: true, promptAnchorMessageId: 'cancelled-input' })
     expect(liveNodes(harness).filter((node) => node.visibility === 'visible')).toEqual([])
-    expect(catalog.owns('acp-claude')).toBe(false)
+    expect(catalog.owns('acp-other')).toBe(false)
     catalog.reset()
     expect(anchor()).toBeUndefined()
     expect(liveNodes(harness).filter((node) => node.visibility === 'visible')).toEqual([])
@@ -299,8 +299,8 @@ it('restores the journal anchor of an interrupted turn when the current route re
     stopFollowing()
     expect(registry.entries()).toEqual(staticRules)
     const stoppedRules = registry.entries()
-    reconnect.resolve({ providers: ['acp-claude'], historicalProviders: [] })
-    await vi.waitFor(() => expect(catalog.owns('acp-claude')).toBe(true))
+    reconnect.resolve({ providers: ['acp-other'], historicalProviders: [] })
+    await vi.waitFor(() => expect(catalog.owns('acp-other')).toBe(true))
     expect(registry.entries()).toBe(stoppedRules)
     expect(liveNodes(harness)).toEqual([])
   } finally {
@@ -319,10 +319,10 @@ it('replays a request header arriving after its direct input and retracts a nati
   harness.append(userMessage('late-header-input'))
 
   expect(nodeFor(harness, 'late-header-input').visibility).toBe('hidden')
-  harness.append(header('acp-devin'))
+  harness.append(header('acp-generic'))
   expect(nodeFor(harness, 'late-header-input')).toMatchObject({
     visibility: 'visible',
-    data: { profileId: 'acp-devin', promptAnchorMessageId: 'late-header-input' },
+    data: { profileId: 'acp-generic', promptAnchorMessageId: 'late-header-input' },
   })
 
   harness.append(turnStart(2))
@@ -339,7 +339,7 @@ it('keeps historical markers stable across ACP, native, then ACP route changes',
   nextTime = 1
   const harness = makeAssembler()
   const promptIds = ['route-one', 'route-two', 'route-three']
-  const providers = ['acp-devin', 'native-control', 'acp-devin']
+  const providers = ['acp-generic', 'native-control', 'acp-generic']
 
   for (let index = 0; index < promptIds.length; index++) {
     const turn = index + 1
@@ -363,7 +363,7 @@ it('inherits an omitted duplicate header through a later tool-only step and anch
   harness.append(turnStart(1))
   harness.append(stepStart(1, 1))
   harness.append(userMessage('seed-route'))
-  harness.append(header('acp-devin'))
+  harness.append(header('acp-generic'))
   harness.append(turnStart(2))
   harness.append(stepStart(2, 1))
   harness.append(userMessage('omitted-header-input'))
@@ -371,11 +371,11 @@ it('inherits an omitted duplicate header through a later tool-only step and anch
 
   expect(nodeFor(harness, 'omitted-header-input')).toMatchObject({
     visibility: 'visible',
-    data: { profileId: 'acp-devin', promptAnchorMessageId: 'omitted-header-input' },
+    data: { profileId: 'acp-generic', promptAnchorMessageId: 'omitted-header-input' },
   })
 
   harness.append(userMessage('second-input-same-step'))
-  harness.append(header('acp-devin', 'series'))
+  harness.append(header('acp-generic', 'series'))
   const sameStep = liveNodes(harness).filter((node) =>
     ['omitted-header-input', 'second-input-same-step'].includes(node.data.promptAnchorMessageId),
   )
@@ -399,16 +399,16 @@ it('anchors mailbox-only inputs without a header and does not borrow a direct in
   harness.append(turnStart(1))
   harness.append(stepStart(1, 1))
   harness.append(userMessage('old-direct-input'))
-  harness.append(header('acp-devin'))
+  harness.append(header('acp-generic'))
   harness.append(event('step/end', { turn: 1, step: 1 }))
 
   harness.append(stepStart(1, 2))
   harness.append(inputMessage('mailbox-only-input', 'team-message'))
   expect(nodeFor(harness, 'mailbox-only-input')).toMatchObject({
     visibility: 'visible',
-    data: { profileId: 'acp-devin', promptAnchorMessageId: 'mailbox-only-input' },
+    data: { profileId: 'acp-generic', promptAnchorMessageId: 'mailbox-only-input' },
   })
-  harness.append(header('acp-devin', 'change', 'test-model-next'))
+  harness.append(header('acp-generic', 'change', 'test-model-next'))
   const request = liveNodes(harness).find(
     (node) =>
       node.id.startsWith('request:') &&
@@ -419,7 +419,7 @@ it('anchors mailbox-only inputs without a header and does not borrow a direct in
   expect(request?.data.promptAnchorMessageId).toBe('mailbox-only-input')
 
   harness.append(stepStart(1, 3))
-  harness.append(header('acp-devin', 'series', 'test-model-next'))
+  harness.append(header('acp-generic', 'series', 'test-model-next'))
   const noInputRequest = liveNodes(harness).find(
     (node) => node.id.startsWith('request:') && node.location.kind === 'step' && node.location.step.step === 3,
   )
@@ -449,7 +449,7 @@ it.each([
   harness.append(stepStart(1, 1))
   for (const [source, id] of inputs) harness.append(inputMessage(id, source))
 
-  harness.append(header('acp-devin'))
+  harness.append(header('acp-generic'))
   const directId = inputs.find(([source]) => source === 'user')![1]
   const request = liveNodes(harness).find((node) => node.id.startsWith('request:'))
   expect(request?.data.promptAnchorMessageId).toBe(directId)
@@ -468,7 +468,7 @@ it('anchors mailbox plus runtime context to the last admitted input when no dire
   harness.append(stepStart(1, 1))
   harness.append(inputMessage('mailbox-input', 'team-message'))
   harness.append(inputMessage('runtime-input', 'runtime-context'))
-  harness.append(header('acp-devin'))
+  harness.append(header('acp-generic'))
 
   const request = liveNodes(harness).find((node) => node.id.startsWith('request:'))
   expect(request?.data.promptAnchorMessageId).toBe('runtime-input')
@@ -483,7 +483,7 @@ it('keeps the last direct input as the step anchor after later runtime context',
   harness.append(inputMessage('runtime-before', 'runtime-context'))
   harness.append(userMessage('direct-input'))
   harness.append(inputMessage('runtime-after', 'runtime-context'))
-  harness.append(header('acp-devin'))
+  harness.append(header('acp-generic'))
 
   const request = liveNodes(harness).find((node) => node.id.startsWith('request:'))
   expect(request?.data.promptAnchorMessageId).toBe('direct-input')
@@ -497,9 +497,9 @@ it('keeps two direct inputs as separate activity windows in one step', () => {
   harness.append(turnStart(1))
   harness.append(stepStart(1, 1))
   harness.append(userMessage('direct-window-one'))
-  harness.append(header('acp-devin'))
+  harness.append(header('acp-generic'))
   harness.append(userMessage('direct-window-two'))
-  harness.append(header('acp-devin', 'series'))
+  harness.append(header('acp-generic', 'series'))
 
   const requests = liveNodes(harness).filter((node) => node.id.startsWith('request:'))
   expect(requests.map((node) => node.data.promptAnchorMessageId)).toEqual(['direct-window-one', 'direct-window-two'])
@@ -524,11 +524,11 @@ it('fails closed for unknown or damaged headers and partial windows without a pr
 
   const partialWithPrompt = makeAssembler()
   partialWithPrompt.replaceWindow(
-    [header('acp-devin'), turnStart(7), stepStart(7, 1), userMessage('partial-with-prompt')],
+    [header('acp-generic'), turnStart(7), stepStart(7, 1), userMessage('partial-with-prompt')],
     true,
   )
   expect(nodeFor(partialWithPrompt, 'partial-with-prompt')).toMatchObject({
     visibility: 'visible',
-    data: { profileId: 'acp-devin', promptAnchorMessageId: 'partial-with-prompt' },
+    data: { profileId: 'acp-generic', promptAnchorMessageId: 'partial-with-prompt' },
   })
 })

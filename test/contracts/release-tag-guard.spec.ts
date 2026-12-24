@@ -23,7 +23,7 @@ function fixture() {
     rules: [{ type: 'update' }, { type: 'deletion' }],
     bypass_actors: [] as (typeof actor)[],
   }
-  const run = { head_branch: '0.3.0-alpha', event: 'push', head_sha: sha, status: 'completed', conclusion: 'success' }
+  const run = { head_branch: 'main', event: 'push', head_sha: sha, status: 'completed', conclusion: 'success' }
   const evaluate = (type: string, id: number, result = 'pass') => ({
     enforcement: 'active',
     rule_type: type,
@@ -53,10 +53,10 @@ function fixture() {
     [`commits/${ref}`]: { sha },
     [`rulesets/rule-suites?ref=${encodeURIComponent(ref)}&evaluate_status=active&per_page=100`]: [suite],
     'rulesets/rule-suites/3': suite,
-    [`actions/workflows/ci.yml/runs?branch=0.3.0-alpha&event=push&head_sha=${sha}&per_page=1`]: {
+    [`actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=${sha}&per_page=1`]: {
       workflow_runs: [run],
     },
-    'git/ref/heads/0.3.0-alpha': { object: { sha } },
+    'git/ref/heads/main': { object: { sha } },
   }
   const check = (mode: string) => checkReleaseTag([mode, tag, sha], <T>(path: string) => data[path] as T)
   return { actor, creation, lock, run, suite, data, check }
@@ -64,7 +64,7 @@ function fixture() {
 
 it('projects the tag commit to its SHA in gh before a large patch can overflow the Node buffer', () => {
   const { data } = fixture()
-  const repo = 'repos/zaimokuza-yoshiteru/dsh-acp-adapter'
+  const repo = 'repos/HC97/dsh-acp-adapter'
   const gh = vi.mocked(execFileSync).mockImplementation((_file, args) => {
     const url = args?.find((arg) => arg.startsWith(repo))
     if (!url) throw new Error('Unexpected gh request')
@@ -78,7 +78,7 @@ it('projects the tag commit to its SHA in gh before a large patch can overflow t
   )
 })
 
-it('requires an unused version on the verified development branch tip', () => {
+it('requires an unused version on the verified main branch tip', () => {
   const { data, run, check } = fixture()
   const verify = () => check('preflight')
   expect(verify).toThrow('already exists')
@@ -88,14 +88,14 @@ it('requires an unused version on the verified development branch tip', () => {
     { event: 'pull_request' },
     { head_sha: object.sha },
     { conclusion: 'failure' },
-    { head_branch: 'main' },
+    { head_branch: 'feature' },
   ]) {
     const original = { ...run }
     Object.assign(run, change)
     expect(verify).toThrow('push CI')
     Object.assign(run, original)
   }
-  data['git/ref/heads/0.3.0-alpha'] = { object }
+  data['git/ref/heads/main'] = { object }
   expect(verify).toThrow('branch moved')
   data[`contents/package.json?ref=${sha}`] = { content: Buffer.from('{}').toString('base64') }
   expect(verify).toThrow('version mismatch')

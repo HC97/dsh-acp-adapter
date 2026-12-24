@@ -55,8 +55,6 @@ describe('ACP activity journal', () => {
       const reducer = turnActivities({
         sessionId,
         profileId: 'fixture',
-        profileKind: 'fixture',
-        profile: { name: 'Fixture', command: 'fixture', args: [], env: {} },
         runtime: { acpSessionId: nativeId },
         storage: sidecar,
         session: undefined,
@@ -69,7 +67,6 @@ describe('ACP activity journal', () => {
           void task()
         },
         owner: () => ({ anchor, offset: 0 }),
-        observe: () => ({ anchor, seq: 0 }),
       })
       return async (update: AcpSessionNotification['update']) => {
         reducer.onUpdate({ sessionId: nativeId, update })
@@ -756,3 +753,112 @@ describe('ACP client activity journal cursor', () => {
 function secondRevision(first: { revisionSeq: number }): number {
   return first.revisionSeq + 1
 }
+
+it('projects compaction and child messages without delivering a root answer and stages confirmed replay only', async () => {
+  const { sidecar } = store()
+  const sessionId = SessionId('events')
+  const runtime = { acpSessionId: 'root' }
+  let anchor = 'first'
+  let answers = 0
+  const reducer = turnActivities({
+    sessionId,
+    profileId: 'fixture',
+    runtime,
+    storage: sidecar,
+    session: undefined,
+    managedTurn: undefined,
+    terminalOutcomes: undefined,
+    signal: undefined,
+    reply: new ReplySegments(0, () => {}),
+    emitAgentContent: async () => {
+      answers++
+    },
+    scheduleContent: (task) => {
+      void task()
+    },
+    owner: () => ({ anchor, offset: 0 }),
+  })
+  const send = async (update: AcpSessionNotification['update'], source = 'root') => {
+    reducer.onUpdate({ sessionId: source, update })
+    await reducer.written()
+  }
+  const snapshot = () => sidecar.activitySnapshot(sessionId)
+  const content = (text: string) => ({ type: 'text' as const, text })
+  await send({ sessionUpdate: 'notice', title: 'live', severity: 'info' })
+  await send({ sessionUpdate: 'subagent_update', sessionId: 'root' })
+  await send({ sessionUpdate: 'subagent_update', sessionId: 'other' }, 'unknown')
+  expect(await snapshot()).toHaveLength(0)
+  const child = { sessionUpdate: 'subagent_update', sessionId: 'child' } as const
+  await send({ ...child, title: 'Research', state: { state: 'running' } })
+  await send({ sessionUpdate: 'subagent_update', sessionId: 'nested' }, 'child')
+  await send({ ...child, title: 'reparented' }, 'nested')
+  await send({ sessionUpdate: 'agent_message_chunk', content: content('child only') }, 'child')
+  await send({ sessionUpdate: 'session_message_chunk', messageId: 'a', content: content('part one') })
+  const message = { sessionUpdate: 'session_message', messageId: 'a', senderSessionId: 'root' } as const
+  await send({ ...message, recipientSessionId: 'unknown' })
+  await send(
+    {
+      sessionUpdate: 'tool_call',
+      toolCallId: 't',
+      title: 'nested',
+      _meta: { 'cognition.ai/subagent_started': { agentId: 'a', task: 'child' } },
+    },
+    'child',
+  )
+  await send(
+    {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 't',
+      _meta: { 'cognition.ai/subagent_completed': { agentId: 'a', summary: 'child' } },
+    },
+    'child',
+  )
+  expect(reducer.externalDelegations).toHaveLength(0)
+  expect(await snapshot()).toHaveLength(2)
+  await send({ ...message, recipientSessionId: 'nested' })
+  await send({ sessionUpdate: 'session_message_chunk', messageId: 'a', content: content(' two') })
+  expect((await snapshot())[2]?.rawDetail).toContain('part one two')
+  await send({ ...message, recipientSessionId: null })
+  expect((await snapshot())[2]?.rawDetail).not.toContain('part one')
+  expect((await snapshot())[2]?.presentation).not.toContain('→')
+  await send({ ...message, recipientSessionId: 'nested', content: null })
+  await send({ ...child, state: null })
+  expect((await snapshot())[0]?.presentation).not.toContain('unknown')
+  expect((await snapshot())[0]?.rawDetail).not.toContain('running')
+  const compaction = { sessionUpdate: 'compaction_update', compactionId: 'id', status: 'in_progress' } as const
+  for (const part of ['hello', ' world'])
+    await send({ sessionUpdate: 'compaction_summary_chunk', compactionId: 'id', content: content(part) })
+  expect((await snapshot())[3]).toMatchObject({ promptAnchorMessageId: 'first', status: 'running' })
+  anchor = 'second'
+  await send({ ...child, state: { state: 'idle', stopReason: 'end_turn' } })
+  await send({ ...compaction, status: 'completed' })
+  const rows = await snapshot()
+  expect(rows).toHaveLength(4)
+  expect(rows[0]).toMatchObject({
+    kind: 'delegated',
+    promptAnchorMessageId: 'first',
+    status: 'completed',
+    presentation: expect.stringContaining('Research'),
+  })
+  expect(rows[2]?.rawDetail).not.toContain('part one')
+  expect(rows[3]).toMatchObject({
+    kind: 'other',
+    promptAnchorMessageId: 'first',
+    status: 'completed',
+    presentation: expect.stringContaining('hello world'),
+  })
+  expect(answers).toBe(0)
+  expect(reducer.hasVisiblePlan('first')).toBe(false)
+  const replay = stagePlanReplay(sessionId, { profileId: 'fixture', agentSessionId: 'root' }, sidecar, undefined)
+  replay.observe({
+    sessionId: 'root',
+    update: { ...compaction, status: 'completed', summary: [content('replacement')] },
+  })
+  replay.observe({ sessionId: 'root', update: { ...compaction, compactionId: 'absent' } })
+  expect(await snapshot()).toEqual(rows)
+  await replay.commit(undefined, runtime)
+  expect(await snapshot()).toHaveLength(4)
+  expect((await snapshot())[3]?.presentation).toContain('replacement')
+  await send({ ...compaction, status: 'cancelled', summary: [] })
+  expect((await snapshot())[3]?.presentation).not.toContain('replacement')
+})

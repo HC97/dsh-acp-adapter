@@ -1,6 +1,4 @@
-# npm publishing is manual/tag-driven. Freeze the optional Registry refresh,
-# then test and publish the same tarball. Trusted Publishing supplies OIDC.
-name: publish npm
+name: GitHub Release
 
 on:
   push:
@@ -13,15 +11,16 @@ permissions:
   actions: read
 
 concurrency:
-  group: npm-publish
+  group: github-release
   cancel-in-progress: false
 
 jobs:
   pack:
-    name: Test, pack, and verify npm tarball
-    runs-on: macos-15
+    name: Test and verify the GitHub release tarball
+    runs-on: macos-26
     outputs:
-      dist-tag: ${{ steps.release.outputs.dist-tag }}
+      sha256: ${{ steps.digest.outputs.sha256 }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
       tarball: ${{ steps.release.outputs.tarball }}
       registry-status: ${{ steps.registry.outputs.status }}
     steps:
@@ -78,17 +77,27 @@ jobs:
         run: pnpm install --frozen-lockfile --store-dir "$RUNNER_TEMP/pnpm-store-plugin"
       # prepack runs the same clean build, type checks and tests as published-package CI.
       - name: Test and pack exact release artifact
-        run: mkdir -p dist/npm && npm pack --pack-destination dist/npm
+        run: mkdir -p dist/release && npm pack --pack-destination dist/release
       - name: Verify expected artifact exists alone
         run: |
-          test -f "dist/npm/${{ steps.release.outputs.tarball }}"
-          test "$(find dist/npm -maxdepth 1 -type f -name '*.tgz' | wc -l | tr -d ' ')" = 1
-      - name: Verify tarball against the published DSH host
-        run: node scripts/install-gate.ts --tgz "dist/npm/${{ steps.release.outputs.tarball }}"
+          test -f "dist/release/${{ steps.release.outputs.tarball }}"
+          test "$(find dist/release -maxdepth 1 -type f -name '*.tgz' | wc -l | tr -d ' ')" = 1
+      - name: Record the digest of the exact package under test
+        id: digest
+        env:
+          TARBALL: dist/release/${{ steps.release.outputs.tarball }}
+        run: echo "sha256=$(shasum -a 256 "$TARBALL" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Verify one tarball against all supported DSH releases
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/adapter-chromium
+        run: |
+          pnpm exec playwright-core install --only-shell chromium
+          node scripts/test-dsh-matrix.mjs "dist/release/${{ steps.release.outputs.tarball }}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
         with:
-          name: npm-release-tarball
-          path: dist/npm/${{ steps.release.outputs.tarball }}
+          name: release-tarball-${{ github.run_id }}-${{ github.run_attempt }}
+          path: dist/release/${{ steps.release.outputs.tarball }}
           if-no-files-found: error
           retention-days: 7
 
@@ -119,39 +128,14 @@ jobs:
           script: |
             await require('./scripts/report-registry-sync.cjs')({ github, context, core })
 
-  publish:
-    name: Publish exact tarball to npm
-    needs: pack
-    runs-on: ubuntu-24.04
-    environment: npm-publish
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version-file: .nvmrc
-          registry-url: https://registry.npmjs.org
-          package-manager-cache: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: npm-release-tarball
-          path: dist/npm
-      - name: Publish with OIDC
-        run: |
-          node scripts/check-ci-user.mjs
-          npm publish "dist/npm/${{ needs.pack.outputs.tarball }}" --access public --tag "${{ needs.pack.outputs.dist-tag }}"
-
   github-release:
-    name: Verify npm publication and create GitHub Release
-    needs: [pack, publish]
+    name: Verify package and publish GitHub Release
+    needs: pack
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -163,17 +147,20 @@ jobs:
           package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: npm-release-tarball
-          path: dist/npm
-      - name: Attach the verified npm tarball to the GitHub Release
+          artifact-ids: ${{ needs.pack.outputs.artifact-id }}
+          merge-multiple: true
+          path: dist/release
+      - name: Verify and publish the GitHub assets
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/github-release.ts --tarball "dist/npm/${{ needs.pack.outputs.tarball }}" --write
+          TARBALL: dist/release/${{ needs.pack.outputs.tarball }}
+          EXPECTED_SHA256: ${{ needs.pack.outputs.sha256 }}
+        run: node scripts/github-release.ts --tarball "$TARBALL" --sha256 "$EXPECTED_SHA256" --write
       - name: Preserve generated release notes
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: github-release-notes
+          name: github-release-notes-${{ github.run_attempt }}
           path: .local/releases/*.md
           include-hidden-files: true
           if-no-files-found: ignore

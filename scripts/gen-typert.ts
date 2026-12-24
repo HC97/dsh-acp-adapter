@@ -23,17 +23,35 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } fr
 import { dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { validateIconSources } from './agent-icons.ts'
-import { validateSnapshot } from './registry-snapshot.ts'
+import { validateSnapshot, type RegistrySnapshot, type ExecutableSnapshot } from './registry-snapshot.ts'
 import { DSH_SOURCE_VERSION } from './dsh-target.ts'
 import { WorkspaceTypertGenerator } from '@deepseek-ai/dsh-typert-generator'
 
 const checkMode = process.argv.includes('--check')
 const PACKAGE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 validateIconSources()
-validateSnapshot(
-  JSON.parse(readFileSync(join(PACKAGE_DIR, 'assets/registry/registry.json'), 'utf8')),
-  JSON.parse(readFileSync(join(PACKAGE_DIR, 'assets/registry/executables.json'), 'utf8')),
-)
+const registry = JSON.parse(
+  readFileSync(join(PACKAGE_DIR, 'assets/registry/registry.json'), 'utf8'),
+) as RegistrySnapshot
+const executables = JSON.parse(
+  readFileSync(join(PACKAGE_DIR, 'assets/registry/executables.json'), 'utf8'),
+) as ExecutableSnapshot
+validateSnapshot(registry, executables)
+// Only the verified Codex package seeds executable defaults. The agy CLI
+// is independent of the standalone server listed in the upstream registry.
+const agent = registry.agents.find((entry) => entry.id === 'codex-acp')
+const codex = executables.entries['codex-acp']
+if (!agent?.distribution.npx?.package || codex?.kind !== 'npx' || !codex.command)
+  throw new Error('Review the Codex ACP launch distribution before rebuilding the preset')
+const preset = {
+  name: agent.name,
+  version: codex.version,
+  command: codex.command,
+  args: codex.args,
+  env: codex.env,
+  installHint: 'npm install -g ' + agent.distribution.npx.package,
+}
+const versions = Object.fromEntries(registry.agents.map((entry) => [entry.id, entry.version]))
 const LIB_DIR = join(PACKAGE_DIR, 'lib')
 const SRC_DIR = join(PACKAGE_DIR, 'src')
 const STAGE_DIR = join(PACKAGE_DIR, '.typert')
@@ -54,7 +72,7 @@ const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g
  * import regexes in test/contracts/architecture.spec.ts. Escape-hatch imports
  * that leave src/ (../../lib/… in client/index.ts) and unresolved extensions
  * (./x.module.css, covered by the ambient d.ts) are skipped — except JSON
- * data imports (assets/registry snapshots), which resolve outside src/ but
+ * data imports (build data), which resolve outside src/ but
  * inside the package and must be staged alongside their importer (collected
  * in `dataImports`).
  */
@@ -170,10 +188,15 @@ function stage() {
     mkdirSync(dirname(dest), { recursive: true })
     cpSync(join(SRC_DIR, rel), dest)
   }
-  // Package-relative JSON data imports (assets/registry snapshots): staged at
+  // Package-relative JSON data imports (build data): staged at
   // the same package-relative path so the analyzer's module resolution finds
   // them exactly where the importer expects.
   for (const rel of dataImports) {
+    if (rel === join('lib', 'registry-versions.json')) {
+      mkdirSync(join(staged, 'lib'), { recursive: true })
+      writeJson(join(staged, rel), versions)
+      continue
+    }
     const source = resolve(PACKAGE_DIR, rel)
     if (!existsSync(source)) continue
     const dest = join(staged, rel.split('/').join(sep))
@@ -214,6 +237,8 @@ function main() {
   }
 
   const emitted = {
+    'codex-preset.json': JSON.stringify(preset),
+    'registry-versions.json': JSON.stringify(versions),
     'typert.host.js': artifact.js,
     'typert.host.d.ts': artifact.dts,
     'typert.remote-client.js': artifact.remote.js,

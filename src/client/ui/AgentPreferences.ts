@@ -1,8 +1,7 @@
 import { createElement as h, useEffect, useState, type ReactNode } from 'react'
-import { Switch, IconChevronDownOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { StateDot, Switch, IconChevronDownOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import { resolveAcpSupplements, type AcpSupplementKey } from '../../contract/supplements.ts'
 import type { AcpPanelSnapshot } from '../data/stores/panel-store.ts'
-import { DelegationInput } from './DelegationInput.ts'
-import { ApprovalReviewPreference, approvalSummary } from './ApprovalReviewPreference.ts'
 import { StoragePreferenceSection } from './StoragePreferenceSection.ts'
 import type { AcpSectionWire, AcpTranslate } from './agent-settings-types.ts'
 import type { AcpLocaleKey } from './locales.ts'
@@ -42,7 +41,12 @@ export function AgentPreferences({
       setSaving(false)
     }
   }
-  const toggle = (key: AcpLocaleKey, checked: boolean, write: (enabled: boolean) => Promise<string | undefined>) =>
+  const toggle = (
+    key: AcpLocaleKey,
+    checked: boolean,
+    write: (enabled: boolean) => Promise<string | undefined>,
+    extraDisabled = false,
+  ) =>
     h(
       'div',
       { className: css.preferenceRow, key },
@@ -50,9 +54,24 @@ export function AgentPreferences({
       h(Switch, {
         label: t(key),
         checked,
-        disabled: readOnly || saving,
+        disabled: readOnly || saving || extraDisabled,
         onChange: (enabled: boolean) => save(() => write(enabled)),
       }),
+    )
+  const supplementItem = (
+    supplementKey: AcpSupplementKey,
+    labelKey: AcpLocaleKey,
+    hintKey: AcpLocaleKey,
+    checked: boolean,
+  ) =>
+    h(
+      'div',
+      {
+        key: supplementKey,
+        className: css.supplementItem,
+      },
+      toggle(labelKey, checked, (enabled) => panel.setSupplement(supplementKey, enabled)),
+      h('p', { className: css.hint }, t(hintKey)),
     )
   const group = (title: AcpLocaleKey, summary: string, content: ReactNode, onOpen?: (open: boolean) => void) =>
     h(
@@ -72,50 +91,136 @@ export function AgentPreferences({
       ),
       content,
     )
-  const interaction = settings.delegationInteraction ?? 'members'
+  const supplements = resolveAcpSupplements(settings.acpSupplements)
+  const createAgentSessionTool = settings.createAgentSessionTool === true
+  const cleanOnArchive = settings.cleanOnArchive === true
+  const hostCaps = snapshot.health.hostCapabilities
+  const linkedRow = (
+    key: string,
+    titleKey: AcpLocaleKey,
+    descKey: AcpLocaleKey,
+    active: boolean | undefined,
+    statusText: string,
+  ) =>
+    h(
+      'div',
+      { key, className: css.supplementsOverviewRow, 'data-dsh-acp-host-linked-item': key },
+      h(
+        'div',
+        { className: css.supplementsLinkedRowHead },
+        h('span', { className: css.supplementsOverviewLabel }, t(titleKey)),
+        h(
+          'span',
+          { className: css.supplementsLinkedStatus, role: 'status' },
+          h(StateDot, { state: active === true ? 'done' : 'idle', size: 7 }),
+          statusText,
+        ),
+      ),
+      h('p', { className: css.hint }, t(descKey)),
+    )
+  const booleanStatus = (value: boolean | undefined, activeKey: AcpLocaleKey = 'hostLinkedActive'): string =>
+    value === undefined ? t('hostLinkedFollow') : value ? t(activeKey) : t('hostLinkedInactive')
+  const mcpActive =
+    hostCaps === undefined ? undefined : hostCaps.externalMcpToolCount > 0 || hostCaps.mcpResources === true
+  const mcpStatus =
+    hostCaps === undefined
+      ? t('hostLinkedFollow')
+      : hostCaps.externalMcpToolCount > 0
+        ? t('hostLinkedMcpCount', { count: hostCaps.externalMcpToolCount })
+        : hostCaps.mcpResources
+          ? t('hostLinkedMcpResources')
+          : t('hostLinkedMcpEmpty')
+  const enabledSupplementsCount = [supplements.schedule, supplements.cordisInspect, createAgentSessionTool].filter(
+    Boolean,
+  ).length
+  const supplementsSummary =
+    enabledSupplementsCount === 0
+      ? t('supplementsSummaryDefault')
+      : t('supplementsSummaryEnabled', { count: enabledSupplementsCount })
   return h(
     'div',
     { className: css.settings },
     group(
-      'sessionSettings',
-      t(
-        interaction === 'team'
-          ? 'delegationTeam'
-          : interaction === 'interactive'
-            ? 'delegationInteractive'
-            : 'delegationMembers',
-      ),
+      'supplementsSettings',
+      supplementsSummary,
       h(
         'div',
-        { className: css.preferences },
-        toggle('expandAgentSettings', settings.expandAgentSettings === true, panel.setExpandAgentSettings),
-        h('h3', { className: css.preferencesTitle }, t('sessionTools')),
-        ...(['createAgentSessionTool', 'handoffHistoryTool'] as const).map((name) =>
-          toggle(name, settings[name] !== false, (enabled) => panel.setSessionTool(name, enabled)),
+        { className: css.preferences, 'data-dsh-acp-supplements': '' },
+        h('p', { className: css.hint }, t('supplementsIntro')),
+        h(
+          'div',
+          { className: css.supplementsOverview },
+          h(
+            'div',
+            { className: css.supplementsOverviewRow },
+            h('span', { className: css.supplementsOverviewLabel }, t('supplementsBaseTitle')),
+            h('p', { className: css.hint }, t('supplementsBaseDesc')),
+          ),
+          h(
+            'div',
+            { className: css.supplementsOverviewRow },
+            h('span', { className: css.supplementsOverviewLabel }, t('supplementsAutoTitle')),
+            h('p', { className: css.hint }, t('supplementsAutoDesc')),
+          ),
         ),
-        h('h3', { className: css.preferencesTitle }, t('delegationSettings')),
-        h(DelegationInput, {
-          t,
-          value: interaction,
-          disabled: readOnly || saving,
-          onChange: (value) => {
-            if (value !== null) void save(() => panel.setDelegationInteraction(value))
-          },
-        }),
-        h('p', { className: css.hint }, t(interaction === 'team' ? 'delegationTeamHint' : 'delegationInputHint')),
-        toggle('delegationFollowMode', settings.followParentMode === true, panel.setFollowParentMode),
+        h('h3', { className: css.preferencesTitle }, t('supplementsLinkedTitle')),
+        h('p', { className: css.hint }, t('supplementsLinkedDesc')),
+        h(
+          'div',
+          { className: css.supplementsOverview, 'data-dsh-acp-host-linked': '' },
+          linkedRow(
+            'computer-use',
+            'linkedComputerUseTitle',
+            'linkedComputerUseDesc',
+            hostCaps?.computerUse,
+            booleanStatus(hostCaps?.computerUse),
+          ),
+          linkedRow('external-mcp', 'linkedExternalMcpTitle', 'linkedExternalMcpDesc', mcpActive, mcpStatus),
+          linkedRow('forge', 'linkedForgeTitle', 'linkedForgeDesc', hostCaps?.forge, booleanStatus(hostCaps?.forge)),
+          linkedRow(
+            'worktree',
+            'linkedWorktreeTitle',
+            'linkedWorktreeDesc',
+            hostCaps?.worktree,
+            booleanStatus(hostCaps?.worktree, 'hostLinkedActiveForkGated'),
+          ),
+        ),
+        h('h3', { className: css.preferencesTitle }, t('supplementsOptionalTitle')),
+        supplementItem('schedule', 'supplementSchedule', 'supplementScheduleHint', supplements.schedule),
+        supplementItem(
+          'cordisInspect',
+          'supplementCordisInspect',
+          'supplementCordisInspectHint',
+          supplements.cordisInspect,
+        ),
+        h(
+          'div',
+          { key: 'createAgentSessionTool', className: css.supplementItem },
+          toggle('createAgentSessionTool', createAgentSessionTool, (enabled) =>
+            panel.setSessionTool('createAgentSessionTool', enabled),
+          ),
+          h('p', { className: css.hint }, t('createAgentSessionToolHint')),
+        ),
       ),
-    ),
-    group(
-      'approvalSettings',
-      approvalSummary(snapshot, t),
-      h(ApprovalReviewPreference, { t, snapshot, panel, readOnly }),
     ),
     showMaintenance &&
       group(
         'maintenanceSettings',
         t('storageTitle'),
-        maintenanceOpen ? h(StoragePreferenceSection, { t, panel, maySchedule }) : null,
+        h(
+          'div',
+          { className: css.preferences, 'data-dsh-acp-maintenance': '' },
+          h(
+            'div',
+            { key: 'cleanOnArchive', className: css.supplementItem },
+            toggle('cleanOnArchive', cleanOnArchive, (enabled) =>
+              panel.setCleanOnArchive ? panel.setCleanOnArchive(enabled) : Promise.resolve(undefined),
+            ),
+            h('p', { className: css.hint }, t('cleanOnArchiveHint')),
+            hostCaps?.archiveNeedsReview && h('p', { role: 'status' }, t('archiveNeedsReview')),
+          ),
+          maintenanceOpen ? h(StoragePreferenceSection, { t, panel, maySchedule }) : null,
+        ),
         setMaintenanceOpen,
       ),
   )

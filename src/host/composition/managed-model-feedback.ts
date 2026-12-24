@@ -1,10 +1,7 @@
 import type * as acp from '@agentclientprotocol/sdk'
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import { isOpenCodePeer, openCodeInlineModelFacts } from '../../agents/opencode.ts'
 import type { AcpContextUsageView } from '../../contract/remote.ts'
-import type { AcpStubAgentConfig } from '../../domain/session/agent-config.ts'
-import { acpLaunchFingerprint, acpLaunchFingerprintsCompatible } from '../../domain/session/launch-fingerprint.ts'
 import type { AcpSessionNotification } from '../../protocol/v1/types.ts'
 import { ACP_SNAPSHOT_FIELD_MAX } from '../../persistence/options-snapshot.ts'
 import {
@@ -108,24 +105,6 @@ export async function clearManagedModelDeliveryFailure(
   )
 }
 
-function inlineModels(binding: AcpBindingData, profile: AcpStubAgentConfig | undefined, models: ReadonlySet<string>) {
-  const raw = profile?.env.OPENCODE_CONFIG_CONTENT
-  if (!isOpenCodePeer(binding.agent.name) || !raw || raw.length > 1_048_576) return undefined
-  if (
-    !profile ||
-    !acpLaunchFingerprintsCompatible(
-      binding.launchFingerprint,
-      acpLaunchFingerprint({
-        profileId: binding.profileId,
-        config: profile,
-        localExecution: binding.executionHost !== 'unidentified',
-      }),
-    )
-  )
-    return undefined
-  return openCodeInlineModelFacts(raw, models)
-}
-
 interface ManagedModelFeedback {
   readonly possiblyDelivered?: true
   readonly lastSuccessfulModel?: string
@@ -159,7 +138,6 @@ export async function readManagedModelFeedback(
   store: Pick<AcpSidecar, 'readManagedModelTurns'>,
   sessionId: string,
   binding: AcpBindingData,
-  profile?: AcpStubAgentConfig,
   advertisedModelIds?: ReadonlySet<string>,
 ): Promise<ManagedModelFeedback> {
   const turns = await store.readManagedModelTurns(
@@ -183,12 +161,6 @@ export async function readManagedModelFeedback(
   }
   const choices = advertisedModelIds ?? new Set(turns.map((turn) => turn.model))
   const capacities = new Map<string, number>()
-  const declared = inlineModels(binding, profile, choices)
-  // Corroborate a local declaration against the current Agent's observed
-  // window before using it to advise on an untried model in this profile.
-  if (declared?.get(lastSuccessfulModel)?.context === last.size) {
-    for (const [model, info] of declared) if (info.context !== undefined) capacities.set(model, info.context)
-  }
   for (const turn of turns) if (turn.size !== null && choices.has(turn.model)) capacities.set(turn.model, turn.size)
   const capacityRisks = Array.from(capacities, ([model, targetSize]) => ({
     model,
@@ -212,17 +184,11 @@ export function matchedManagedContextUsage(
 
 /** Check the actual image payload on the confirmed dispatch connection. */
 export function assertManagedModelImageInput(
-  binding: AcpBindingData,
-  profile: AcpStubAgentConfig,
-  model: string,
   agentSupportsImage: boolean | undefined,
   prompt: readonly acp.ContentBlock[],
 ): void {
   if (!prompt.some((block) => block.type === 'image')) return
-  if (
-    agentSupportsImage !== true ||
-    inlineModels(binding, profile, new Set([model]))?.get(model)?.imageInput === false
-  ) {
+  if (agentSupportsImage !== true) {
     throw LlmError.fromFailure({
       code: 'MODEL_DOES_NOT_SUPPORT_IMAGES',
       message: 'The selected Agent model cannot receive the attached image.',

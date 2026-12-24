@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { SlotCore } from '@deepseek-ai/dsh-client-ui-slots'
 import { acpForkMessage } from '../../../src/contract/fork-messages.ts'
+import { en, zh, type AcpLocaleKey } from '../../../src/client/ui/locales.ts'
 import {
   normalizeAcpChatNodes,
   activityData,
@@ -1536,5 +1537,132 @@ describe('native assistant renderer composition', () => {
     ])
     const noReasoning = normalizeAcpChatNodes(empty.nodes, empty.windows)
     expect(processData(noReasoning).inlineReasoning).toBe(false)
+  })
+
+  it('replaces running status copy only for ACP routes and preserves native deepDiving copy', () => {
+    const formatCopy = (dict: Readonly<Record<AcpLocaleKey, string>>) => {
+      return (key: AcpLocaleKey, params?: Record<string, string | number>) => {
+        let template = dict[key]
+        if (params) {
+          for (const [name, value] of Object.entries(params)) {
+            template = template.replaceAll(`{${name}}`, String(value))
+          }
+        }
+        return template
+      }
+    }
+
+    const mountFlow = (options: {
+      locale: 'zh' | 'en'
+      resolveAgentName?: (provider: string) => string | undefined
+      isAcpProvider?: (provider: string | undefined) => boolean
+    }) => {
+      const slots = new SlotCore()
+      const releases: Array<() => void> = [
+        slots.register(
+          { name: 'root', children: { 'conversation.chat.flow': { kind: 'single', scope: 'session' } } } as never,
+          (() => null) as never,
+        ),
+      ]
+      const NativeFlow = (props: { t: (key: string, params?: Record<string, unknown>) => string }) => ({
+        props,
+      })
+      releases.push(slots.register({ name: 'conversation.chat.flow' } as never, NativeFlow as never))
+      installAcpAssistantStream(
+        {
+          locale: { resolveText: (value: { zh: string; en: string }) => value[options.locale] },
+          slots: {
+            entries: slots.entries.bind(slots),
+            entriesOfSlot: slots.entriesOfSlot.bind(slots),
+            subscribe: slots.subscribe.bind(slots),
+            register: slots.register.bind(slots),
+            registerFactory: slots.registerFactory,
+            inject: (name: string, setup: () => () => void) => {
+              if (name === 'conversation.chat.flow') releases.push(setup())
+            },
+          },
+        } as never,
+        {
+          t: formatCopy(options.locale === 'zh' ? zh : en),
+          ...(options.resolveAgentName === undefined ? {} : { resolveAgentName: options.resolveAgentName }),
+          ...(options.isAcpProvider === undefined ? {} : { isAcpProvider: options.isAcpProvider }),
+        } as never,
+      )
+      const entry = slots.entriesOfSlot('conversation.chat.flow')[0]!
+      const render = (modelSelection: unknown, sourceT: (key: string, params?: Record<string, unknown>) => string) => {
+        const useProjection = (key: string, selector?: (value: unknown) => unknown) => {
+          const value = key === 'modelSelection' ? modelSelection : undefined
+          return selector === undefined ? value : selector(value)
+        }
+        const wrapper = (
+          entry.component as (props: unknown) => {
+            type: (p: unknown) => { props: { t: typeof sourceT } }
+            props: unknown
+          }
+        )({
+          t: sourceT,
+          useProjection,
+          useChat: () => ({}),
+          useConversation: () => ({}),
+          useChatNode: () => undefined,
+          useChatNodeBottom: () => false,
+          useChatNodeProcess: () => undefined,
+          useChatGroup: () => undefined,
+        })
+        return wrapper.type(wrapper.props).props.t
+      }
+      return {
+        render,
+        dispose: () => releases.reverse().forEach((release) => release()),
+      }
+    }
+
+    const nativeT = (key: string, params?: Record<string, unknown>) => {
+      if (key === 'chat.deepDiving') return '深度求索中'
+      if (key === 'chat.deepDivingFor') return `深度求索中，用时 ${String(params?.duration ?? '')} ···`
+      return `native:${key}`
+    }
+
+    const zhHarness = mountFlow({
+      locale: 'zh',
+      resolveAgentName: (provider) => (provider === 'acp-antigravity' ? 'Google Antigravity' : undefined),
+    })
+    try {
+      const acpT = zhHarness.render({ next: { provider: 'acp-antigravity', model: 'gemini' }, lastUsed: null }, nativeT)
+      expect(acpT('chat.deepDiving')).toBe('使用 Google Antigravity 运行中')
+      expect(acpT('chat.deepDivingFor', { duration: '12秒' })).toBe('使用 Google Antigravity 运行中，用时 12秒 ···')
+      expect(acpT('chat.duration.seconds', { count: 12 })).toBe('native:chat.duration.seconds')
+
+      const fallbackT = zhHarness.render({ lastUsed: { provider: 'acp-unknown', model: 'm' } }, nativeT)
+      expect(fallbackT('chat.deepDiving')).toBe('使用 外部 Agent 运行中')
+      expect(fallbackT('chat.deepDivingFor', { duration: '12秒' })).toBe('使用 外部 Agent 运行中，用时 12秒 ···')
+
+      const stockT = zhHarness.render(
+        { next: { provider: 'deepseek', model: 'deepseek-chat' }, lastUsed: null },
+        nativeT,
+      )
+      expect(stockT).toBe(nativeT)
+      expect(stockT('chat.deepDiving')).toBe('深度求索中')
+      expect(stockT('chat.deepDivingFor', { duration: '12秒' })).toBe('深度求索中，用时 12秒 ···')
+    } finally {
+      zhHarness.dispose()
+    }
+
+    const enHarness = mountFlow({
+      locale: 'en',
+      resolveAgentName: (provider) => (provider === 'custom-route' ? '  Google Antigravity  ' : '   '),
+      isAcpProvider: (provider) => provider === 'custom-route',
+    })
+    try {
+      const customT = enHarness.render({ next: { provider: 'custom-route', model: 'm' } }, nativeT)
+      expect(customT('chat.deepDiving')).toBe('Running with Google Antigravity')
+      expect(customT('chat.deepDivingFor', { duration: '12s' })).toBe('Running with Google Antigravity for 12s ···')
+
+      // When custom isAcpProvider rejects an acp-* route, native copy stays untouched.
+      const rejectedT = enHarness.render({ next: { provider: 'acp-antigravity', model: 'm' } }, nativeT)
+      expect(rejectedT).toBe(nativeT)
+    } finally {
+      enHarness.dispose()
+    }
   })
 })

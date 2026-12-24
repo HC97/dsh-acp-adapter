@@ -1,7 +1,5 @@
 import { createElement as h, useEffect, useRef, useState } from 'react'
-import { nativeFileToolNames } from '../../contract/delegation.ts'
 import type { ReactNode } from 'react'
-import type { OpenCodeProjectTool } from '../../contract/opencode-project-tools.ts'
 import { Button, Input, IconChevronDownOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { agentLoginHint, dropMaskedEnvKey, errorMessageOf, parseArgsText, validateAgentDraft } from '../data/logic.ts'
 import { localizedDiagnostic } from '../data/diagnostics.ts'
@@ -9,8 +7,7 @@ import { catalogEntryOf, catalogInstallUrl } from '../data/catalog.ts'
 import type { AcpAgentConfig, AgentDraft, DraftError } from '../data/logic.ts'
 import { profileIcon } from './AgentIcon.ts'
 import css from './AcpSection.module.css'
-import { supportsOpenCodeProjectTools } from '../../contract/opencode-project-tools.ts'
-import type { AcpSectionWire, AcpTranslate, DirectoryPicker, InputEvent } from './agent-settings-types.ts'
+import type { AcpSectionWire, AcpTranslate, InputEvent } from './agent-settings-types.ts'
 
 /** The add/edit editor card: staged text fields validated live, saved through the controller. */
 export function AgentForm(props: {
@@ -21,7 +18,6 @@ export function AgentForm(props: {
   agents: Record<string, AcpAgentConfig>
   readOnly: boolean
   panel: AcpSectionWire
-  picker?: DirectoryPicker | undefined
   editorKey: number
   onClose(key: number, changed: boolean): void
   /** singleton 冲突的出口：打开占用该 runtime 的已有 profile 的编辑器。 */
@@ -39,7 +35,7 @@ export function AgentForm(props: {
     if (invalidSubmissions > 0) form.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
   }, [invalidSubmissions])
   const [failure, setFailure] = useState<{
-    key: 'actionSaveFailed' | 'projectDirectoryPickerFailed'
+    key: 'actionSaveFailed'
     detail?: string
   }>()
   // Built-in templates work with their tested defaults. Keep implementation
@@ -50,8 +46,6 @@ export function AgentForm(props: {
     () => props.showCommand === true || props.initial.runtime === undefined || props.initial.command.trim() === '',
   )
   const [optionsOpen, setOptionsOpen] = useState(false)
-  const executionPreferences = useRef<HTMLDetailsElement>(null)
-  const projectPermissions = useRef<HTMLDetailsElement>(null)
   const disabled = props.readOnly || busy
   const validation = validateAgentDraft(draft, props.agents, props.editingId)
   const scope = props.editingId ?? 'new'
@@ -65,8 +59,6 @@ export function AgentForm(props: {
       setInvalidSubmissions((count) => count + 1)
       if (validation.id !== undefined || validation.command !== undefined) setAdvancedOpen(true)
       if (validation.env !== undefined) setOptionsOpen(true)
-      if (validation.nativeFileWorkspaces && executionPreferences.current) executionPreferences.current.open = true
-      if (validation.openCodeProjectTools && projectPermissions.current) projectPermissions.current.open = true
       return
     }
     setBusy(true)
@@ -97,19 +89,12 @@ export function AgentForm(props: {
     error !== undefined && (invalidSubmissions > 0 || value.trim() !== '') ? error : undefined
 
   // catalog 播种条目的安装指引（来自 registry 分发事实；纯展示，不自动安装）
-  const seededEntry = props.editingId === undefined ? catalogEntryOf(draft.catalogId ?? draft.id) : undefined
+  const seededEntry =
+    props.editingId === undefined && draft.runtime && draft.catalogId ? catalogEntryOf(draft.catalogId) : undefined
   const installUrl = seededEntry && catalogInstallUrl(seededEntry.installHint)
   const loginHint = agentLoginHint(draft.id, { ...draft, args: parseArgsText(draft.argsText) })
   const envCount =
     draft.envText.split('\n').filter((line) => line.trim()).length + Object.keys(draft.maskedEnv ?? {}).length
-  const [picking, setPicking] = useState<OpenCodeProjectTool | undefined>()
-  const projectTools = draft.openCodeProjectTools ?? []
-  const directOpenCode = supportsOpenCodeProjectTools(draft.id.trim(), {
-    ...draft,
-    command: draft.command.trim(),
-    args: parseArgsText(draft.argsText),
-  })
-  const projectError = validation.openCodeProjectTools
 
   return h(
     'div',
@@ -144,7 +129,6 @@ export function AgentForm(props: {
             : t('catalogInstallHint', { hint: seededEntry.installHint }),
         )
       : null,
-    seededEntry?.requiresCommand ? h('p', { className: css.hint }, t('catalogManualCommand')) : null,
     textField({
       t,
       id: `dsh-acp-${scope}-name`,
@@ -153,7 +137,7 @@ export function AgentForm(props: {
       error: shown(validation.name, draft.name),
       value: draft.name,
       disabled,
-      placeholder: 'Devin',
+      placeholder: 'Codex',
       onChange: (value) => {
         edit({ name: value })
       },
@@ -186,7 +170,7 @@ export function AgentForm(props: {
             error: shown(validation.id, draft.id),
             value: draft.id,
             disabled,
-            placeholder: 'devin',
+            placeholder: 'codex-acp',
             onChange: (value) => {
               edit({ id: value })
             },
@@ -199,7 +183,7 @@ export function AgentForm(props: {
             error: shown(validation.command, draft.command),
             value: draft.command,
             disabled,
-            placeholder: 'devin',
+            placeholder: 'codex-acp',
             onChange: (value) => {
               edit({ command: value })
             },
@@ -221,169 +205,6 @@ export function AgentForm(props: {
             'p',
             { className: css.hint },
             loginHint === undefined ? t('loginGenericInstruction') : t('loginSetupInstruction', { hint: loginHint }),
-          ),
-        )
-      : null,
-    h(
-      'details',
-      { ref: executionPreferences, className: css.preferenceDetails },
-      h(
-        'summary',
-        null,
-        h(IconChevronDownOutlineMedium, { size: 14, className: css.chevron }),
-        t('profileExecutionPreferences'),
-      ),
-      h(
-        'div',
-        { className: css.advancedFields },
-        textField({
-          t,
-          id: `dsh-acp-${scope}-delegated-mode`,
-          label: t('delegatedNativeMode'),
-          hint: t('delegatedNativeModeHint'),
-          value: draft.delegatedMode ?? '',
-          disabled,
-          onChange: (value) => edit({ delegatedMode: value }),
-        }),
-        h(
-          'fieldset',
-          { className: css.field, disabled },
-          h('legend', { className: css.fieldLabel }, t('nativeFileTools')),
-          ...nativeFileToolNames.map((name) =>
-            h(
-              'label',
-              { key: name },
-              h('input', {
-                type: 'checkbox',
-                checked: draft.nativeFileTools?.includes(name) === true,
-                onChange: (e: { target: { checked: boolean } }) =>
-                  edit({
-                    nativeFileTools: nativeFileToolNames.filter((tool) =>
-                      tool === name ? e.target.checked : draft.nativeFileTools?.includes(tool),
-                    ),
-                  }),
-              }),
-              name,
-            ),
-          ),
-        ),
-        textField({
-          t,
-          id: `dsh-acp-${scope}-native-file-workspaces`,
-          label: t('nativeFileWorkspaces'),
-          hint: t('nativeFileWorkspacesHint'),
-          value: draft.nativeFileWorkspacesText ?? '',
-          error: validation.nativeFileWorkspaces,
-          disabled,
-          multiline: true,
-          onChange: (value) => edit({ nativeFileWorkspacesText: value }),
-        }),
-      ),
-    ),
-    directOpenCode || projectTools.length > 0
-      ? h(
-          'details',
-          { ref: projectPermissions, className: css.preferenceDetails },
-          h(
-            'summary',
-            null,
-            h(IconChevronDownOutlineMedium, { size: 14, className: css.chevron }),
-            t('openCodeProjectPermissions'),
-          ),
-          h(
-            'div',
-            { className: css.advancedFields },
-            h('p', { className: css.hint }, t('openCodeProjectPermissionsHint')),
-            projectError?.key === 'errorOpenCodeProjectLauncher'
-              ? h('p', { className: css.error, role: 'alert' }, t(projectError.key))
-              : null,
-            picking && !disabled && directOpenCode && projectTools.includes(picking) && props.picker
-              ? props.picker.render(props.picker.factory, {
-                  open: true,
-                  busy: false,
-                  onPicked: (directory) => {
-                    setDraft((previous) => ({
-                      ...previous,
-                      openCodeProjectTools: (previous.openCodeProjectTools ?? []).map((rule) =>
-                        rule === picking ? { ...rule, directory } : rule,
-                      ),
-                    }))
-                    setPicking(undefined)
-                  },
-                  onCancel: () => setPicking(undefined),
-                  onError: () => {
-                    setFailure({ key: 'projectDirectoryPickerFailed' })
-                    setPicking(undefined)
-                  },
-                })
-              : null,
-            ...projectTools.map((row, index) =>
-              h(
-                'div',
-                { key: index, className: css.field },
-                ...(['directory', 'tool'] as const).map((field) => {
-                  const directory = field === 'directory'
-                  const error =
-                    projectError?.params?.row === index + 1 &&
-                    projectError.key === (directory ? 'errorOpenCodeProjectDirectory' : 'errorOpenCodeProjectTool')
-                      ? shown(projectError, row[field])
-                      : undefined
-                  return textField({
-                    t,
-                    id: `dsh-acp-${scope}-project-${index}-${field}`,
-                    label: t(directory ? 'openCodeProjectDirectory' : 'openCodeProjectTool', { row: index + 1 }),
-                    value: row[field],
-                    disabled,
-                    error,
-                    placeholder: directory ? '/path/to/project' : 'todo_write',
-                    onChange: (value) =>
-                      edit({
-                        openCodeProjectTools: projectTools.map((entry, position) =>
-                          position === index ? { ...entry, [field]: value } : entry,
-                        ),
-                      }),
-                  })
-                }),
-                props.picker && directOpenCode && !props.readOnly
-                  ? h(
-                      Button,
-                      {
-                        variant: 'outline',
-                        size: 'sm',
-                        disabled,
-                        onClick: () => {
-                          setFailure(undefined)
-                          setPicking(row)
-                        },
-                      },
-                      t('chooseProjectDirectory'),
-                    )
-                  : null,
-                h(
-                  Button,
-                  {
-                    variant: 'outline',
-                    size: 'sm',
-                    disabled,
-                    onClick: () =>
-                      edit({ openCodeProjectTools: projectTools.filter((_, position) => position !== index) }),
-                  },
-                  t('removeOpenCodeProjectTool', { row: index + 1 }),
-                ),
-              ),
-            ),
-            directOpenCode
-              ? h(
-                  Button,
-                  {
-                    variant: 'outline',
-                    size: 'sm',
-                    disabled,
-                    onClick: () => edit({ openCodeProjectTools: [...projectTools, { directory: '', tool: '' }] }),
-                  },
-                  t('addOpenCodeProjectTool'),
-                )
-              : null,
           ),
         )
       : null,

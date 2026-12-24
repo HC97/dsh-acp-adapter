@@ -16,7 +16,7 @@ import {
   readFirstTurnIntent,
 } from '../../../src/client/data/first-turn-intent.ts'
 
-async function fixture(cold = false) {
+async function fixture(cold = false, runtimeKind?: 'codex' | 'antigravity') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-control-owner-'))
   const sidecar = createAcpSidecar({ root })
   const message = createUserMessage({ content: [{ type: 'text', text: 'hello' }], source: { kind: 'user' } })
@@ -45,7 +45,12 @@ async function fixture(cold = false) {
   const runtime: AcpProfileRuntime = {
     acpSessionId: 'remote-controls',
     get nativeCommands() {
-      return { connectionId: 'this-connection', commands: [{ name: 'plan', description: 'Native plan' }] }
+      return {
+        connectionId: 'this-connection',
+        commands: [
+          { name: runtimeKind ? (runtimeKind === 'codex' ? '$shadow' : 'shadow') : 'plan', description: 'Native plan' },
+        ],
+      }
     },
     get configOptions() {
       return [{ type: 'boolean' as const, id: 'auto_compact', name: 'Auto compact', currentValue: value }]
@@ -68,28 +73,26 @@ async function fixture(cold = false) {
     close,
   }
   const makeAdapter = () =>
-    new AcpProfileAdapter(
-      'test',
-      () => ({ name: 'Test', command: 'agent', args: [], env: {} }),
-      { ok: true, seam: undefined as never },
-      () => session,
-      {
+    new AcpProfileAdapter({
+      profileId: 'test',
+      readConfig: () => ({
+        name: 'Test',
+        command: 'agent',
+        args: [],
+        env: runtimeKind ? { HOME: root } : {},
+        ...(runtimeKind ? { runtime: runtimeKind } : {}),
+      }),
+      subprocess: { ok: true, seam: undefined as never },
+      sessionOf: () => session,
+      ledgerStore: {
         begin: (record) => sidecar.beginDispatch(record),
         settle: (id, key) => sidecar.settleDispatch(id as never, key),
         read: (id, key) => sidecar.readDispatch(id as never, key),
       },
-      undefined,
-      () => runtime,
+      runtimeFactory: () => runtime,
       sidecar,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      changed,
-    )
+      controlsChanged: changed,
+    })
   let adapter = makeAdapter()
   for await (const _ of adapter.stream(
     markAgentLoopRequest({
@@ -130,15 +133,53 @@ async function fixture(cold = false) {
 }
 
 describe('session control owner lifecycle', () => {
-  it('exposes the command announcement only to its live bound session owner', async () => {
+  it.each(['codex', 'antigravity'] as const)(
+    'keeps %s cold menu and skill ownership in sync without a live probe',
+    async (kind) => {
+      const f = await fixture(true, kind)
+      try {
+        expect(await f.adapter.nativeSkillNames('blank')).not.toContain('shadow')
+        const menu = await f.adapter.agentSessionSnapshot('controls')
+        expect(menu.nativeCommands?.commands).toContainEqual(
+          expect.objectContaining({ name: kind === 'codex' ? '$shadow' : 'shadow', kind: 'skill' }),
+        )
+        expect(await f.adapter.nativeSkillNames('controls')).toContain('shadow')
+      } finally {
+        await f.cleanup()
+      }
+    },
+  )
+  it.each(['codex', 'antigravity'] as const)(
+    'retains %s skill ownership while the new runtime lacks commands',
+    async (kind) => {
+      const f = await fixture(false, kind)
+      try {
+        Object.defineProperty(f.runtime, 'nativeCommands', { value: undefined })
+        const menu = await f.adapter.agentSessionSnapshot('controls')
+        expect(menu.nativeCommands?.connectionId).toMatch(/^snapshot:/)
+        expect(await f.adapter.nativeSkillNames('controls')).toContain('shadow')
+      } finally {
+        await f.cleanup()
+      }
+    },
+  )
+  it('withholds live runtime commands from a foreign owner while restoring persisted commands once cold', async () => {
     const f = await fixture()
     try {
-      expect((await f.adapter.agentSessionSnapshot('controls')).nativeCommands).toEqual(f.runtime.nativeCommands)
-      expect(await f.sidecar.readOptionSnapshot('controls' as never)).not.toHaveProperty('nativeCommands')
+      expect((await f.adapter.agentSessionSnapshot('controls')).nativeCommands).toEqual({
+        connectionId: 'this-connection',
+        commands: [{ name: 'plan', description: 'Native plan', kind: 'command' }],
+      })
+      expect(await f.sidecar.readOptionSnapshot('controls' as never)).toMatchObject({
+        commands: [{ name: 'plan', description: 'Native plan', kind: 'command' }],
+      })
       const previous = f.replaceSession()
       expect((await f.adapter.agentSessionSnapshot('controls')).nativeCommands).toBeUndefined()
       await f.adapter.disposeSession(previous)
-      expect((await f.adapter.agentSessionSnapshot('controls')).nativeCommands).toBeUndefined()
+      expect((await f.adapter.agentSessionSnapshot('controls')).nativeCommands).toEqual({
+        connectionId: expect.stringMatching(/^snapshot:/),
+        commands: [{ name: 'plan', description: 'Native plan', kind: 'command' }],
+      })
     } finally {
       await f.cleanup()
     }
@@ -286,7 +327,7 @@ describe('session control owner lifecycle', () => {
       // controls while the first cleanup still owns the process close.
       await f.adapter.disposeSession(f.session())
       expect(f.changed).toHaveBeenCalledTimes(closeNotifications)
-      await expect(f.adapter.setTeamMemberMode('controls', 'plan')).rejects.toMatchObject({
+      await expect(f.adapter.setAgentSessionOption('controls', { kind: 'mode', id: 'plan' })).rejects.toMatchObject({
         code: 'ACP_SESSION_OPTIONS_READ_ONLY',
       })
       closeFinish.resolve()
@@ -296,7 +337,7 @@ describe('session control owner lifecycle', () => {
         freshness: 'stale',
         modeWritable: true,
       })
-      expect(await f.adapter.setTeamMemberMode('controls', 'plan')).toMatchObject({
+      expect(await f.adapter.setAgentSessionOption('controls', { kind: 'mode', id: 'plan' })).toMatchObject({
         freshness: 'stale',
         pendingModeId: 'plan',
       })
@@ -309,41 +350,35 @@ describe('session control owner lifecycle', () => {
     }
   })
 
-  it.each(['member', 'session-option'] as const)(
-    'does not save a cold mode through %s after Host owner replacement during a read',
-    async (route) => {
-      const f = await fixture(true)
-      const readEntered = Promise.withResolvers<void>()
-      const readFinish = Promise.withResolvers<void>()
-      const originalRead = f.sidecar.readLatestBinding.bind(f.sidecar)
-      const writeIntent = vi.spyOn(f.sidecar, 'writeModeIntent')
-      let reads = 0
-      vi.spyOn(f.sidecar, 'readLatestBinding').mockImplementation(async (...args) => {
-        if (++reads === 1) {
-          readEntered.resolve()
-          await readFinish.promise
-        }
-        return await originalRead(...args)
-      })
-      try {
-        const change =
-          route === 'member'
-            ? f.adapter.setTeamMemberMode('controls', 'plan')
-            : f.adapter.setAgentSessionOption('controls', { kind: 'mode', id: 'plan' })
-        const rejected = expect(change).rejects.toMatchObject({ code: 'ACP_SESSION_OPTIONS_READ_ONLY' })
-        await readEntered.promise
-        f.replaceSession()
-        readFinish.resolve()
-        await rejected
-        expect(writeIntent).not.toHaveBeenCalled()
-        expect(await f.sidecar.readModeIntent('controls' as never)).toBeUndefined()
-        expect(f.runtime.setMode).not.toHaveBeenCalled()
-      } finally {
-        readFinish.resolve()
-        await f.cleanup()
+  it('does not save a cold mode through session-option after Host owner replacement during a read', async () => {
+    const f = await fixture(true)
+    const readEntered = Promise.withResolvers<void>()
+    const readFinish = Promise.withResolvers<void>()
+    const originalRead = f.sidecar.readLatestBinding.bind(f.sidecar)
+    const writeIntent = vi.spyOn(f.sidecar, 'writeModeIntent')
+    let reads = 0
+    vi.spyOn(f.sidecar, 'readLatestBinding').mockImplementation(async (...args) => {
+      if (++reads === 1) {
+        readEntered.resolve()
+        await readFinish.promise
       }
-    },
-  )
+      return await originalRead(...args)
+    })
+    try {
+      const change = f.adapter.setAgentSessionOption('controls', { kind: 'mode', id: 'plan' })
+      const rejected = expect(change).rejects.toMatchObject({ code: 'ACP_SESSION_OPTIONS_READ_ONLY' })
+      await readEntered.promise
+      f.replaceSession()
+      readFinish.resolve()
+      await rejected
+      expect(writeIntent).not.toHaveBeenCalled()
+      expect(await f.sidecar.readModeIntent('controls' as never)).toBeUndefined()
+      expect(f.runtime.setMode).not.toHaveBeenCalled()
+    } finally {
+      readFinish.resolve()
+      await f.cleanup()
+    }
+  })
 
   it('does not fall back from a cold read into writing a replacement live runtime', async () => {
     const f = await fixture(true)
@@ -359,7 +394,6 @@ describe('session control owner lifecycle', () => {
       handoffPending: () => false,
       bindingCompatible: async () => true,
       recovery: async () => undefined,
-      restoreCancelledRuntime: async () => {},
       persistSnapshot: async () => {},
       changed: () => {},
       storage: {
@@ -420,35 +454,8 @@ describe('session control owner lifecycle', () => {
     }
   })
 
-  it('does not dispatch a saved Team mode to the old runtime when its Host owner changes during a storage read', async () => {
+  it('does not dispatch a saved mode to the old runtime when its Host owner changes during a storage read', async () => {
     const f = await fixture()
-    const readEntered = Promise.withResolvers<void>()
-    const readFinish = Promise.withResolvers<void>()
-    const originalRead = f.sidecar.readModeIntent.bind(f.sidecar)
-    let reads = 0
-    vi.spyOn(f.sidecar, 'readModeIntent').mockImplementation(async (...args) => {
-      if (++reads === 2) {
-        readEntered.resolve()
-        await readFinish.promise
-      }
-      return await originalRead(...args)
-    })
-    try {
-      const change = f.adapter.setTeamMemberMode('controls', 'plan')
-      const rejected = expect(change).rejects.toMatchObject({ code: 'ACP_SESSION_OPTIONS_READ_ONLY' })
-      await readEntered.promise
-      f.replaceSession()
-      readFinish.resolve()
-      await rejected
-      expect(f.runtime.setMode).not.toHaveBeenCalled()
-    } finally {
-      readFinish.resolve()
-      await f.cleanup()
-    }
-  })
-
-  it('drains an admitted dormant Team mode write during close while its Host owner remains unchanged', async () => {
-    const f = await fixture(true)
     const readEntered = Promise.withResolvers<void>()
     const readFinish = Promise.withResolvers<void>()
     const originalRead = f.sidecar.readLatestBinding.bind(f.sidecar)
@@ -461,23 +468,47 @@ describe('session control owner lifecycle', () => {
       return await originalRead(...args)
     })
     try {
-      const change = f.adapter.setTeamMemberMode('controls', 'plan')
+      const change = f.adapter.setAgentSessionOption('controls', { kind: 'mode', id: 'plan' })
+      const rejected = expect(change).rejects.toMatchObject({ code: 'ACP_SESSION_OPTIONS_READ_ONLY' })
       await readEntered.promise
+      f.replaceSession()
+      readFinish.resolve()
+      await rejected
+      expect(f.runtime.setMode).not.toHaveBeenCalled()
+    } finally {
+      readFinish.resolve()
+      await f.cleanup()
+    }
+  })
+
+  it('drains an admitted dormant mode write during close while its Host owner remains unchanged', async () => {
+    const f = await fixture(true)
+    const writeEntered = Promise.withResolvers<void>()
+    const writeFinish = Promise.withResolvers<void>()
+    const originalWrite = f.sidecar.writeModeIntent.bind(f.sidecar)
+    vi.spyOn(f.sidecar, 'writeModeIntent').mockImplementationOnce(async (...args) => {
+      writeEntered.resolve()
+      await writeFinish.promise
+      return await originalWrite(...args)
+    })
+    try {
+      const change = f.adapter.setAgentSessionOption('controls', { kind: 'mode', id: 'plan' })
+      await writeEntered.promise
       let closed = false
       const closing = f.adapter.close().then(() => {
         closed = true
       })
-      await expect(f.adapter.setTeamMemberMode('controls', 'code')).rejects.toMatchObject({
+      await expect(f.adapter.setAgentSessionOption('controls', { kind: 'mode', id: 'code' })).rejects.toMatchObject({
         code: 'ACP_SESSION_OPTIONS_READ_ONLY',
       })
       expect(closed).toBe(false)
-      readFinish.resolve()
+      writeFinish.resolve()
       expect(await change).toMatchObject({ pendingModeId: 'plan' })
       await closing
       expect((await f.sidecar.readModeIntent('controls' as never))?.modeId).toBe('plan')
       expect(f.runtime.setMode).not.toHaveBeenCalled()
     } finally {
-      readFinish.resolve()
+      writeFinish.resolve()
       await f.cleanup()
     }
   })

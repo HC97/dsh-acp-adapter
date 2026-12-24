@@ -8,6 +8,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { DSH_SOURCE_VERSION } from '../../scripts/dsh-target.ts'
 import { launchWebScaffold } from '#host-scaffold'
 
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
@@ -53,8 +54,7 @@ function optionalBundleDirectory(bundle: OptionalBundle): string {
     version: string
     dsh?: { bundle?: { patch?: unknown } }
   }
-  const adapter = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { engines: { dsh: string } }
-  if (manifest.version !== adapter.engines.dsh || manifest.dsh?.bundle?.patch === undefined)
+  if (manifest.version !== DSH_SOURCE_VERSION || manifest.dsh?.bundle?.patch === undefined)
     throw new Error(`Optional bundle ${bundle} does not match the pinned published Host`)
   return dirname(manifestPath)
 }
@@ -123,7 +123,11 @@ export async function launchAdapterWorld({
     patches.push(...extraPatches)
     const extraOverlayPath = join(directory, 'test.patch.yml')
     writeFileSync(extraOverlayPath, patches.length === 0 ? '[]\n' : patches.join('\n'))
+    // A fixture under the adapter checkout must not self-resolve the checkout's
+    // package during a bundle reload. Keep the profile in its own package scope.
+    writeFileSync(join(directory, 'package.json'), JSON.stringify({ private: true }))
     const host = await launchWebScaffold({
+      harnessHome: join(directory, 'home'),
       ...(remoteAuthority && { remoteAuthority }),
       ...(actionCards !== undefined && { actionCards }),
       ...(computerUse !== undefined && { computerUse }),

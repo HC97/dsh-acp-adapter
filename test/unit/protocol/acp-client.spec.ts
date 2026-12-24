@@ -253,6 +253,34 @@ afterAll(async () => {
 })
 
 describe('握手（happy / minimal-caps / no-config-options）', () => {
+  it('checks the final deletion authority after asynchronous terminal release, before writing to the peer', async () => {
+    const gate = Promise.withResolvers<void>()
+    const terminals = createAcpTerminalHandlers({
+      subprocess,
+      profileId: 'terminal-profile',
+      dshSessionId: 'dsh-terminal',
+      cwd: logDir,
+      env: {},
+    })
+    const { conn, logPath } = connectMock('happy', {
+      conn: { terminalHandlers: { ...terminals, releaseSession: async () => gate.promise } },
+    })
+    await conn.initialize()
+    const { sessionId } = await conn.newSession()
+    let valid = true
+    const observed: boolean[] = []
+    const attempt = conn.deleteSession(sessionId, {
+      beforeDispatch: () => {
+        observed.push(valid)
+        return valid
+      },
+    })
+    valid = false
+    gate.resolve()
+    await expect(attempt).rejects.toThrow()
+    expect(observed).toEqual([false])
+    expect(requestMethods(logPath)).not.toContain('session/delete')
+  })
   it('terminal capability is advertised and dispatches all five methods through the real JSON-RPC connection', async () => {
     const command = JSON.stringify(process.execPath)
     const normalScript = JSON.stringify("process.stdout.write('normal-out');process.stderr.write('normal-err')")
@@ -547,26 +575,6 @@ describe('prompt 流与 typed 方法', () => {
       return u.sessionUpdate === 'agent_message_chunk' && u.content.type === 'text' ? [u.content.text] : []
     })
     expect(texts.join('')).toBe('Hello, mock world.')
-  })
-
-  it('协商并保留 Claude native-subagent 草案通知，包括子 session 的正文', async () => {
-    const updates: AcpSessionNotification[] = []
-    const { conn, logPath } = connectMock('happy', {
-      env: { MOCK_EMIT_NATIVE_SUBAGENT: '1' },
-      conn: { enableClaudeDraftSubagents: true },
-    })
-    await conn.initialize()
-    const session = await conn.newSession()
-    const response = await conn.prompt(session.sessionId, PROMPT_BLOCKS, (notification) => updates.push(notification))
-    expect(response.stopReason).toBe('end_turn')
-    await waitFor(() => updates.length === 4)
-    expect(updates.map((notification) => [notification.sessionId, notification.update.sessionUpdate])).toEqual([
-      [session.sessionId, 'subagent_spawned'],
-      [`${session.sessionId}-child-1`, 'agent_message_chunk'],
-      [session.sessionId, 'subagent_state_update'],
-      [session.sessionId, 'agent_message_chunk'],
-    ])
-    expect(fs.readFileSync(logPath, 'utf8')).toContain('initialize nativeSubagentSessions=true')
   })
 
   it('happy：setConfigOption / setMode / listSessions / loadSession typed 方法', async () => {
@@ -869,11 +877,9 @@ describe('错误分类', () => {
   )
 
   it.each([
-    { code: -32015, kind: 'session_locked', retryable: true, visible: true },
-    { code: -32015, kind: 'session_locked', retryable: false, visible: false },
-    { code: -32015, kind: 'another_error', retryable: true, visible: false },
-    { code: -32603, kind: 'session_locked', retryable: true, visible: false },
-  ])('publishes the session lock only for its structured retryable error ($code, $kind, $retryable)', async (row) => {
+    { code: -32015, kind: 'session_locked', retryable: true },
+    { code: -32603, kind: 'session_locked', retryable: true },
+  ])('does not expose private error metadata (%j)', async (row) => {
     const conn = connectPromptError({
       code: row.code,
       message: 'session_locked private provider detail',
@@ -881,23 +887,23 @@ describe('错误分类', () => {
     })
     await conn.initialize()
     const err = (await expectReject(conn.prompt('session-1', PROMPT_BLOCKS))) as Error
-    expect(err.message.includes('session_locked')).toBe(row.visible)
+    expect(err.message).not.toContain('session_locked')
     expect(err.message).not.toContain('private provider detail')
     expect(conn.isTransportAvailable).toBe(true)
   })
 
-  it('resource exhaustion requires Devin code plus the structured vendor errorKind and preserves a redacted reason', async () => {
-    for (const retryable of [true, false]) {
+  it('recognizes an explicit resource limit across JSON-RPC server error codes and redacts the reason', async () => {
+    for (const code of [-32011, -32099, -32005]) {
       const conn = connectPromptError({
-        code: -32011,
+        code,
         message: 'weekly usage quota exhausted; api_key=sk-proj-abcdef1234567890abcdef',
-        data: { errorKind: 'resource_exhausted', retryable },
+        data: { errorKind: 'resource_exhausted' },
       })
       await conn.initialize()
       const err = await expectReject(conn.prompt('session-1', PROMPT_BLOCKS))
       expect(err).toMatchObject({ kind: 'resource-exhausted', code: 'ACP_RESOURCE_EXHAUSTED' })
       expect((err as Error).message).toContain('weekly usage quota exhausted')
-      expect((err as Error).message).toContain('JSON-RPC code -32011')
+      expect((err as Error).message).toContain('JSON-RPC code ' + code)
       expect((err as Error).message).toContain('api_key=<redacted>')
       expect((err as Error).message).not.toContain('sk-proj-abcdef1234567890abcdef')
     }
@@ -1105,7 +1111,7 @@ describe('错误分类', () => {
 })
 
 describe('拆除梯子', () => {
-  it('EOF 不退出（devin 口径）：EOF 窗口耗尽后 SIGTERM 生效', async () => {
+  it('对端在 EOF 后未退出：EOF 窗口耗尽后 SIGTERM 生效', async () => {
     const { conn, logPath } = connectMock('happy', { conn: { eofGraceMs: 200, termGraceMs: 600 } })
     await conn.initialize()
     const t0 = Date.now()

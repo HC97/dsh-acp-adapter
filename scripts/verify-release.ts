@@ -1,13 +1,10 @@
 #!/usr/bin/env node
-/**
- * npm 发布引用门：只允许从与 package.json 版本完全匹配的 Git tag 发布。
- * 稳定版进入 latest，alpha 进入 alpha，RC 与 DSH 的 npm 渠道保持一致进入 next。
- */
+/** Accept only a version tag for this adapter. No registry publication. */
 import { appendFileSync, readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { DSH_SOURCE_VERSION } from './dsh-target.ts'
+import { DSH_COMPAT_RANGE, DSH_SOURCE_VERSION, isDsh } from './dsh-target.ts'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as typeof import('../package.json')
@@ -40,9 +37,7 @@ if (tag !== expectedTag) {
   throw new Error(`发布 tag 必须等于 ${expectedTag}，当前值: ${tag ?? '<missing>'}`)
 }
 
-const hostDevDependencies = Object.entries(pkg.devDependencies ?? {}).filter(
-  ([name]) => name.startsWith('@deepseek-ai/dsh-') || name === '@deepseek-ai/dsh',
-)
+const hostDevDependencies = Object.entries(pkg.devDependencies ?? {}).filter(([name]) => isDsh(name))
 if (
   hostDevDependencies.length === 0 ||
   hostDevDependencies.some(([, version]) => version !== DSH_SOURCE_VERSION) ||
@@ -53,12 +48,11 @@ if (
   )
 }
 
-const prerelease = version.match(/-([0-9A-Za-z]+)(?:[.-]|$)/)?.[1]
-const distTag = prerelease === 'rc' ? 'next' : (prerelease ?? 'latest')
 const tarball = `${String(pkg.name).replace(/^@/, '').replaceAll('/', '-')}-${version}.tgz`
 const output = process.env.GITHUB_OUTPUT
 if (output) {
-  appendFileSync(output, `dist-tag=${distTag}\ntarball=${tarball}\n`)
+  appendFileSync(output, `tarball=${tarball}\n`)
 }
 
-console.log(`[release] ${expectedTag} -> npm ${distTag}; tarball=${tarball}`)
+console.log(`[release] DSH build ${DSH_SOURCE_VERSION}, supported ${DSH_COMPAT_RANGE}`)
+console.log(`[release] ${expectedTag} GitHub Release tarball=${tarball}`)

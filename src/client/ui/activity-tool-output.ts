@@ -165,15 +165,7 @@ export function activityToolOutput(
   t: Translate,
   terminal?: { readonly output?: string | undefined; readonly exitCode?: number | null | undefined },
 ): ActivityToolOutput {
-  // The terminal projection already renders this protocol status as a native
-  // exit badge. Only remove that exact standalone atom when its code is known.
-  const display = contentItems(content, t).filter(
-    (item) =>
-      terminal?.exitCode === undefined ||
-      terminal.exitCode === null ||
-      item.kind !== 'text' ||
-      item.text.trim() !== `Exited with code ${terminal.exitCode}`,
-  )
+  const display = contentItems(content, t)
   const hasDisplay = display.some((item) => item.text.trim() !== '')
   const hasText = display.some((item) => item.kind === 'text' && item.text.trim() !== '')
   const raw = !hasDisplay || !hasText ? rawItems(rawOutput, t) : []

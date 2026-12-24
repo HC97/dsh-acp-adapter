@@ -43,7 +43,7 @@ async function openFixture(host: Host, preset: string, managed: boolean, env: Re
         env: {
           HOME: host.workspaceCwd,
           MOCK_SWITCH_DIRECTORY: directory,
-          ...(managed ? { MOCK_SWITCH_AGENT_NAME: 'OpenCode' } : {}),
+          ...(managed ? { MOCK_SWITCH_AGENT_NAME: 'example-acp' } : {}),
           ...env,
         },
       },
@@ -68,7 +68,7 @@ async function start(
 ) {
   const { directory, trace, fault, agent, session, sessionId } = await openFixture(host, preset, managed, {
     ...(steering ? { MOCK_SWITCH_STEERING: 'yes' } : {}),
-    ...(namedPeer ? { MOCK_SWITCH_AGENT_NAME: namedPeer.name } : {}),
+    ...(namedPeer ? { MOCK_SWITCH_AGENT_NAME: namedPeer.name } : managed ? {} : { MOCK_SWITCH_LOAD: 'no' }),
   })
   const choose = (model: string) => host.ctx.sessionController.selectModel({ sessionId, provider, model })
   const submit = async (marker: string) => {
@@ -113,7 +113,7 @@ async function start(
 }
 
 async function startNamedSwitch(host: Host, preset = 'standard') {
-  const run = await start(host, preset, false, false, { name: 'OpenCode', firstModel: 'a' })
+  const run = await start(host, preset, false, false, { name: 'example-acp', firstModel: 'a' })
   await run.choose('b')
   return run
 }
@@ -127,22 +127,10 @@ async function restartAdapter(host: Host) {
   return host.ctx.get('dshAcp') as AcpRemoteService
 }
 
-it('keeps the first unsent image available to retry on a model that supports it', async () => {
+it.each(['yes', 'no'])('checks the actual connection image capability before dispatch (%s)', async (support) => {
   const host = await launchAdapterWorld({ adapterDirectory: process.env.DSH_E2E_ADAPTER_DIRECTORY ?? root })
   try {
-    const { session, sessionId, trace } = await openFixture(host, 'standard', true, {
-      OPENCODE_CONFIG_CONTENT: JSON.stringify({
-        provider: {
-          fixture: {
-            models: {
-              text: { modalities: { input: ['text'] } },
-              vision: { modalities: { input: ['text', 'image'] } },
-            },
-          },
-        },
-      }),
-    })
-    const controls = host.ctx.get('dshAcp') as AcpRemoteService
+    const { session, sessionId, trace } = await openFixture(host, 'standard', true, { MOCK_SWITCH_IMAGE: support })
     const png =
       'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEklEQVQImWMImHYnYNodBggFAC8WBwlf8b0ZAAAAAElFTkSuQmCC'
     const first = host.whenTurnSettled()
@@ -159,52 +147,22 @@ it('keeps the first unsent image available to retry on a model that supports it'
       new AbortController().signal,
     )
     expect(await first).toBe(sessionId)
-    expect(
-      JSON.stringify(session.snapshotEvents().findLast((event) => event.type === 'turn/end')?.data.reason),
-    ).toContain('MODEL_DOES_NOT_SUPPORT_IMAGES')
-    expect(trace().filter((event) => event.method === 'session/prompt')).toHaveLength(0)
-    const snapshot = await controls.agentSessionSnapshot(sessionId)
-    expect(snapshot).toMatchObject({
-      freshness: 'live',
-      managedModel: { optionId: 'model', confirmed: 'fixture/text' },
-    })
-    const failure = requiredProjection(host, session, 'acpExecution')?.unsentModelSwitch
-    expect(failure).toBeDefined()
-    expect(failure?.modelConfirmation).toBeUndefined()
-    const switchResult = await controls.setAgentSessionOption(sessionId, {
-      kind: 'config',
-      id: 'model',
-      value: 'fixture/vision',
-    })
-    expect(switchResult.managedModel?.confirmed).toBe('fixture/vision')
-    const selection = trace().findLast(
-      (event) => event.method === 'session/set_config_option' && event.target === 'fixture/vision',
-    )
-    expect(selection).toBeDefined()
-    const retry = host.whenTurnSettled()
-    await controls.retryModelSwitchInput(sessionId, failure!.failureSeq, new AbortController().signal)
-    expect(await retry).toBe(sessionId)
-    expect(trace().filter((event) => event.method === 'session/prompt')).toMatchObject([
-      {
-        session: selection!.session,
-        model: 'fixture/vision',
-        markers: ['SWITCH_TEST_IMAGE'],
-        images: [expect.any(String)],
-      },
-    ])
-    expect(
-      session.snapshotEvents().filter((event) => event.type === 'user/message' && event.data.source.kind === 'user'),
-    ).toHaveLength(1)
-    await expect(
-      controls.retryModelSwitchInput(sessionId, failure!.failureSeq, new AbortController().signal),
-    ).rejects.toThrow()
+    const reason = session.snapshotEvents().findLast((event) => event.type === 'turn/end')?.data.reason
+    const prompts = trace().filter((event) => event.method === 'session/prompt')
+    if (support === 'no') {
+      expect(reason?.kind).toBe('error')
+      expect(prompts).toEqual([])
+    } else {
+      expect(reason?.kind).toBe('completed')
+      expect(prompts).toMatchObject([{ model: 'a', markers: ['SWITCH_TEST_IMAGE'], images: [expect.any(String)] }])
+    }
   } finally {
     await host.close()
   }
 })
 
 it.each(['standard', 'cordis', 'ptc', 'minimal'])(
-  'preserves the independent-session boundary for %s',
+  'requires a restorable ACP session for a named switch in %s',
   async (preset) => {
     const host = await launchAdapterWorld()
     try {
@@ -226,7 +184,7 @@ it('does not send the first message on the Agent default if the chosen named mod
   const host = await launchAdapterWorld()
   try {
     const { fault, sessionId, session, trace } = await openFixture(host, 'standard', false, {
-      MOCK_SWITCH_AGENT_NAME: 'OpenCode',
+      MOCK_SWITCH_AGENT_NAME: 'example-acp',
     })
     await host.ctx.sessionController.selectModel({ sessionId, provider, model: 'b' })
     fault('refuse')
@@ -250,10 +208,10 @@ it('does not send the first message on the Agent default if the chosen named mod
 })
 
 it.each([
-  ['standard', 'OpenCode'],
-  ['cordis', 'codebuddy-code'],
-  ['ptc', 'OpenCode'],
-  ['minimal', 'codebuddy-code'],
+  ['standard', 'example-acp'],
+  ['cordis', 'second-fixture'],
+  ['ptc', 'example-acp'],
+  ['minimal', 'second-fixture'],
 ])('confirms the initial named model and keeps the same remote conversation in %s with %s', async (preset, name) => {
   const host = await launchAdapterWorld()
   try {
@@ -284,6 +242,8 @@ it.each([
 
 it.each([
   ['cordis', 'refuse'],
+  ['standard', 'ambiguous-receipt'],
+  ['standard', 'renamed-receipt'],
   ['minimal', 'unconfirmed'],
   ['standard', 'disconnect-before'],
   ['standard', 'disconnect-after'],
@@ -642,7 +602,7 @@ it('retries a verified final-lease failure once without duplicating the native u
 it('restores the last successful named model before the picker has warmed the catalog', async () => {
   const host = await launchAdapterWorld()
   try {
-    const run = await start(host, 'standard', false, false, { name: 'codebuddy-code', firstModel: 'b' })
+    const run = await start(host, 'standard', false, false, { name: 'second-fixture', firstModel: 'b' })
     const before = run.events().length
     run.fault('reset-on-load')
     await restartAdapter(host)
@@ -664,7 +624,7 @@ it('restores the last successful named model before the picker has warmed the ca
 it('offers model confirmation when a successful conversation reloads without a model snapshot', async () => {
   const host = await launchAdapterWorld()
   try {
-    const run = await start(host, 'standard', false, false, { name: 'codebuddy-code', firstModel: 'b' })
+    const run = await start(host, 'standard', false, false, { name: 'second-fixture', firstModel: 'b' })
     const session = run.agent.session
     const before = run.events().length
     run.fault('no-snapshot')
@@ -698,8 +658,8 @@ it('offers model confirmation when a successful conversation reloads without a m
 })
 
 it.each([
-  ['codebuddy-code', 'reset-on-load'],
-  ['OpenCode', 'no-snapshot'],
+  ['second-fixture', 'reset-on-load'],
+  ['example-acp', 'no-snapshot'],
 ])('recovers a named model after an Agent error without replaying the failed prompt (%s, %s)', async (name, fault) => {
   const host = await launchAdapterWorld()
   try {

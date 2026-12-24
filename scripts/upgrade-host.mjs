@@ -2,12 +2,13 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, symlinkSync } from 'node:fs'
+import { mkdirSync, readFileSync, realpathSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { redactGateOutput } from './install-gate.ts'
+import { DSH_SOURCE_VERSION } from './dsh-target.ts'
+import { assertBundleHost, redactGateOutput } from './install-gate.ts'
 
 export const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 export const adapter = '@zaimokuza/dsh-acp-adapter'
@@ -36,7 +37,7 @@ export function upgradeInputs(args, version, integrity) {
   const [released, candidate, releasedProject] = args.map((arg) => resolve(arg))
   const previousHost = version === '0.2.3-alpha.3.2' ? '0.2.3-alpha.3' : '0.2.3-alpha.4'
   assertHost(releasedProject, previousHost)
-  assertHost(repo, candidateManifest.engines.dsh)
+  assertHost(repo, DSH_SOURCE_VERSION)
   const [algorithm, expected] = integrity.split('-')
   assert.equal(digest(released, algorithm, 'base64'), expected, `expected the published ${version} tarball`)
   assert.notEqual(digest(candidate), digest(released), 'candidate must differ from the previous package')
@@ -51,7 +52,9 @@ export function unpackBundle(sandbox, file, name, hostProject, version) {
   const manifest = json(join(bundle, 'package.json'))
   assert.equal(manifest.name, adapter)
   assert.equal(manifest.version, version)
-  assertHost(hostProject, manifest.engines.dsh)
+  const host = json(join(hostRoot(hostProject), 'package.json'))
+  assert.equal(host.name, '@deepseek-ai/dsh')
+  assertBundleHost(manifest, host.version)
   symlinkSync(join(hostProject, 'node_modules'), join(bundle, 'node_modules'), 'junction')
   return bundle
 }
@@ -74,7 +77,10 @@ export function upgradeEnvironment(directory, phase) {
 export function runHostPhase(script, phase, directory, hostProject) {
   const run = spawnSync(process.execPath, [script, '--worker', phase, directory, hostProject], {
     cwd: join(directory, 'workspace'),
-    env: upgradeEnvironment(directory, phase),
+    env: {
+      ...upgradeEnvironment(directory, phase),
+      PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH,
+    },
     encoding: 'utf8',
     timeout: 90_000,
     maxBuffer: 8 * 1024 * 1024,
@@ -89,9 +95,13 @@ export function runHostPhase(script, phase, directory, hostProject) {
 
 export async function startHost(directory, hostProject) {
   assert.equal(process.env.DSH_HOME, join(directory, 'home'))
-  const host = createRequire(join(hostProject, 'package.json'))
+  const cli = realpathSync(join(hostRoot(hostProject), 'package.json'))
+  const host = createRequire(cli)
   const { runProfile } = await import(pathToFileURL(host.resolve('@deepseek-ai/dsh/profile-boot')).href)
-  const { loadLayeredEnv } = await import(pathToFileURL(host.resolve('@deepseek-ai/dsh-app-boot')).href)
+  const { loadLayeredEnv, getDshRuntimeVersion } = await import(
+    pathToFileURL(host.resolve('@deepseek-ai/dsh-app-boot')).href
+  )
+  assert.equal(getDshRuntimeVersion(), json(cli).version, 'app-boot must belong to the selected CLI')
   return runProfile({
     environment: loadLayeredEnv('dsh'),
     profile: 'web',

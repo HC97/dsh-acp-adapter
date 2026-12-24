@@ -1,5 +1,5 @@
 // sdk-contract.spec.ts — 用官方 @agentclientprotocol/sdk 的 `client()` API +
-// `ndJsonStream` 专项验证未知厂商通知（`_cognition.ai/mcp/serversChanged`、
+// `ndJsonStream` 专项验证未知厂商通知（`_example.test/unknownNotification`、
 // `_vendor/foo`）不会中断连接。完整生命周期与失败矩阵由生产
 // AcpClientConnection 套件覆盖，这里不再重复。
 //
@@ -139,13 +139,13 @@ function messageTexts(updates: acp.SessionNotification[]): string[] {
 }
 
 describe('SDK 容忍性专项：未知厂商通知', () => {
-  it('`_cognition.ai/mcp/serversChanged`（happy 内建，对齐 devin 实测流量）：不抛错、不断流、静默丢弃', async () => {
+  it('`_example.test/unknownNotification`（happy 内建）：不抛错、不断流、静默丢弃', async () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     try {
       const h = spawnMock('happy')
       await h.conn.agent.request('initialize', INIT_PARAMS)
 
-      // mock 的 session/new 处理顺序：先写 `_cognition.ai/mcp/serversChanged` 未知通知，
+      // mock 的 session/new 处理顺序：先写 `_example.test/unknownNotification` 未知通知，
       // 再写 config_option_update / current_mode_update 两个 session/update，最后才回响应。
       // 若 SDK 在未知通知上抛错或断流，后续两个 update 与响应都不可能到达。
       const session = await h.conn.agent.request('session/new', NEW_SESSION_PARAMS)

@@ -1,5 +1,4 @@
 import { withSessionFacts } from '../../support/session-facts.ts'
-import { ApprovalReviewScope } from '../../../src/host/approval-review/scope.ts'
 import { AcpProfileAdapter } from '../../../src/host/composition/profile-adapter.ts'
 import { Config } from '../../../src/host/composition/config.ts'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -70,9 +69,6 @@ class FakeSettingsProvider {
   onChange: () => void = () => {}
   readonly config = {
     agents: { get: () => acpSettingsSchema(this.section).agents },
-    aiApproval: { get: () => acpSettingsSchema(this.section).aiApproval },
-    highRiskAction: { get: () => acpSettingsSchema(this.section).highRiskAction },
-    devinReviewModel: { get: () => acpSettingsSchema(this.section).devinReviewModel },
   }
   private watchers: WatchCallback[] = []
 
@@ -261,73 +257,26 @@ describe('纯函数：路由 id', () => {
 })
 
 describe('runtime 身份与配置兼容', () => {
-  it('effectiveRuntimeOf：runtime 字段优先命中，缺省时按 agent id 回退，普通 profile 无专有 runtime', () => {
-    // id 回退（无 runtime 字段）
-    expect(effectiveRuntimeOf('devin')).toBe('devin')
-    expect(effectiveRuntimeOf('codex', fooAgent)).toBe('codex')
-    // runtime 显式绑定（id 不是 runtime id 也命中）
-    expect(effectiveRuntimeOf('my-devin', { runtime: 'devin' })).toBe('devin')
-    // runtime 优先于 id 回退（id 恰好是另一 runtime id 时以 runtime 为准）
-    expect(effectiveRuntimeOf('devin', { runtime: 'claude' })).toBe('claude')
-    // 普通 profile：无 runtime 且 id 不匹配 → undefined（无任何 path/env ref）
-    expect(effectiveRuntimeOf('foo', fooAgent)).toBeUndefined()
-    expect(effectiveRuntimeOf('ghost')).toBeUndefined()
-  })
-
-  it('CodeBuddy profile id remains generic unless runtime is explicitly bound', () => {
-    const resolved = acpSettingsSchema({
+  it('routes manual profiles by ID without deriving executable behavior from that ID', () => {
+    for (const id of ['devin', 'claude', 'codex', 'opencode', 'codebuddy', 'antigravity', 'generic']) {
+      expect(effectiveRuntimeOf(id, fooAgent)).toBeUndefined()
+    }
+    const { agents } = acpSettingsSchema({
       agents: {
-        codebuddy: {
-          name: 'Existing custom profile',
-          command: 'custom-codebuddy-wrapper',
-          args: [],
-          env: {},
-          catalogId: 'codebuddy-code',
-        },
-        'codebuddy-cli': {
-          name: 'CodeBuddy CLI',
-          command: 'codebuddy-code',
-          args: ['--acp'],
-          env: {},
-          runtime: 'codebuddy',
-          catalogId: 'codebuddy-code',
-        },
+        primary: { ...fooAgent, runtime: 'codex' },
+        manual: { ...fooAgent, command: 'codex-acp', args: [] },
+        other: { ...fooAgent, command: 'codex-acp', args: [] },
+        third: { ...fooAgent, runtime: 'claude' },
+        another: { ...fooAgent, runtime: 'claude' },
       },
     })
-
-    expect(effectiveRuntimeOf('codebuddy', resolved.agents['codebuddy'])).toBeUndefined()
-    expect(effectiveRuntimeOf('codebuddy-cli', resolved.agents['codebuddy-cli'])).toBe('codebuddy')
+    expect(effectiveRuntimeOf('primary', agents.primary)).toBe('codex')
+    expect(effectiveRuntimeOf('other', agents.other)).toBe('codex')
+    expect(effectiveRuntimeOf('third', agents.third)).toBeUndefined()
+    expect(acpRegistrationFacts(agents)).toHaveLength(5)
   })
 
-  it('Codex 与 Claude 共存时按各自的 runtime 绑定独立路由', () => {
-    // 手写配置经 schema 入 settings（catalog 预填的等价形状；runtime 显式绑定）
-    const resolved = acpSettingsSchema({
-      agents: {
-        codex: { name: 'Codex', command: 'codex-acp', args: [], env: {}, loginHint: 'codex login', runtime: 'codex' },
-        'claude-acp': {
-          name: 'Claude Agent',
-          command: 'claude-agent-acp',
-          args: [],
-          env: {},
-          loginHint: 'claude',
-          runtime: 'claude',
-        },
-      },
-    })
-    expect(effectiveRuntimeOf('codex', resolved.agents['codex'])).toBe('codex')
-    expect(effectiveRuntimeOf('claude-acp', resolved.agents['claude-acp'])).toBe('claude')
-    expect(acpRegistrationFacts(resolved.agents).map((entry) => entry.provider)).toEqual([
-      'acp-claude-acp',
-      'acp-codex',
-    ])
-    // 用户改 id 后 runtime 绑定不漂移
-    expect(effectiveRuntimeOf('my-codex', { runtime: 'codex' })).toBe('codex')
-    expect(acpProbeConfigKey(resolved.agents['codex'] as AcpAgentConfig)).not.toBe(
-      acpProbeConfigKey(resolved.agents['claude-acp'] as AcpAgentConfig),
-    )
-  })
-
-  it('loads retired markers through the native Loader schema without accepting unknown runtime values', () => {
+  it('loads opaque identifiers through Loader and rejects malformed values', () => {
     const valid = {
       agents: {
         old: { name: 'Old', command: 'old', runtime: 'kimi' },
@@ -335,10 +284,10 @@ describe('runtime 身份与配置兼容', () => {
       },
     }
     expect(Config(valid).agents.get()['old']?.runtime).toBe('kimi')
-    expect(() => Config({ agents: { old: { name: 'Old', command: 'old', runtime: 'unknown' } } })).toThrow(TypeError)
+    expect(() => Config({ agents: { old: { name: 'Old', command: 'old', runtime: 'invalid/id' } } })).toThrow(TypeError)
   })
 
-  it('retains retired configurations without poisoning active or generic routes', () => {
+  it('registers Kimi just like other manual connections', () => {
     const resolved = acpSettingsSchema({
       agents: {
         kimi: { name: 'Retired legacy', command: 'kimi' },
@@ -351,7 +300,12 @@ describe('runtime 身份与配置兼容', () => {
     expect(resolved.agents['old']?.runtime).toBe('kimi')
     expect(effectiveRuntimeOf('kimi', resolved.agents['kimi'])).toBeUndefined()
     expect(effectiveRuntimeOf('old', resolved.agents['old'])).toBeUndefined()
-    expect(acpRegistrationFacts(resolved.agents).map((entry) => entry.provider)).toEqual(['acp-codex', 'acp-custom'])
+    expect(acpRegistrationFacts(resolved.agents).map((entry) => entry.provider)).toEqual([
+      'acp-codex',
+      'acp-custom',
+      'acp-kimi',
+      'acp-old',
+    ])
   })
 
   it('acpSettingsSchema 收 runtime 字段：合法值保留，非法值/非 string 拒绝', () => {
@@ -359,7 +313,7 @@ describe('runtime 身份与配置兼容', () => {
       const resolved = acpSettingsSchema({ agents: { my: { name: 'M', command: 'm', runtime } } })
       expect(resolved.agents['my']).toEqual({ name: 'M', command: 'm', args: [], env: {}, runtime })
     }
-    for (const bad of ['gpt', '', 'DEVIN', 42, true, ['devin']]) {
+    for (const bad of ['bad/id', '', 'INVALID', 42, true, ['devin']]) {
       expect(
         () => acpSettingsSchema({ agents: { my: { name: 'M', command: 'm', runtime: bad } } }),
         JSON.stringify(bad),
@@ -377,49 +331,11 @@ describe('runtime 身份与配置兼容', () => {
   })
 })
 
-it('requires one explicit opt-in for existing and newly added reviewers, independent of saved models', async () => {
-  const { ctx, settings } = fakeHarness()
-  const openCode = { name: 'OpenCode', command: 'opencode', args: ['acp'], env: {} }
-  settings.seed({
-    agents: { devin: devinAgent, work: { ...openCode, openCodeReviewModel: 'local/fast' }, other: fooAgent },
-    devinAiApproval: true,
-    toolApprovalDefault: 'auto',
-  })
-  const create = vi.spyOn(ApprovalReviewScope, 'forProfile')
-  const configure = vi.spyOn(ApprovalReviewScope.prototype, 'configure')
-  const seam = { localExecution: true as const, spawn: vi.fn(), resolveExecutable: vi.fn() }
-  await installInstalledProfileRegistry(ctx, settings.config, { subprocess: { ok: true, seam } })
-  expect(create).not.toHaveBeenCalled()
-  await settings.mutate([{ op: 'set', path: ['aiApproval'], value: true }])
-  expect(create.mock.calls.map(([id]) => id).sort()).toEqual(['devin', 'work'])
-  expect(configure).toHaveBeenCalledWith(expect.objectContaining({ name: 'Devin' }), 'swe-2-high', undefined, 'ask')
-  expect(configure).toHaveBeenCalledWith(expect.objectContaining({ name: 'OpenCode' }), 'local/fast', undefined, 'ask')
-  await settings.mutate([{ op: 'set', path: ['highRiskAction'], value: 'deny' }])
-  await settings.mutate([{ op: 'set', path: ['agents', 'new-work'], value: openCode }])
-  expect(configure).toHaveBeenCalledWith(openCode, '', undefined, 'deny')
-  const scopes = create.mock.results.map(({ value }) => value as ApprovalReviewScope)
-  expect(scopes).toHaveLength(3)
-  expect(scopes.every((scope) => scope.enabled)).toBe(true)
-  await settings.mutate([{ op: 'set', path: ['aiApproval'], value: false }])
-  expect(scopes.every((scope) => !scope.enabled)).toBe(true)
-  expect(settings.config.agents.get().work?.openCodeReviewModel).toBe('local/fast')
-  expect(seam.spawn).not.toHaveBeenCalled()
-})
-
 describe('acpSettingsSchema', () => {
-  it('validates the opt-in reviewer and its exact model before publishing volatile settings', () => {
-    const enabled = Config({ aiApproval: true, devinReviewModel: 'reviewer-2' })
-    expect(enabled.aiApproval.get()).toBe(true)
-    expect(enabled.devinReviewModel.get()).toBe('reviewer-2')
-    expect(() => acpSettingsSchema({ aiApproval: 'false' })).toThrow('boolean')
-    for (const model of ['', ' bad', 'model\nname', '--cloud', 'a'.repeat(513), null]) {
-      expect(() => acpSettingsSchema({ devinReviewModel: model })).toThrow('model')
-    }
-  })
   it.each([undefined, {}, { agents: {} }, { agents: {}, searchableModelPicker: true }])(
     'resolves an empty or legacy settings section to the defaults (%j)',
     (section) => {
-      expect(acpSettingsSchema(section)).toEqual({ agents: {}, aiApproval: false, devinReviewModel: 'swe-2-high' })
+      expect(acpSettingsSchema(section)).toEqual({ agents: {} })
     },
   )
 
@@ -479,8 +395,6 @@ describe('acpSettingsSchema', () => {
     })
     expect(resolved).toEqual({
       agents: { devin: { name: 'Devin', command: 'devin', args: [], env: {} } },
-      aiApproval: false,
-      devinReviewModel: 'swe-2-high',
     })
   })
 
@@ -518,35 +432,9 @@ describe('acpSettingsSchema', () => {
     expect(Config({ agents: {}, searchableModelPicker: true }).agents.get()).toEqual({})
   })
 
-  it(' singleton：同一内置 runtime 的第二个 profile 被拒绝，错误点名已有 profile', () => {
-    // 显式 runtime 相撞（绕过 UI 直写 settings 同样被拒）
-    expect(() =>
-      acpSettingsSchema({
-        agents: {
-          devin: { name: 'Devin', command: 'devin', args: ['acp'], runtime: 'devin' },
-          'my-devin': { name: 'Devin Alt', command: 'devin-alt', runtime: 'devin' },
-        },
-      }),
-    ).toThrow(/agents\.my-devin duplicates the built-in runtime "devin" already bound by agents\.devin \("Devin"\)/)
-    // 显式 runtime 与 id 回退相撞（后者无 runtime 字段、id 恰为内置 runtime id）
-    expect(() =>
-      acpSettingsSchema({
-        agents: {
-          devin: { name: 'Devin', command: 'devin', args: ['acp'] },
-          'devin-next': { name: 'Devin Next', command: 'devin-next', runtime: 'devin' },
-        },
-      }),
-    ).toThrow(/already bound by agents\.devin/)
-    // 两个 id 回退相撞不可能（id 本身唯一），但 id 回退 + 同名显式绑定必撞
-    expect(() =>
-      acpSettingsSchema({
-        agents: {
-          claude: { name: 'Claude', command: 'claude-agent-acp', runtime: 'claude' },
-          'claude-deepseek': { name: 'Claude DS', command: 'claude-agent-acp', runtime: 'claude' },
-        },
-      }),
-    ).toThrow(
-      /agents\.claude-deepseek duplicates the built-in runtime "claude" already bound by agents\.claude \("Claude"\)/,
+  it.each(['codex', 'antigravity'])('reserves only explicitly bound %s presets', (runtime) => {
+    expect(() => acpSettingsSchema({ agents: { a: { ...fooAgent, runtime }, b: { ...fooAgent, runtime } } })).toThrow(
+      /duplicates the built-in runtime/,
     )
   })
 
@@ -719,19 +607,15 @@ describe('installInstalledProfileRegistry：注册/替换调用序列', () => {
     expect(llm.calls).toEqual([])
   })
 
-  it('does not register retired profiles and withdraws a route when its binding is retired', async () => {
+  it('registers generic routes for all identifiers and preserves them across opaque metadata changes', async () => {
     const { ctx, settings, llm } = fakeHarness()
     const registry = await installInstalledProfileRegistry(ctx, settings.config)
     const old = { ...fooAgent, runtime: 'kimi' as const }
     await settings.replace({ agents: { kimi: fooAgent, old, foo: fooAgent } })
-    expect(llm.calls).toEqual(['registerAdapter:acp-foo'])
-    expect(registry.agents().size).toBe(3)
-    expect(registry.resolveRoute('acp-kimi')).toBeUndefined()
-    expect(registry.resolveRoute('acp-old')).toBeUndefined()
-    expect(registry.resolveRoute('acp-foo')?.id).toBe('foo')
+    expect(llm.calls).toHaveLength(3)
+    for (const id of ['foo', 'kimi', 'old']) expect(registry.resolveRoute('acp-' + id)?.id).toBe(id)
     await settings.replace({ agents: { kimi: fooAgent, old, foo: old } })
-    expect(llm.calls.at(-1)).toBe('adapter.dispose')
-    expect(registry.resolveRoute('acp-foo')).toBeUndefined()
+    expect(registry.resolveRoute('acp-foo')?.id).toBe('foo')
     expect(registry.agents().get('foo')?.runtime).toBe('kimi')
   })
 
@@ -920,39 +804,36 @@ it('treats catalog identity as metadata while preserving host schema validation'
   expect(() => acpSettingsSchema({ agents: { custom: { ...config, catalogId: '../codex' } } })).toThrow('catalogId')
 })
 
-it('validates and preserves delegation and exact-workspace options on the installed Host settings path', () => {
+it('validates and preserves supplement options while silently stripping retired delegation, review, and file-tool fields', () => {
   const profile = { name: 'OpenCode', command: 'opencode', args: ['acp'], env: {} }
-  const options = { delegatedMode: 'build', nativeFileTools: ['read', 'grep'], nativeFileWorkspaces: ['/project'] }
-  const raw = { agents: { oc: { ...profile, ...options } }, followParentMode: true, delegationInteraction: 'team' }
-  expect(Config(raw).agents.get().oc).toMatchObject(options)
-  expect(Config(raw).delegationInteraction?.get()).toBe('team')
-  expect(Config(raw).followParentMode?.get()).toBe(true)
-  for (const patch of [{ nativeFileWorkspaces: ['.'] }, { nativeFileTools: ['delete'] }, { delegatedMode: 1 }])
-    expect(() => Config({ agents: { oc: { ...profile, ...patch } } })).toThrow()
-  expect(() => Config({ ...raw, delegationInteraction: 'allow' })).toThrow()
-})
-
-it('stores exact project tool grants only for direct OpenCode profiles', () => {
-  const profile = { name: 'OpenCode', command: '/opt/bin/opencode', args: ['acp'], env: {} }
-  const rows = [
-    { directory: '/tmp/a b', tool: 'todo_write' },
-    { directory: 'C:\\work', tool: 'my-tool' },
-  ]
-  const settings = (patch: object) => Config({ agents: { oc: { ...profile, ...patch } } }).agents.get().oc
-  expect(settings({})).not.toHaveProperty('openCodeProjectTools')
-  expect(settings({ openCodeProjectTools: rows })).toMatchObject({ openCodeProjectTools: rows })
-  expect(settings({ openCodeProjectTools: [] })).not.toHaveProperty('openCodeProjectTools')
-  for (const row of [
-    null,
-    { directory: 'relative', tool: 'todo_write' },
-    ...['*', 'foo/bar', 'a'.repeat(129)].map((tool) => ({ directory: '/tmp', tool })),
-  ])
-    expect(() => settings({ openCodeProjectTools: [row] })).toThrow()
-  for (const patch of [
-    { command: 'wrapper' },
-    { command: './tools/opencode' },
-    { args: ['run'] },
-    { runtime: 'devin' },
-  ])
-    expect(() => settings({ ...patch, openCodeProjectTools: rows })).toThrow()
+  const legacy = {
+    delegatedMode: 'build',
+    openCodeReviewModel: 'local/fast',
+    nativeFileTools: ['read', 'grep'],
+    nativeFileWorkspaces: ['/project'],
+  }
+  const raw = {
+    agents: { oc: { ...profile, ...legacy } },
+    aiApproval: true,
+    devinReviewModel: 'swe-2-high',
+    highRiskAction: 'deny',
+    openCodeReviewModel: 'local/fast',
+    followParentMode: true,
+    delegationInteraction: 'team',
+    expandAgentSettings: true,
+    handoffHistoryTool: true,
+    acpSupplements: { office: true, schedule: false },
+  }
+  const parsed = Config(raw)
+  expect(parsed.agents.get().oc).not.toHaveProperty('delegatedMode')
+  expect(parsed.agents.get().oc).not.toHaveProperty('openCodeReviewModel')
+  expect(parsed.agents.get().oc).not.toHaveProperty('nativeFileTools')
+  expect(parsed.agents.get().oc).not.toHaveProperty('nativeFileWorkspaces')
+  expect(parsed).not.toHaveProperty('handoffHistoryTool')
+  expect(parsed).not.toHaveProperty('delegationInteraction')
+  expect(parsed).not.toHaveProperty('followParentMode')
+  expect(parsed).not.toHaveProperty('aiApproval')
+  expect(parsed).not.toHaveProperty('expandAgentSettings')
+  expect(parsed.acpSupplements?.get()).toEqual({ schedule: false })
+  expect(() => Config({ ...raw, acpSupplements: { schedule: 'yes' } })).toThrow()
 })
