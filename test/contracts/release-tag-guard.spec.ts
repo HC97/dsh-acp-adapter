@@ -23,7 +23,7 @@ function fixture() {
     rules: [{ type: 'update' }, { type: 'deletion' }],
     bypass_actors: [] as (typeof actor)[],
   }
-  const run = { head_branch: '0.3.0-alpha', event: 'push', head_sha: sha, status: 'completed', conclusion: 'success' }
+  const run = { head_branch: 'feature', event: 'push', head_sha: sha, status: 'completed', conclusion: 'success' }
   const evaluate = (type: string, id: number, result = 'pass') => ({
     enforcement: 'active',
     rule_type: type,
@@ -53,10 +53,10 @@ function fixture() {
     [`commits/${ref}`]: { sha },
     [`rulesets/rule-suites?ref=${encodeURIComponent(ref)}&evaluate_status=active&per_page=100`]: [suite],
     'rulesets/rule-suites/3': suite,
-    [`actions/workflows/ci.yml/runs?branch=0.3.0-alpha&event=push&head_sha=${sha}&per_page=1`]: {
+    [`actions/workflows/ci.yml/runs?branch=feature&event=push&head_sha=${sha}&per_page=1`]: {
       workflow_runs: [run],
     },
-    'git/ref/heads/0.3.0-alpha': { object: { sha } },
+    'git/ref/heads/feature': { object: { sha } },
   }
   const check = (mode: string) => checkReleaseTag([mode, tag, sha], <T>(path: string) => data[path] as T)
   return { actor, creation, lock, run, suite, data, check }
@@ -95,7 +95,7 @@ it('requires an unused version on the verified development branch tip', () => {
     expect(verify).toThrow('push CI')
     Object.assign(run, original)
   }
-  data['git/ref/heads/0.3.0-alpha'] = { object }
+  data['git/ref/heads/feature'] = { object }
   expect(verify).toThrow('branch moved')
   data[`contents/package.json?ref=${sha}`] = { content: Buffer.from('{}').toString('base64') }
   expect(verify).toThrow('version mismatch')

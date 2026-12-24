@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { assertRemoteTagMatchesLocal } from './github-release.ts'
 
-const branch = '0.3.0-alpha'
+const branch = 'feature'
 type Read = <T>(path: string, jq?: string) => T
 type Rule = {
   id: number

@@ -45,8 +45,8 @@ describe('CI coverage and isolation', () => {
     expect(freeze.run).toContain('sha256sum -c "$RUNNER_TEMP/restored.sha256"')
   })
 
-  it('checks all pull requests and restricts push CI to main and the shared Alpha and RC development branch', () => {
-    expect(workflow.on.push).toEqual({ branches: ['main', '0.3.0-alpha'] })
+  it('checks all pull requests and runs push CI on main and feature', () => {
+    expect(workflow.on.push).toEqual({ branches: ['main', 'feature'] })
     expect(workflow.on).toHaveProperty('pull_request', null)
     expect(workflow.on.workflow_dispatch.inputs.macos_intel).toMatchObject({ type: 'boolean', default: false })
     expect(workflow.concurrency).toEqual({
@@ -63,6 +63,7 @@ describe('CI coverage and isolation', () => {
     const runner = workflow.jobs['published-compatibility']['runs-on']
     expect(runner).toContain("matrix.os == 'macos-15'")
     expect(runner).toContain("github.ref == 'refs/heads/main'")
+    expect(runner).toContain("github.head_ref == 'feature'")
     expect(runner).toContain('github.event.pull_request.head.repo.full_name == github.repository')
     expect(runner).toContain("'macos-15-intel' || matrix.os")
     expect(runner).not.toContain('run_attempt')
@@ -201,6 +202,7 @@ describe('CI coverage and isolation', () => {
     expect(steps[capture].if).toContain("runner.os == 'Windows'")
     expect(steps[capture].if).toContain("github.event_name == 'push' || github.event_name == 'workflow_dispatch'")
     expect(steps[capture].if).not.toContain('pull_request')
+    expect(steps[capture].if).not.toContain('github.repository')
     const script = readFileSync(new URL('../../scripts/windows-user-ci.ps1', import.meta.url), 'utf8')
     expect(script).toContain("Join-Path '.local/upgrade-baseline' $file")
     expect(script).toContain('pnpm@10.7.0')

@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main, 0.3.0-alpha]
+    branches: [main, feature]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -35,7 +35,7 @@ jobs:
       ${{ matrix.os == 'macos-15' &&
           ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
            (github.event_name == 'pull_request' && github.base_ref == 'main' &&
-            github.head_ref == '0.3.0-alpha' && github.event.pull_request.head.repo.full_name == github.repository) ||
+            github.head_ref == 'feature' && github.event.pull_request.head.repo.full_name == github.repository) ||
            (github.event_name == 'workflow_dispatch' && inputs.macos_intel)) &&
           'macos-15-intel' || matrix.os }}
     steps:
@@ -84,7 +84,7 @@ jobs:
             /pnpm-workspace.yaml
       - name: Check Windows Graphics Capture with a disposable window on the runner desktop
         if: >-
-          runner.os == 'Windows' && github.repository == 'zaimokuza-yoshiteru/dsh-acp-adapter' &&
+          runner.os == 'Windows' &&
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         run: node scripts/check-windows-capture.mjs
       - name: Verify the package, official agy and quota UI as an ordinary Windows user

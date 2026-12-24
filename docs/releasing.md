@@ -2,7 +2,7 @@
 
 ## 开发分支
 
-开发分支跟随 `package.json` 中 `devDependencies["@deepseek-ai/dsh"]` 指定的构建基线。上游为 `0.3.0-alpha.*` 或 `0.3.0-rc.*` 时，统一使用 `0.3.0-alpha` 作为开发分支。功能、修复和发布准备都从该分支开始，PR 也合入该分支。完成部署和安装验证后，再通过 PR 将已发布内容及对应文档合入 `main`。
+在 `HC97/dsh-acp-adapter` 的 `feature` 分支开发和验证功能、修复及发布准备。日常 PR 以 `feature` 为目标，验证通过后向本仓库的 `main` 提交合并请求。构建基线由 `package.json` 的 `devDependencies["@deepseek-ai/dsh"]` 指定。
 
 仅改文档时保留当前版本，无需打标签或运行发布工作流。文档 PR 同样遵守上述分支范围。
 
@@ -57,7 +57,7 @@ npm view '@zaimokuza/dsh-acp-adapter@<version>' version dist.integrity dist.tarb
 
 ### 将已部署版本合入 main
 
-从 `0.3.0-alpha` 向 `main` 发起 PR，附上版本标签、发布工作流和安装验证结果。合并前核对 PR 的最新提交与发布标签之间的差异，确保只增加了本次发布的文档和记录。若开发分支已包含后续未发布工作，从该标签另建分支，仅带入本次发布的文档与记录，再向 `main` 发起 PR。通过必需检查后合并。
+从 `feature` 向 `main` 发起 PR，附上版本标签、发布工作流和安装验证结果。合并前核对 PR 的最新提交与发布标签之间的差异，确保只增加了本次发布的文档和记录。若开发分支已包含后续未发布工作，从该标签另建分支，仅带入本次发布的文档与记录，再向 `main` 发起 PR。通过必需检查后合并。
 
 ## 失败恢复与历史补录
 
