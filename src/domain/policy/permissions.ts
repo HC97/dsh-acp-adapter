@@ -96,7 +96,7 @@ export interface AcpNativePermissionBridgeDeps {
   readonly isUnattended?: () => boolean
   readonly verifiedToolName?: string
   /** Current external Agent permission/mode wire identifier (e.g. `auto`, `agent`, `default`, `plan`). */
-  readonly sessionModeId?: string
+  readonly sessionModeId?: () => string | undefined
   readonly onPolicyDenial?: (feedback: AcpPermissionFeedback) => void
   /** Local elicitation can also use the approval card, but its synthetic choices are not an ACP request. */
   readonly syntheticApproval?: boolean
@@ -369,7 +369,7 @@ export function createAcpNativePermissionHandler(
       !policyDeferredToHuman &&
       humanPolicyReason === undefined &&
       !(deps.isUnattended?.() && deps.verifiedToolName === 'ask_user_question')
-        ? resolveVerifiedHostToolAutoApproval(deps.verifiedToolName, deps.sessionModeId)
+        ? resolveVerifiedHostToolAutoApproval(deps.verifiedToolName, deps.sessionModeId?.(), deps.permissionProfile)
         : false
     if (autoApprovalScope !== false) {
       // ACP option IDs are opaque. Only a dedicated adapter can interpret a durable choice.

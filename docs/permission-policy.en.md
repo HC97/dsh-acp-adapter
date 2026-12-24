@@ -8,12 +8,12 @@ Check the scope beside blank or duplicate options. A standing grant can affect f
 
 ## Agent modes and DSH tool permissions in a conversation
 
-After selecting an ACP model, you can preselect settings from the connection check. When no mode is explicitly preselected, new sessions default to `auto` (such as Antigravity) or `agent` (such as Codex Auto review) whenever offered by the Agent, and durably restore the confirmed mode across MCP bridge refreshes, idle reconnects and DSH restarts. Some idle sessions let you choose the next mode while disconnected. Reconnect to change other settings. Controls are read-only during a turn or with view-only access.
+Choose a mode before sending the first message or keep the Agent’s own default. Only Antigravity and Codex start in a preferred mode when available (`auto` and `agent`, respectively). On reconnect, the adapter checks that the Agent still offers the saved selection for the same session. Offline controls show the last known state.
 
 For ACP models, use the Agent mode menu. The adapter can answer verified built-in calls on the current `dsh_host` bridge. Host authorization and organization policy still apply.
 
 - **All modes** can approve a verified DSH interaction, skill or read-only supplement. On generic ACP connections automatic approval requires a unique allow_once choice. A display title or opaque option ID cannot authorize a lasting grant.
-- **`auto` / `agent` and higher autonomous modes**: Stateful built-in host supplements (`cua_run_code`, `schedule_create`, `schedule_edit`, `create_agent_session`, `enter_worktree`, `exit_worktree`, `forge_*`) are approved per call so DSH’s own safeguards (such as CUA per-application and system-input consent, host switches and execution guards) govern without redundant ACP popups; switching down to `default`, `accept-edits`, `workspace-write`, `plan` or `read-only` immediately restores ACP permission prompts on the next call.
+- **Stateful built-in tools** such as `schedule_create` can receive a one-time approval only when the current session confirms Antigravity `auto` or Codex `agent` or `agent-full-access`. A generic mode with the same name, a model setting or a cached snapshot cannot grant this approval.
 - **External `mcp__*` connectors**: Third-party MCP connector tools forwarded by the host are never auto-approved by the adapter.
 
 | Action                                          | Scope                                                                                                                                     |

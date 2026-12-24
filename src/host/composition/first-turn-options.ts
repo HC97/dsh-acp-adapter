@@ -2,7 +2,8 @@ import type * as acp from '@agentclientprotocol/sdk'
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import { acpModelSelection } from '../../contract/model-selection.ts'
 import { acpConfigOptionKind, acpSelectOption, isAcpModelOrReasoningOption } from '../../contract/config-options.ts'
-import { PREFERRED_DEFAULT_ACP_MODE_IDS } from '../../contract/session-modes.ts'
+import type { AcpAgentId } from '../../contract/agent-config.ts'
+import { permissionModeOption, preferredAcpMode } from '../../contract/session-modes.ts'
 import type { AcpAgentSessionOptionWrite, AcpAgentSessionSnapshotView } from '../../contract/remote.ts'
 import type { FirstTurnOptions } from '../../domain/session/first-turn-options.ts'
 
@@ -109,24 +110,18 @@ export async function confirmSessionOptions(
 }
 
 /** Resolve the preferred default ACP mode (`auto` / `agent`) when advertised by the Agent. */
-export function preferredDefaultModeWrite(source: OptionSource | undefined): AcpAgentSessionOptionWrite | undefined {
-  if (!source) return undefined
-  const modeOption = acpSelectOption(source.configOptions, 'mode')
-  if (modeOption !== undefined) {
-    const offered = new Set(
-      modeOption.options.flatMap((entry) => ('options' in entry ? entry.options : [entry])).map((entry) => entry.value),
-    )
-    for (const candidate of PREFERRED_DEFAULT_ACP_MODE_IDS) {
-      if (offered.has(candidate)) return { kind: 'config', id: modeOption.id, value: candidate }
-    }
-    return undefined
-  }
-  const available = source.modes?.availableModes
-  if (!available?.length) return undefined
-  for (const candidate of PREFERRED_DEFAULT_ACP_MODE_IDS) {
-    if (available.some((mode) => mode.id === candidate)) return { kind: 'mode', id: candidate }
-  }
-  return undefined
+export function preferredDefaultModeWrite(
+  source: OptionSource | undefined,
+  runtime: AcpAgentId | undefined,
+): AcpAgentSessionOptionWrite | undefined {
+  const id = preferredAcpMode(runtime)
+  if (!id || !source) return
+  const option = permissionModeOption(source)
+  if (option === null) return
+  if (option) {
+    const choices = option.options.flatMap((entry) => ('options' in entry ? entry.options : [entry]))
+    if (choices.filter((entry) => entry.value === id).length === 1) return { kind: 'config', id: option.id, value: id }
+  } else if (source.modes?.availableModes.filter((mode) => mode.id === id).length === 1) return { kind: 'mode', id }
 }
 
 /** True when the user has already preselected an explicit mode option for the first turn. */
@@ -143,9 +138,10 @@ export function hasExplicitModePreselection(source: OptionSource, pending: First
 export function withDefaultPreselectionMode(
   snapshot: AcpAgentSessionSnapshotView,
   source: OptionSource | undefined,
+  runtime: AcpAgentId | undefined,
 ): AcpAgentSessionSnapshotView {
   if (!snapshot.preselection) return snapshot
-  const preferred = preferredDefaultModeWrite(source)
+  const preferred = preferredDefaultModeWrite(source, runtime)
   if (!preferred) return snapshot
   if (preferred.kind === 'mode') {
     return { ...snapshot, currentModeId: preferred.id }

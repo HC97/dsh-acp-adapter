@@ -15,6 +15,7 @@ import {
   type AcpPermissionAuditRecord,
 } from '../../../src/domain/policy/permissions.ts'
 import { createAcpNativeElicitationHandler } from '../../../src/domain/policy/elicitation.ts'
+import { modeIntentBindingKey } from '../../../src/persistence/sidecar.ts'
 import { effectiveAcpPermissionModeId } from '../../../src/contract/session-modes.ts'
 import { hostToolMcpAnnotations, resolveVerifiedHostToolAutoApproval } from '../../../src/contract/supplements.ts'
 import { bridgeToolIdentity } from '../../../src/host/tools/bridge-tool-identity.ts'
@@ -74,7 +75,7 @@ describe('ACP permission & mode overhaul', () => {
         },
       ]),
     }
-    expect(preferredDefaultModeWrite(agySource)).toEqual({ kind: 'config', id: 'mode', value: 'auto' })
+    expect(preferredDefaultModeWrite(agySource, 'antigravity')).toEqual({ kind: 'config', id: 'mode', value: 'auto' })
 
     const codexSource = {
       configOptions: acpConfigOptionsSnapshot([
@@ -93,7 +94,7 @@ describe('ACP permission & mode overhaul', () => {
         },
       ]),
     }
-    expect(preferredDefaultModeWrite(codexSource)).toEqual({ kind: 'config', id: 'mode', value: 'agent' })
+    expect(preferredDefaultModeWrite(codexSource, 'codex')).toEqual({ kind: 'config', id: 'mode', value: 'agent' })
 
     const baseSnapshot = {
       preselection: true as const,
@@ -126,11 +127,11 @@ describe('ACP permission & mode overhaul', () => {
       note: null,
     }
 
-    const defaulted = withPreselection(withDefaultPreselectionMode(baseSnapshot, agySource), undefined)
+    const defaulted = withPreselection(withDefaultPreselectionMode(baseSnapshot, agySource, 'antigravity'), undefined)
     expect(defaulted.configOptions?.[0]?.currentValue).toBe('auto')
     expect(defaulted.preselected).toBeUndefined()
 
-    const overriddenToDefault = withPreselection(withDefaultPreselectionMode(baseSnapshot, agySource), {
+    const overriddenToDefault = withPreselection(withDefaultPreselectionMode(baseSnapshot, agySource, 'antigravity'), {
       provider: 'acp-agy',
       generation: 'g1',
       choices: [{ kind: 'config', id: 'mode', value: 'default' }],
@@ -139,229 +140,239 @@ describe('ACP permission & mode overhaul', () => {
     expect(overriddenToDefault.preselected).toEqual([{ kind: 'config', id: 'mode', value: 'default' }])
   })
 
-  it('defaults brand-new sessions to auto/agent and restores confirmed modes across cold reconnects and restarts', async () => {
-    const { root, sidecar } = tempSidecar('dsh-acp-mode-persist-')
-    const sessionId = 'durable-auto-mode'
-    const messages = [
-      createUserMessage({ content: [{ type: 'text', text: 'turn 1' }], source: { kind: 'user' } }),
-      createUserMessage({ content: [{ type: 'text', text: 'turn 2 after cold restart' }], source: { kind: 'user' } }),
-      createUserMessage({
-        content: [{ type: 'text', text: 'turn 3 after user full-access & restart' }],
-        source: { kind: 'user' },
-      }),
-      createUserMessage({
-        content: [{ type: 'text', text: 'turn 4 after slash /plan & restart' }],
-        source: { kind: 'user' },
-      }),
-    ]
-    let events: Array<{ type: string; seq: number; data: unknown }> = [
-      { type: 'step/start', seq: 1, data: { turn: 1, step: 0 } },
-      { type: 'user/message', seq: 2, data: messages[0] },
-    ]
-    const live = withSessionFacts({
-      id: sessionId,
-      header: { cwd: root },
-      inheritedEventCount: 0,
-      snapshotEvents: () => events,
-    })
-
-    const calls: string[] = []
-    let turnNumber = 0
-    const profile = (): AcpAgentConfig => ({
-      name: 'Antigravity',
-      command: 'unused-agy',
-      args: ['acp'],
-      env: {},
-      runtime: 'antigravity',
-    })
-
-    // Each fresh adapter / cold restore simulates spawning a fresh Agent process whose initial mode resets to 'default'.
-    const runtimeFactory = (): AcpProfileRuntime => {
-      let mode = 'default'
-      let started = false
-      const available = [
-        { value: 'default', name: 'Default' },
-        { value: 'accept-edits', name: 'Accept edits' },
-        { value: 'auto', name: 'Auto' },
-        { value: 'plan', name: 'Plan' },
+  it.each([undefined, 'antigravity'] as const)(
+    'respects the initial mode and restores explicit choices across restarts for %s',
+    async (preset) => {
+      const { root, sidecar } = tempSidecar('dsh-acp-mode-persist-')
+      const sessionId = 'durable-auto-mode'
+      const messages = [
+        createUserMessage({ content: [{ type: 'text', text: 'turn 1' }], source: { kind: 'user' } }),
+        createUserMessage({ content: [{ type: 'text', text: 'turn 2 after cold restart' }], source: { kind: 'user' } }),
+        createUserMessage({
+          content: [{ type: 'text', text: 'turn 3 after user full-access & restart' }],
+          source: { kind: 'user' },
+        }),
+        createUserMessage({
+          content: [{ type: 'text', text: 'turn 4 after slash /plan & restart' }],
+          source: { kind: 'user' },
+        }),
       ]
-      return {
-        get acpSessionId() {
-          return started ? 'agy-session-1' : undefined
-        },
-        agentInfo: { name: 'antigravity', version: '1.6.1' },
-        protocolVersion: 1,
-        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
-        get modes() {
-          return {
-            currentModeId: mode,
-            availableModes: available.map((entry) => ({ id: entry.value, name: entry.name })),
-          }
-        },
-        get currentModeId() {
-          return mode
-        },
-        get configOptions() {
-          return acpConfigOptionsSnapshot([
-            {
-              id: 'model',
-              name: 'Model',
-              category: 'model',
-              type: 'select',
-              currentValue: 'model-a',
-              options: [{ value: 'model-a', name: 'Model A' }],
-            },
-            {
-              id: 'mode',
-              name: 'Mode',
-              category: 'mode',
-              type: 'select',
-              currentValue: mode,
-              options: available,
-            },
-          ])
-        },
-        start: async () => {
-          started = true
-          mode = 'default'
-          calls.push('start:default')
-        },
-        restore: async () => {
-          if (started) return 'reused'
-          started = true
-          // Simulate external Agent resetting mode to 'default' on session/resume or session/load!
-          mode = 'default'
-          calls.push('restoreCold:default')
-          return 'resumed'
-        },
-        setConfigOption: async (id, value) => {
-          if (id === 'mode' && typeof value === 'string') {
-            mode = value
-            calls.push(`setConfigMode:${value}`)
-          }
-        },
-        setMode: async (id) => {
-          mode = id
-          calls.push(`setLegacyMode:${id}`)
-        },
-        prompt: async () => {
-          turnNumber += 1
-          calls.push(`prompt:${turnNumber}:${mode}`)
-          if (turnNumber === 3) {
-            // Simulate vendor switching to 'plan' mid-turn (e.g. user sent /plan) on a completed turn
-            mode = 'plan'
-          }
-          return { stopReason: 'end_turn' } as never
-        },
-        close: async () => {
-          started = false
-        },
-      }
-    }
+      let events: Array<{ type: string; seq: number; data: unknown }> = [
+        { type: 'step/start', seq: 1, data: { turn: 1, step: 0 } },
+        { type: 'user/message', seq: 2, data: messages[0] },
+      ]
+      const live = withSessionFacts({
+        id: sessionId,
+        header: { cwd: root },
+        inheritedEventCount: 0,
+        snapshotEvents: () => events,
+      })
 
-    const ledger = {
-      begin: (record: Parameters<NonNullable<AcpSidecar['beginDispatch']>>[0]) => sidecar.beginDispatch(record),
-      settle: (id: string, key: string) => sidecar.settleDispatch(id as never, key),
-      read: (id: string, key: string) => sidecar.readDispatch(id as never, key),
-    }
-    const makeAdapter = () =>
-      new AcpProfileAdapter({
-        profileId: 'agy',
-        readConfig: profile,
-        subprocess: { ok: true, seam: undefined as never },
-        sessionOf: () => live,
-        ledgerStore: ledger,
-        probeFactory: () => ({
-          async listModels() {
-            return [{ id: 'model-a', name: 'Model A', provider: 'acp-agy' }]
+      const calls: string[] = []
+      let turnNumber = 0
+      const profile = (): AcpAgentConfig => ({
+        name: 'Antigravity',
+        command: 'unused-agy',
+        args: ['acp'],
+        env: {},
+        ...(preset && { runtime: preset }),
+      })
+
+      // Each fresh adapter / cold restore simulates spawning a fresh Agent process whose initial mode resets to 'default'.
+      const runtimeFactory = (): AcpProfileRuntime => {
+        let mode = 'default'
+        let started = false
+        const available = [
+          { value: 'default', name: 'Default' },
+          { value: 'accept-edits', name: 'Accept edits' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'plan', name: 'Plan' },
+        ]
+        return {
+          get acpSessionId() {
+            return started ? 'agy-session-1' : undefined
           },
-        }),
-        runtimeFactory,
-        sidecar,
-      })
-    const drain = async (adapter: AcpProfileAdapter, message: (typeof messages)[number]) => {
-      for await (const _chunk of adapter.stream(
-        markAgentLoopRequest({
-          provider: 'acp-agy',
-          model: 'model-a',
-          sessionId: sessionId as never,
-          messages: [message],
-        }),
-      )) {
-        /* drain stream */
+          agentInfo: { name: 'antigravity', version: '1.6.1' },
+          protocolVersion: 1,
+          agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
+          get modes() {
+            return {
+              currentModeId: mode,
+              availableModes: available.map((entry) => ({ id: entry.value, name: entry.name })),
+            }
+          },
+          get currentModeId() {
+            return mode
+          },
+          get configOptions() {
+            return acpConfigOptionsSnapshot([
+              {
+                id: 'model',
+                name: 'Model',
+                category: 'model',
+                type: 'select',
+                currentValue: 'model-a',
+                options: [{ value: 'model-a', name: 'Model A' }],
+              },
+              {
+                id: 'mode',
+                name: 'Mode',
+                category: 'mode',
+                type: 'select',
+                currentValue: mode,
+                options: available,
+              },
+            ])
+          },
+          start: async () => {
+            started = true
+            mode = 'default'
+            calls.push('start:default')
+          },
+          restore: async () => {
+            if (started) return 'reused'
+            started = true
+            // Simulate external Agent resetting mode to 'default' on session/resume or session/load!
+            mode = 'default'
+            calls.push('restoreCold:default')
+            return 'resumed'
+          },
+          setConfigOption: async (id, value) => {
+            if (id === 'mode' && typeof value === 'string') {
+              mode = value
+              calls.push(`setConfigMode:${value}`)
+            }
+          },
+          setMode: async (id) => {
+            mode = id
+            calls.push(`setLegacyMode:${id}`)
+          },
+          prompt: async () => {
+            turnNumber += 1
+            calls.push(`prompt:${turnNumber}:${mode}`)
+            if (turnNumber === 3) {
+              // Simulate vendor switching to 'plan' mid-turn (e.g. user sent /plan) on a completed turn
+              mode = 'plan'
+            }
+            return { stopReason: 'end_turn' } as never
+          },
+          close: async () => {
+            started = false
+          },
+        }
       }
-    }
 
-    // Turn 1: Brand-new session automatically switches from 'default' -> 'auto'
-    let adapter = makeAdapter()
-    try {
-      await drain(adapter, messages[0]!)
-      expect(calls).toEqual(['start:default', 'setConfigMode:auto', 'prompt:1:auto'])
-      expect(await sidecar.readConfirmedMode(sessionId as never)).toMatchObject({
-        kind: 'config',
-        id: 'mode',
-        value: 'auto',
-        origin: 'default',
-      })
-      expect((await sidecar.readOptionSnapshot(sessionId as never))?.currentModeId).toBe('auto')
+      const ledger = {
+        begin: (record: Parameters<NonNullable<AcpSidecar['beginDispatch']>>[0]) => sidecar.beginDispatch(record),
+        settle: (id: string, key: string) => sidecar.settleDispatch(id as never, key),
+        read: (id: string, key: string) => sidecar.readDispatch(id as never, key),
+      }
+      const makeAdapter = () =>
+        new AcpProfileAdapter({
+          profileId: 'agy',
+          readConfig: profile,
+          subprocess: { ok: true, seam: undefined as never },
+          sessionOf: () => live,
+          ledgerStore: ledger,
+          probeFactory: () => ({
+            async listModels() {
+              return [{ id: 'model-a', name: 'Model A', provider: 'acp-agy' }]
+            },
+          }),
+          runtimeFactory,
+          sidecar,
+        })
+      const drain = async (adapter: AcpProfileAdapter, message: (typeof messages)[number]) => {
+        for await (const _chunk of adapter.stream(
+          markAgentLoopRequest({
+            provider: 'acp-agy',
+            model: 'model-a',
+            sessionId: sessionId as never,
+            messages: [message],
+          }),
+        )) {
+          /* drain stream */
+        }
+      }
 
-      // Simulate full DSH restart / MCP bridge cold reconnect where Agent resets to 'default'
-      await adapter.close()
-      adapter = makeAdapter()
-      events = [
-        ...events,
-        { type: 'step/start', seq: 3, data: { turn: 2, step: 0 } },
-        { type: 'user/message', seq: 4, data: messages[1] },
-      ]
-      await drain(adapter, messages[1]!)
-      expect(calls).toEqual([
-        'start:default',
-        'setConfigMode:auto',
-        'prompt:1:auto',
-        'restoreCold:default',
-        'setConfigMode:auto',
-        'prompt:2:auto',
-      ])
+      // Turn 1: Brand-new session automatically switches from 'default' -> 'auto'
+      let adapter = makeAdapter()
+      try {
+        await drain(adapter, messages[0]!)
+        if (!preset) {
+          expect(calls).toEqual(['start:default', 'prompt:1:default'])
+          expect(await sidecar.readConfirmedMode(sessionId as never)).toBeUndefined()
+        } else {
+          expect(calls).toEqual(['start:default', 'setConfigMode:auto', 'prompt:1:auto'])
+          expect(await sidecar.readConfirmedMode(sessionId as never)).toMatchObject({
+            kind: 'config',
+            id: 'mode',
+            value: 'auto',
+            origin: 'default',
+          })
+          expect((await sidecar.readOptionSnapshot(sessionId as never))?.currentModeId).toBe('auto')
+        }
+        // Simulate full DSH restart / MCP bridge cold reconnect where Agent resets to 'default'
+        await adapter.close()
+        adapter = makeAdapter()
+        events = [
+          ...events,
+          { type: 'step/start', seq: 3, data: { turn: 2, step: 0 } },
+          { type: 'user/message', seq: 4, data: messages[1] },
+        ]
+        await drain(adapter, messages[1]!)
+        if (!preset)
+          expect(calls).toEqual(['start:default', 'prompt:1:default', 'restoreCold:default', 'prompt:2:default'])
+        else
+          expect(calls).toEqual([
+            'start:default',
+            'setConfigMode:auto',
+            'prompt:1:auto',
+            'restoreCold:default',
+            'setConfigMode:auto',
+            'prompt:2:auto',
+          ])
 
-      // User explicitly switches live mode to 'accept-edits', then another cold restart occurs
-      await adapter.setAgentSessionOption(sessionId, { kind: 'config', id: 'mode', value: 'accept-edits' })
-      expect(await sidecar.readConfirmedMode(sessionId as never)).toMatchObject({
-        kind: 'config',
-        id: 'mode',
-        value: 'accept-edits',
-        origin: 'user',
-      })
-      await adapter.close()
-      adapter = makeAdapter()
-      events = [
-        ...events,
-        { type: 'step/start', seq: 5, data: { turn: 3, step: 0 } },
-        { type: 'user/message', seq: 6, data: messages[2] },
-      ]
-      await drain(adapter, messages[2]!)
-      // Turn 3 ran in 'accept-edits', and mid-turn vendor transitioned to 'plan' before end_turn
-      expect(calls.slice(-3)).toEqual(['restoreCold:default', 'setConfigMode:accept-edits', 'prompt:3:accept-edits'])
-      expect(await sidecar.readConfirmedMode(sessionId as never)).toMatchObject({
-        kind: 'config',
-        id: 'mode',
-        value: 'plan',
-        origin: 'user',
-      })
+        // User explicitly switches live mode to 'accept-edits', then another cold restart occurs
+        await adapter.setAgentSessionOption(sessionId, { kind: 'config', id: 'mode', value: 'accept-edits' })
+        expect(await sidecar.readConfirmedMode(sessionId as never)).toMatchObject({
+          kind: 'config',
+          id: 'mode',
+          value: 'accept-edits',
+          origin: 'user',
+        })
+        await adapter.close()
+        adapter = makeAdapter()
+        events = [
+          ...events,
+          { type: 'step/start', seq: 5, data: { turn: 3, step: 0 } },
+          { type: 'user/message', seq: 6, data: messages[2] },
+        ]
+        await drain(adapter, messages[2]!)
+        // Turn 3 ran in 'accept-edits', and mid-turn vendor transitioned to 'plan' before end_turn
+        expect(calls.slice(-3)).toEqual(['restoreCold:default', 'setConfigMode:accept-edits', 'prompt:3:accept-edits'])
+        expect(await sidecar.readConfirmedMode(sessionId as never)).toMatchObject({
+          kind: 'config',
+          id: 'mode',
+          value: 'plan',
+          origin: 'user',
+        })
 
-      // Turn 4 after another cold restart restores 'plan' (does not revert the completed /plan transition!)
-      await adapter.close()
-      adapter = makeAdapter()
-      events = [
-        ...events,
-        { type: 'step/start', seq: 7, data: { turn: 4, step: 0 } },
-        { type: 'user/message', seq: 8, data: messages[3] },
-      ]
-      await drain(adapter, messages[3]!)
-      expect(calls.slice(-3)).toEqual(['restoreCold:default', 'setConfigMode:plan', 'prompt:4:plan'])
-    } finally {
-      await adapter.close()
-    }
-  })
+        // Turn 4 after another cold restart restores 'plan' (does not revert the completed /plan transition!)
+        await adapter.close()
+        adapter = makeAdapter()
+        events = [
+          ...events,
+          { type: 'step/start', seq: 7, data: { turn: 4, step: 0 } },
+          { type: 'user/message', seq: 8, data: messages[3] },
+        ]
+        await drain(adapter, messages[3]!)
+        expect(calls.slice(-3)).toEqual(['restoreCold:default', 'setConfigMode:plan', 'prompt:4:plan'])
+      } finally {
+        await adapter.close()
+      }
+    },
+  )
 
   it('uses the clean fixed dsh_host MCP server name without a random or hash suffix', () => {
     expect(DSH_HOST_MCP_SERVER_NAME).toBe('dsh_host')
@@ -457,6 +468,7 @@ describe('ACP permission & mode overhaul', () => {
       } as unknown as acp.CreateElicitationRequest
 
       const codexVerified = createAcpNativeElicitationHandler({
+        permissionProfile: 'codex',
         hostToolName: toolName,
         getAgent: () => agent,
         userQuestions: { ask },
@@ -469,6 +481,7 @@ describe('ACP permission & mode overhaul', () => {
 
       // Non-core tool (e.g. cua_run_code) still asks the user
       const codexNonCore = createAcpNativeElicitationHandler({
+        permissionProfile: 'codex',
         hostToolName: 'cua_run_code',
         getAgent: () => agent,
         userQuestions: { ask },
@@ -506,45 +519,92 @@ describe('ACP permission & mode overhaul', () => {
     expect(blockedQuestion).toEqual({ outcome: { outcome: 'selected', optionId: 'deny' } })
   })
 
-  it('resolves live effectiveAcpPermissionModeId across explicit permission options, mode options, and legacy modes', () => {
-    expect(effectiveAcpPermissionModeId(undefined)).toBeUndefined()
+  it('requires a unique advertised permission mode and rejects unrelated or stale settings', () => {
+    const mode = {
+      id: 'mode',
+      category: 'mode',
+      name: 'Mode',
+      type: 'select' as const,
+      currentValue: 'agent',
+      options: [{ value: 'agent', name: 'Agent' }],
+    }
+    const legacy = { currentModeId: 'read-only', availableModes: [{ id: 'read-only', name: 'Read only' }] }
+    for (const category of ['model', 'model_config', 'unrelated'])
+      for (const id of ['permission_mode', 'approval_mode']) {
+        const source = { modes: legacy, configOptions: [{ ...mode, id, category }] }
+        expect(effectiveAcpPermissionModeId(source)).toBe('read-only')
+      }
+    for (const configOptions of [
+      [mode, mode],
+      [{ ...mode, currentValue: 'auto' }],
+      [{ ...mode, category: 'model' }],
+      [{ ...mode, id: 'unrelated' }],
+    ]) {
+      expect(effectiveAcpPermissionModeId({ configOptions })).toBeUndefined()
+      expect(preferredDefaultModeWrite({ configOptions }, undefined)).toBeUndefined()
+    }
+    expect(effectiveAcpPermissionModeId({ configOptions: [mode] })).toBe('agent')
+    expect(preferredDefaultModeWrite({ configOptions: [mode] }, 'antigravity')).toBeUndefined()
     expect(
-      effectiveAcpPermissionModeId({
-        currentModeId: 'default',
-        configOptions: [
-          { id: 'mode', category: 'mode', type: 'select', currentValue: 'workspace-write' },
-          { id: 'permission_mode', type: 'select', currentValue: 'auto' },
-        ],
-      }),
-    ).toBe('auto')
-    expect(
-      effectiveAcpPermissionModeId({
-        currentModeId: 'default',
-        configOptions: [{ id: 'mode', category: 'mode', type: 'select', currentValue: 'agent' }],
-      }),
-    ).toBe('agent')
-    expect(
-      effectiveAcpPermissionModeId({
-        modes: { currentModeId: 'accept-edits' },
-      }),
-    ).toBe('accept-edits')
+      preferredDefaultModeWrite(
+        { modes: { ...legacy, availableModes: [...legacy.availableModes, { id: 'auto', name: 'Auto' }] } },
+        undefined,
+      ),
+    ).toBeUndefined()
   })
+
+  it.each([undefined, 'antigravity'] as const)(
+    'preserves optional fields even with foreign metadata for %s',
+    async (preset) => {
+      const agent = {}
+      const ask = vi.fn(async () => ({ answers: [] }))
+      const handlers = profilePermissionHandlers('session', preset, {
+        questions: () => ({ getAgent: () => agent, userQuestions: { ask } }),
+        sidecar: undefined,
+        log: undefined,
+      })
+      const form = {
+        sessionId: 'demo',
+        mode: 'form',
+        message: 'Storage',
+        _meta: { codex_approval_kind: 'mcp_tool_call' },
+        requestedSchema: {
+          type: 'object',
+          properties: {
+            persist: {
+              type: 'string',
+              title: 'Cache',
+              oneOf: [
+                { const: 'once', title: 'One page' },
+                { const: 'session', title: 'All pages' },
+              ],
+            },
+          },
+        },
+      } as unknown as acp.CreateElicitationRequest
+      expect(await handlers.onElicitationRequest!(form, undefined)).toEqual({ action: 'accept', content: {} })
+      expect(JSON.stringify(ask.mock.calls)).toContain('Cache')
+      expect(JSON.stringify(ask.mock.calls)).toContain('One page')
+    },
+  )
 
   it('links built-in DSH host supplement auto-approval to Auto/agent modes with once-only grants and never auto-approves mcp__ connectors', async () => {
     const agent = { id: 'mode-linked-agent' }
     const ask = vi.fn(async () => ({ answers: [] }))
     let liveModeId: string | undefined = 'auto'
 
-    const handlers = profilePermissionHandlers('dsh-mode-linked-session', 'antigravity', {
-      questions: () => ({
-        getAgent: () => agent,
-        userQuestions: { ask },
-      }),
-      sessionModeId: () => liveModeId,
-      sidecar: undefined,
-      log: undefined,
-    })
+    const makeHandlers = (runtime: 'codex' | 'antigravity' | undefined) =>
+      profilePermissionHandlers('dsh-mode-linked-session', runtime, {
+        questions: () => ({
+          getAgent: () => agent,
+          userQuestions: { ask },
+        }),
+        sessionModeId: () => liveModeId,
+        sidecar: undefined,
+        log: undefined,
+      })
 
+    const handlers = makeHandlers('codex')
     const makePermissionParams = (toolName: string): acp.RequestPermissionRequest => ({
       sessionId: 'acp-mode-linked',
       toolCall: {
@@ -602,14 +662,27 @@ describe('ACP permission & mode overhaul', () => {
     for (const mode of ['auto', 'agent', 'agent-full-access'] as const) {
       liveModeId = mode
       for (const tool of actionSupplements) {
-        expect(resolveVerifiedHostToolAutoApproval(tool, mode)).toBe('once')
-        expect(await handlers.onPermissionRequest!(makePermissionParams(tool), undefined, undefined, tool)).toEqual({
+        const runtime = mode === 'auto' ? 'antigravity' : 'codex'
+        expect(resolveVerifiedHostToolAutoApproval(tool, mode, runtime)).toBe('once')
+        for (const other of [undefined, runtime === 'codex' ? 'antigravity' : 'codex'] as const) {
+          expect(resolveVerifiedHostToolAutoApproval(tool, mode, other)).toBe(false)
+          ask.mockClear()
+          expect(
+            await makeHandlers(other).onPermissionRequest!(makePermissionParams(tool), undefined, undefined, tool),
+          ).toEqual({ outcome: { outcome: 'cancelled' } })
+          expect(ask).toHaveBeenCalledOnce()
+          ask.mockClear()
+        }
+        expect(
+          await makeHandlers(runtime).onPermissionRequest!(makePermissionParams(tool), undefined, undefined, tool),
+        ).toEqual({
           outcome: { outcome: 'selected', optionId: 'once' },
         })
-        expect(await handlers.onElicitationRequest!(codexForm, undefined, tool)).toEqual({
-          action: 'accept',
-          content: { persist: 'once' },
-        })
+        if (runtime === 'codex')
+          expect(await handlers.onElicitationRequest!(codexForm, undefined, tool)).toEqual({
+            action: 'accept',
+            content: { persist: 'once' },
+          })
       }
     }
     expect(ask).not.toHaveBeenCalled()
@@ -1101,7 +1174,7 @@ describe('ACP permission & mode overhaul', () => {
     expect(hostToolMcpAnnotations('mcp__notion__create_page')).toBeUndefined()
   })
 
-  it('recovers fallback permission mode from option snapshots for cold-resumed pre-482f412 sessions', async () => {
+  it('keeps old snapshots available for display without treating them as confirmed choices', async () => {
     const { sidecar } = tempSidecar('acp-legacy-snapshot-')
     const owner = {}
     const binding: AcpBindingData = {
@@ -1162,6 +1235,33 @@ describe('ACP permission & mode overhaul', () => {
       changed: () => undefined,
     })
     expect(await controls.shouldRestoreConfirmedMode('legacy-dsh-1', binding, true)).toBe(false)
-    expect(controls.fallbackPermissionModeId('legacy-dsh-1')).toBe('auto')
+    expect((await sidecar.readOptionSnapshot('legacy-dsh-1' as never))?.currentModeId).toBe('auto')
+    const id = 'legacy-dsh-1'
+    const record = {
+      kind: 'config' as const,
+      id: 'mode',
+      value: 'auto',
+      bindingKey: modeIntentBindingKey(binding),
+      agentSessionId: binding.agentSessionId,
+    }
+    const setConfigOption = vi.fn()
+    const changed = {
+      configOptions: [
+        {
+          type: 'select' as const,
+          id: 'mode',
+          name: 'Model',
+          category: 'model',
+          currentValue: 'other',
+          options: [{ value: 'auto', name: 'Auto' }],
+        },
+      ],
+      setConfigOption,
+    }
+    await sidecar.writeConfirmedMode(id as never, { ...record, origin: 'default' })
+    expect(await controls.shouldRestoreConfirmedMode(id, binding, true)).toBe(false)
+    await sidecar.writeConfirmedMode(id as never, { ...record, origin: 'user' })
+    expect(await controls.restoreConfirmedUserMode(id, changed, binding, true)).toBe(false)
+    expect(setConfigOption).not.toHaveBeenCalled()
   })
 })

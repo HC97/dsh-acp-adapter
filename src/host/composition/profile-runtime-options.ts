@@ -161,6 +161,7 @@ export function buildProfileRuntimeOptions(
           },
         }),
     config: profile,
+    agentRuntime: runtime,
     subprocess: processSeam,
     ...(host.hostRoot !== undefined &&
     sidecar !== undefined &&

@@ -109,6 +109,7 @@ export interface AcpSessionRuntimeOptions extends PermissionHandlers {
   readonly mcpKey?: (capabilities?: acp.AgentCapabilities) => unknown
   readonly createMcpLease?: (capabilities: acp.AgentCapabilities | undefined) => Promise<AcpMcpLease | undefined>
   readonly profileId: string
+  readonly agentRuntime?: 'antigravity' | 'codex' | undefined
   /** Negotiate the standard plan operations on this connection when its caller opts in. */
   readonly systemInstruction?: string
   readonly enablePlanUpdates?: boolean
@@ -1537,6 +1538,7 @@ export class AcpSessionRuntime {
                   lease?.validateElicitationDecision?.(params, toolCall) !== false
                 if (!decisionCurrent()) return { action: 'cancel' }
                 const policyForm =
+                  this.options.agentRuntime === 'codex' &&
                   hostToolName !== undefined &&
                   toolCall !== undefined &&
                   codexElicitationPolicyAvailable(connection.agentInfo?.name, params, toolCall)

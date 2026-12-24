@@ -8,12 +8,12 @@
 
 ## 会话中的 Agent 模式与 DSH 工具权限
 
-选择 ACP 模型后，可在输入框预选连接检查返回的设置；若未手动预选，新会话在 Agent 提供 `auto`（如 Antigravity）或 `agent`（如 Codex 的 Auto review）模式时默认启用该模式，并将已确认的模式持久化保存在本地 Sidecar 中，在 MCP 工具桥刷新、空闲进程重连或 DSH 重启恢复原会话时自动还原，避免模式静默降级。部分空闲会话允许在断线时预选下次模式，其他设置需重连后修改。运行中或仅有查看权限时只读。
+发送首条消息前可预选模式。未预选时，通用连接沿用 Agent 的默认值。只有 Antigravity 和 Codex 在提供相应选项时分别优先使用 `auto` 和 `agent`。重连时，适配器会核对会话绑定和当前可用选项，再恢复已确认的选择。离线时显示上次记录的设置。
 
 选择 ACP 模型后，通过输入区的 Agent 菜单切换模式。适配器只对当前 `dsh_host` 桥上身份核实的内置工具按下列规则答复 ACP 授权请求。宿主权限和组织策略仍然生效。
 
 - **所有模式**均可自动答复已核实的 DSH 核心交互、技能和只读补充工具请求。通用 ACP 连接必须提供唯一的 allow_once 选项才能自动同意。工具标题和选项 ID 不能作为持续授权的依据。
-- **`auto` / `agent` 及更高自动执行模式联动放行**：当外部 Agent 处于 `auto`、`agent`、`agent-full-access` 等自动执行模式时，有状态内置宿主补充工具（`cua_run_code`、`schedule_create`、`schedule_edit`、`create_agent_session`、`enter_worktree`、`exit_worktree`、`forge_*`）按单次授权自动放行，交由 DSH 自身权限体系（如 CUA 按目标应用与系统键鼠的独立授权、宿主补充开关及执行守卫）单点把关；一旦在会话中切换为 `default`、`accept-edits`、`workspace-write`、`plan`、`read-only` 等更低模式，下一次调用立即恢复 ACP 授权询问。
+- **会改变状态的内置工具**（如 `schedule_create`）仅在当前会话确认 Antigravity 的 `auto` 或 Codex 的 `agent`、`agent-full-access` 时可按模式单次代批。通用连接的同名模式、模型选项和历史快照均不能授予此权限。
 - **第三方外部连接器始终保留审批**：宿主转发的外部 MCP 连接器工具（`mcp__*`）在任何模式下均不自动代批。
 
 | 操作                           | 生效范围                                                                           |

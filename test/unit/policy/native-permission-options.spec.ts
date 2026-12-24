@@ -656,6 +656,7 @@ describe('complete ACP permission choices', () => {
     const approveDelegatedOnce = vi.fn(async () => true)
     const onUnavailable = vi.fn()
     const handler = createAcpNativeElicitationHandler({
+      permissionProfile: 'codex',
       getAgent: () => livePermissionAgent,
       hostToolName: 'bash',
       approveDelegatedOnce,

@@ -35,21 +35,17 @@ export function isInteractiveSupplement(name: string) {
   return builtins.get(name)?.[1] === 'interactive'
 }
 
-// Only the supported ACP modes have verified automatic execution semantics.
-export const ACP_AUTO_APPROVE_HOST_SUPPLEMENT_MODES: ReadonlySet<string> = new Set([
-  'auto',
-  'agent',
-  'agent-full-access',
-])
-
 export type VerifiedHostToolAutoApprovalScope = 'always' | 'once' | false
 
 export function isActionVerifiedHostSupplementTool(toolName: string): boolean {
   return builtins.get(toolName)?.[1] === 'action' || supplementGate(toolName) === 'forge'
 }
 
-export function isAutoApproveHostSupplementMode(modeId: string | undefined): boolean {
-  return typeof modeId === 'string' && ACP_AUTO_APPROVE_HOST_SUPPLEMENT_MODES.has(modeId)
+function isAutoApproveHostSupplementMode(modeId: string | undefined, profile: string | undefined): boolean {
+  return (
+    (profile === 'antigravity' && modeId === 'auto') ||
+    (profile === 'codex' && (modeId === 'agent' || modeId === 'agent-full-access'))
+  )
 }
 
 /**
@@ -65,11 +61,12 @@ export function isAutoApproveHostSupplementMode(modeId: string | undefined): boo
 export function resolveVerifiedHostToolAutoApproval(
   toolName: string,
   sessionModeId?: string,
+  profile?: string,
 ): VerifiedHostToolAutoApprovalScope {
   if (isInteractiveSupplement(toolName)) return 'always'
   if (toolName.startsWith('mcp__')) return false
   if (builtins.get(toolName)?.[1] === 'read') return 'once'
-  if (isActionVerifiedHostSupplementTool(toolName) && isAutoApproveHostSupplementMode(sessionModeId)) {
+  if (isActionVerifiedHostSupplementTool(toolName) && isAutoApproveHostSupplementMode(sessionModeId, profile)) {
     return 'once'
   }
   return false

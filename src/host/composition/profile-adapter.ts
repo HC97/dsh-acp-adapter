@@ -416,6 +416,7 @@ export class AcpProfileAdapter extends LlmAdapter {
       (profile) => this.launchIdentity(profile),
     )
     this.sessionControls = new SessionControls(this.profileId, {
+      preset: () => effectiveRuntimeOf(this.profileId, this.readConfig()),
       locale: () => hostLocale(this.hostRoot),
       ...(this.sidecar === undefined
         ? {}
@@ -849,6 +850,7 @@ export class AcpProfileAdapter extends LlmAdapter {
           editable: !session.facts.turnOpen && !this.handoffs.has(sessionId) && !this.closing,
         },
         source,
+        effectiveRuntimeOf(this.profileId, this.readConfig()),
       ),
       pending,
     )
@@ -2605,7 +2607,7 @@ export class AcpProfileAdapter extends LlmAdapter {
             session?.header?.origin !== 'subagent' &&
             !hasExplicitModePreselection(runtime, pendingFirstOptions)
           ) {
-            const defaultMode = preferredDefaultModeWrite(runtime)
+            const defaultMode = preferredDefaultModeWrite(runtime, effectiveRuntimeOf(self.profileId, profile))
             if (
               defaultMode !== undefined &&
               !(await self.sessionControls.hasConfirmedMode(sessionKey, bindingForModeRestore))
@@ -4535,8 +4537,7 @@ export class AcpProfileAdapter extends LlmAdapter {
           runtimeForSession: (id) => this.runtimeForSession(id),
           ownsEvents: (id, live) => this.boundRuntime(id) === live,
           sessionModeId: (id, live) =>
-            effectiveAcpPermissionModeId(live ?? this.runtimeForSession(id)) ??
-            this.sessionControls.fallbackPermissionModeId(id),
+            live && this.boundRuntime(id) === live ? effectiveAcpPermissionModeId(live) : undefined,
           persistRuntimeSnapshot: (id, live) => this.persistRuntimeSnapshot(id, live),
         },
       ),

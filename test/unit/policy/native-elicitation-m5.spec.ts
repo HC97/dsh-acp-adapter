@@ -287,6 +287,7 @@ describe('native ACP form elicitation bridge (M5c)', () => {
       ask.mockClear()
       const evaluateOnce = vi.fn(async () => decision)
       const handler = createAcpNativeElicitationHandler({
+        permissionProfile: 'codex',
         getAgent: () => agent,
         hostToolName: 'list_subagent_models',
         userQuestions: { ask },
@@ -303,6 +304,7 @@ describe('native ACP form elicitation bridge (M5c)', () => {
         ask.mockClear()
         const evaluateOnce = vi.fn(async () => 'not-applicable' as const)
         const handler = createAcpNativeElicitationHandler({
+          permissionProfile: 'codex',
           getAgent: () => agent,
           userQuestions: { ask },
           ...(scenario !== 'unverified' && { hostToolName: 'list_subagent_models' }),
@@ -326,6 +328,7 @@ describe('native ACP form elicitation bridge (M5c)', () => {
     it('keeps policy errors out of the delegated human-question fallback', async () => {
       const approveDelegatedOnce = vi.fn(async () => true)
       const handler = createAcpNativeElicitationHandler({
+        permissionProfile: 'codex',
         getAgent: () => agent,
         hostToolName: 'test',
         userQuestions: { ask },
@@ -344,6 +347,7 @@ describe('native ACP form elicitation bridge (M5c)', () => {
         return { answers: [{ id: 'persist', selected: ['Allow once'] }] }
       })
       const handler = createAcpNativeElicitationHandler({
+        permissionProfile: 'codex',
         getAgent: () => live,
         userQuestions: { ask },
         permissionQuestions: { ask: permission },
@@ -357,6 +361,7 @@ describe('native ACP form elicitation bridge (M5c)', () => {
       const asked = Promise.withResolvers<void>()
       const policy = Promise.withResolvers<'allow-once'>()
       const handler = createAcpNativeElicitationHandler({
+        permissionProfile: 'codex',
         getAgent: () => agent,
         hostToolName: 'test',
         userQuestions: { ask },
@@ -391,6 +396,7 @@ describe('native ACP form elicitation bridge (M5c)', () => {
       }
       for (const [index, scope] of ['once', 'session', 'always'].entries()) {
         const handler = createAcpNativeElicitationHandler({
+          permissionProfile: 'codex',
           locale,
           hostToolName: 'glob',
           getAgent,
@@ -435,6 +441,7 @@ describe('native ACP form elicitation bridge (M5c)', () => {
     'does not guess enum values from free text or ambiguous selections: %j',
     async (answer) => {
       const handler = createAcpNativeElicitationHandler({
+        permissionProfile: 'codex',
         getAgent,
         userQuestions: {
           ask: async () => ({ answers: [{ id: 'persist', ...answer }] }),
@@ -465,6 +472,7 @@ describe('native ACP form elicitation bridge (M5c)', () => {
         return allowed
       })
       const handler = createAcpNativeElicitationHandler({
+        permissionProfile: 'codex',
         getAgent,
         hostToolName: 'bash',
         approveDelegatedOnce,
@@ -507,6 +515,7 @@ describe('native ACP form elicitation bridge (M5c)', () => {
       return true
     })
     const handler = createAcpNativeElicitationHandler({
+      permissionProfile: 'codex',
       getAgent: () => live,
       ...(scenario === 'unverified' ? {} : { hostToolName: 'bash' }),
       approveDelegatedOnce,
@@ -573,6 +582,7 @@ describe('native ACP form elicitation bridge (M5c)', () => {
     }
     const answer = (label: string) =>
       createAcpNativeElicitationHandler({
+        permissionProfile: 'codex',
         getAgent,
         ...(host ? { hostToolName: 'glob' } : {}),
         userQuestions: { ask: async () => ({ answers: [{ id: 'persist', selected: [label] }] }) },
@@ -771,6 +781,7 @@ describe('native ACP form elicitation bridge (M5c)', () => {
     ['blank', [{ id: 'persist', selected: [], custom: '  ' }]],
   ] as const)('cancels an optional permission scope when its answer is %s', async (_name, answers) => {
     const handler = createAcpNativeElicitationHandler({
+      permissionProfile: 'codex',
       getAgent,
       hostToolName: 'bash',
       userQuestions: { ask: async () => ({ answers }) },
@@ -786,6 +797,7 @@ describe('native ACP form elicitation bridge (M5c)', () => {
 
   it('accepts an explicitly selected optional permission scope without answering it on the user behalf', async () => {
     const handler = createAcpNativeElicitationHandler({
+      permissionProfile: 'codex',
       getAgent,
       hostToolName: 'bash',
       userQuestions: {

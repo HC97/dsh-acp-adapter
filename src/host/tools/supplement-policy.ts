@@ -1,12 +1,10 @@
 import { effectiveRuntimeOf, type AcpAgentId, type AcpStubAgentConfig } from '../../contract/agent-config.ts'
 import {
   supplementGate,
-  ACP_AUTO_APPROVE_HOST_SUPPLEMENT_MODES,
   ALWAYS_EXCLUDED_ACP_SKILLS,
   excludedAcpBuiltInSkills,
   hasNativeAgentsSkills,
   isActionVerifiedHostSupplementTool,
-  isAutoApproveHostSupplementMode,
   isNativeAgentsSkillEntry,
   resolveVerifiedHostToolAutoApproval,
   type ResolvedAcpSupplements,
@@ -14,12 +12,10 @@ import {
 } from '../../contract/supplements.ts'
 
 export {
-  ACP_AUTO_APPROVE_HOST_SUPPLEMENT_MODES,
   ALWAYS_EXCLUDED_ACP_SKILLS,
   excludedAcpBuiltInSkills,
   hasNativeAgentsSkills,
   isActionVerifiedHostSupplementTool,
-  isAutoApproveHostSupplementMode,
   isNativeAgentsSkillEntry,
   resolveVerifiedHostToolAutoApproval,
   type VerifiedHostToolAutoApprovalScope,

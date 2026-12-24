@@ -147,6 +147,7 @@ it.each(['unchanged', 'ended', 'replaced', 'unattended', 'worktree', 'worktree-r
     const argv = [process.execPath, '-e', script]
     const runtime = new AcpSessionRuntime({
       profileId: 'elicitation-admission-fixture',
+      agentRuntime: 'codex',
       config: { command: process.execPath, args: argv.slice(1), env: {} },
       subprocess: seam,
       cwd: process.cwd(),

@@ -68,10 +68,9 @@ export function profilePermissionHandlers(
               await host.sidecar!.append(SessionId(sessionId), record)
             },
           }
-    const activeModeId = host.sessionModeId?.()
     return createAcpNativePermissionHandler({
       ...policy,
-      ...(activeModeId === undefined ? {} : { sessionModeId: activeModeId }),
+      sessionModeId: () => host.sessionModeId?.(),
       ...(binding.isUnattended && { isUnattended: binding.isUnattended }),
       ...(binding.userQuestions === undefined ? {} : { userQuestions: binding.userQuestions }),
       ...(binding.permissionQuestions === undefined ? {} : { permissionQuestions: binding.permissionQuestions }),
@@ -108,9 +107,9 @@ export function profilePermissionHandlers(
       const nativeSessionId = (params as { sessionId?: unknown }).sessionId
       const binding = host.questions()
       if (binding?.userQuestions === undefined) return { action: 'cancel' }
-      const activeModeId = host.sessionModeId?.()
       return await createAcpNativeElicitationHandler({
-        ...(activeModeId === undefined ? {} : { sessionModeId: activeModeId }),
+        permissionProfile: runtime,
+        sessionModeId: () => host.sessionModeId?.(),
         ...(humanQuestionAllowed && { humanQuestionAllowed }),
         userQuestions: binding.userQuestions,
         ...(binding.permissionQuestions === undefined ? {} : { permissionQuestions: binding.permissionQuestions }),

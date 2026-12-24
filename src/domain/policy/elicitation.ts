@@ -440,7 +440,8 @@ export interface AcpNativeElicitationDeps {
   /** Supplied only by the live host bridge after exact request/call correlation. */
   readonly hostToolName?: string
   /** Current external Agent permission/mode wire identifier (e.g. `agent`, `workspace-write`, `read-only`). */
-  readonly sessionModeId?: string
+  readonly sessionModeId?: () => string | undefined
+  readonly permissionProfile?: string | undefined
   /** Available only for the verified Codex MCP carrier, against the captured DSH lease. */
   readonly humanQuestionAllowed?: () => boolean
   readonly evaluateOnce?: (agent: unknown) => Promise<AcpExternalPolicyOutcome>
@@ -477,12 +478,13 @@ export function createAcpNativeElicitationHandler(
     if (!schema.valid || schema.fields.length === 0) return { action: 'cancel' }
     const message =
       params.message.trim().length > 4_096 ? `${params.message.trim().slice(0, 4_096)}…` : params.message.trim()
+    const approvalKind = deps.permissionProfile === 'codex' ? params._meta?.codex_approval_kind : undefined
     const zh = deps.locale?.toLowerCase().startsWith('zh') === true
     const scopeTitles: Record<string, string> = zh ? codexScopeTitles.zh : codexScopeTitles.en
     const presented = schema.fields
     const fields = presented.map((field) => {
       const scope =
-        params._meta?.codex_approval_kind === 'mcp_tool_call' &&
+        approvalKind === 'mcp_tool_call' &&
         field.name === 'persist' &&
         field.type === 'string' &&
         (field.options?.length ?? 0) > 0 &&
@@ -547,7 +549,7 @@ export function createAcpNativeElicitationHandler(
       agent = deps.getAgent()
       if (agent === undefined) return { action: 'cancel' }
       const scope = schema.fields[0]
-      if (deps.evaluateOnce && deps.hostToolName) {
+      if (approvalKind === 'mcp_tool_call' && deps.evaluateOnce && deps.hostToolName) {
         const once = codexOnceApproval(params, schema)
         if (once !== undefined) {
           let decision: AcpExternalPolicyOutcome
@@ -566,9 +568,9 @@ export function createAcpNativeElicitationHandler(
       const autoApprovalScope =
         deps.hostToolName !== undefined &&
         !(deps.humanQuestionAllowed?.() === false && deps.hostToolName === 'ask_user_question')
-          ? resolveVerifiedHostToolAutoApproval(deps.hostToolName, deps.sessionModeId)
+          ? resolveVerifiedHostToolAutoApproval(deps.hostToolName, deps.sessionModeId?.(), deps.permissionProfile)
           : false
-      if (autoApprovalScope !== false) {
+      if (approvalKind === 'mcp_tool_call' && autoApprovalScope !== false) {
         const autoApproved =
           autoApprovalScope === 'always'
             ? codexAutoVerifiedUiApproval(params, schema)
@@ -578,7 +580,7 @@ export function createAcpNativeElicitationHandler(
       if (deps.humanQuestionAllowed?.() === false) return { action: 'cancel' }
       const permissionScope =
         deps.hostToolName !== undefined &&
-        params._meta?.codex_approval_kind === 'mcp_tool_call' &&
+        approvalKind === 'mcp_tool_call' &&
         schema.fields.length === 1 &&
         scope?.name === 'persist' &&
         scope.type === 'string' &&
@@ -596,7 +598,7 @@ export function createAcpNativeElicitationHandler(
         if (item === undefined || (item.selected.length === 0 && custom === undefined)) {
           // Permission scope always needs an explicit choice, even when the
           // Agent's schema calls it optional. Skip must never become approval.
-          if (field.required || (params._meta?.codex_approval_kind === 'mcp_tool_call' && field.name === 'persist'))
+          if (field.required || (approvalKind === 'mcp_tool_call' && field.name === 'persist'))
             return { action: 'cancel' }
           // Omit ordinary optional fields instead of fabricating an empty value.
           continue
@@ -612,7 +614,7 @@ export function createAcpNativeElicitationHandler(
             continue
           }
           let match = field.options.find((option) => option.label === label)
-          if (!match && deps.hostToolName === undefined && params._meta?.codex_approval_kind === undefined) {
+          if (!match && deps.hostToolName === undefined && approvalKind === undefined) {
             // DSH submits the shorter label for ordinary questions. Restore
             // only a unique choice and keep tool approvals exact.
             const suffix = /\s*(?:\((?:recommended|推荐)\)|（(?:recommended|推荐)）)\s*$/i
@@ -652,7 +654,7 @@ export function createAcpNativeElicitationHandler(
           !signal?.aborted &&
           deps.hostToolName !== undefined &&
           deps.approveDelegatedOnce !== undefined &&
-          params._meta?.codex_approval_kind === 'mcp_tool_call' &&
+          approvalKind === 'mcp_tool_call' &&
           schema.fields.length === 1 &&
           schema.fields[0]?.name === 'persist' &&
           schema.fields[0].type === 'string' &&
@@ -674,7 +676,7 @@ export function createAcpNativeElicitationHandler(
             await deps.onUnavailable?.({
               code: 'ACP_DELEGATED_QUESTION_UNAVAILABLE',
               message:
-                params._meta?.codex_approval_kind === 'mcp_tool_call'
+                approvalKind === 'mcp_tool_call'
                   ? copy.delegatedPermissionUnavailable
                   : copy.delegatedQuestionUnavailable,
             })
