@@ -394,7 +394,6 @@ describe('session control owner lifecycle', () => {
       handoffPending: () => false,
       bindingCompatible: async () => true,
       recovery: async () => undefined,
-      restoreCancelledRuntime: async () => {},
       persistSnapshot: async () => {},
       changed: () => {},
       storage: {

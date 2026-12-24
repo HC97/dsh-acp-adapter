@@ -26,8 +26,6 @@ interface SessionControlRuntime {
   readonly modes?: acp.SessionModeState | undefined
   readonly currentModeId?: string | undefined
   readonly contextUsage?: AcpRuntimeContextUsage | undefined
-  readonly cancelledSessionRefreshPending?: boolean | undefined
-  readonly cancelledSessionRefreshBindingId?: string | undefined
   readonly isBusy?: boolean
   setConfigOption?: AcpSessionRuntime['setConfigOption']
   setMode?: AcpSessionRuntime['setMode']
@@ -55,7 +53,6 @@ interface SessionControlAccess<Runtime extends SessionControlRuntime> {
   running?(sessionId: string): boolean
   bindingCompatible(binding: AcpBindingData): Promise<boolean>
   recovery(sessionId: string): Promise<AcpRecoveryState | undefined>
-  restoreCancelledRuntime(sessionId: string, runtime: Runtime): Promise<void>
   persistSnapshot(sessionId: string, runtime: Runtime): Promise<void>
   changed(sessionId: string): void
 }
@@ -318,7 +315,6 @@ export class SessionControls<Runtime extends SessionControlRuntime> {
       await this.access.storage!.writeModeIntent(sessionId, intent)
       try {
         if (current.freshness === 'live' && currentRuntime && !currentRuntime.isBusy) {
-          await this.access.restoreCancelledRuntime(sessionId, currentRuntime)
           this.assertRuntime(sessionId, currentRuntime)
           await this.applyMemberMode(sessionId, currentRuntime)
         }
@@ -473,7 +469,6 @@ export class SessionControls<Runtime extends SessionControlRuntime> {
           code: 'ACP_SESSION_OPTIONS_READ_ONLY',
         })
       this.assertRuntime(sessionId, runtime)
-      await this.access.restoreCancelledRuntime(sessionId, runtime)
       this.assertRuntime(sessionId, runtime)
       const selectionBeforeWrite = this.modeSelectionForRequest(runtime, request)
       const selectionBindingBefore =
@@ -584,6 +579,20 @@ export class SessionControls<Runtime extends SessionControlRuntime> {
     if (binding === undefined) return false
     const mode = await this.loadConfirmedMode(sessionId, binding, this.access.sessionOwner(sessionId))
     return mode !== undefined
+  }
+
+  // A cancellation can leave a transient peer mode on an otherwise reusable
+  // connection. Reconfirm the user's choice on the next send, even when warm.
+  markCancelledMode(sessionId: string, runtime: Runtime, binding: AcpBindingData | undefined): void {
+    const mode = this.confirmedModes.get(sessionId)
+    if (
+      binding &&
+      mode?.origin === 'user' &&
+      mode.owner === this.access.owner(runtime) &&
+      mode.agentSessionId === binding.agentSessionId &&
+      mode.bindingKey === modeIntentBindingKey(binding)
+    )
+      this.confirmedModes.set(sessionId, { ...mode, needsRestore: true })
   }
 
   async syncCompletedTurnMode(sessionId: string, runtime: Runtime, binding: AcpBindingData | undefined): Promise<void> {
@@ -700,26 +709,6 @@ export class SessionControls<Runtime extends SessionControlRuntime> {
     }
     this.confirmedModes.set(sessionId, hydrated)
     return hydrated
-  }
-
-  markConfirmedUserModeForRestore(sessionId: string, runtime: Runtime): void {
-    if (runtime.cancelledSessionRefreshPending !== true) return
-    const selection = this.confirmedModes.get(sessionId)
-    if (
-      selection === undefined ||
-      selection.agentSessionId !== runtime.cancelledSessionRefreshBindingId ||
-      selection.owner !== this.access.owner(runtime)
-    )
-      return
-    // A vendor may change modes while handling the turn. Preserve only the
-    // last mode the user explicitly selected; never overwrite a newer Agent
-    // mode update with that older choice after the cancelled session reloads.
-    if (!this.confirmedModeSelection(runtime, selection)) {
-      this.confirmedModes.delete(sessionId)
-      void this.access.storage?.clearConfirmedMode?.(sessionId, selection.bindingKey)?.catch(() => undefined)
-      return
-    }
-    this.confirmedModes.set(sessionId, { ...selection, needsRestore: true })
   }
 
   private confirmedModeSelection(runtime: Runtime, selection: UserModeChoice): boolean {

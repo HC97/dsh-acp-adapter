@@ -212,9 +212,8 @@ export interface AcpProbeOptions extends AcpConnectionOptions {
   timeoutMs?: number
   /** Bounded wait window (ms) after session setup for an asynchronous `available_commands_update` push; resolves immediately on arrival. */
   commandDiscoverySettleMs?: number
-  /** Capture each model's controls without a prompt. A recognized launch can
-   * opt in only when the peer omits its identity in initialize. */
-  probeModelConfigOptions?: boolean | 'if-anonymous'
+  /** Capture each model's controls in disposable sessions without prompting. */
+  probeModelConfigOptions?: boolean
   /** Maximum disposable probe sessions in one connection (1 by default, at
    * most 8). Extra sessions are created only after independent thought/model
    * controls are advertised; each session's configuration writes stay serial. */

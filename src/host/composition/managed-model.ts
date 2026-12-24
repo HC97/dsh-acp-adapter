@@ -6,11 +6,11 @@ import { isAcpAgentManagedModel } from '../../contract/model-selection.ts'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry'
 
 import type { AcpAgentSessionSnapshotView } from '../../contract/remote.ts'
-import { acpModelConfigOption } from '../../contract/model-selection.ts'
+import { confirmedModelControl } from '../../contract/model-selection.ts'
 import { acpConfigOptionKind } from '../../contract/config-options.ts'
 import type { AcpStubAgentConfig } from '../../domain/session/agent-config.ts'
 import { acpLaunchFingerprintsCompatible } from '../../domain/session/launch-fingerprint.ts'
-import { sameSwitchableAgent, supportsAgentManagedModels } from '../../agents/compatibility.ts'
+import { sameSwitchableAgent, hasPeerIdentity } from '../../agents/compatibility.ts'
 import {
   modeIntentBindingKey,
   type AcpBindingData,
@@ -59,7 +59,7 @@ export async function managedModelSnapshot(
 ): Promise<AcpAgentSessionSnapshotView> {
   const sessionId = snapshot.sessionId
   const lookup = await sidecar.readLatestBinding(sessionId as never)
-  if (lookup?.status !== 'ok' || !supportsAgentManagedModels(lookup.binding.agent.name, profile)) return snapshot
+  if (lookup?.status !== 'ok' || !hasPeerIdentity(lookup.binding.agent.name)) return snapshot
   const binding = lookup.binding
   if (!profile || !acpLaunchFingerprintsCompatible(binding.launchFingerprint, await launchFingerprint(profile)))
     return snapshot
@@ -75,7 +75,7 @@ export async function managedModelSnapshot(
       ? option.options.flatMap((item) => ('options' in item ? item.options.map((entry) => entry.value) : [item.value]))
       : [],
   )
-  const feedback = await readManagedModelFeedback(sidecar, sessionId, binding, profile, choices)
+  const feedback = await readManagedModelFeedback(sidecar, sessionId, binding, choices)
   const { lastUsage: _lastUsage, possiblyDelivered, ...display } = feedback
   const recovery = localRecovery ?? (await sidecar.readRecoveryState(sessionId as never))
   const confirmed =
@@ -105,7 +105,6 @@ export interface ManagedDispatchReceipt {
 interface ManagedDispatchAccess {
   sidecar: ManagedModelStorage
   sessionId: string
-  profile: AcpStubAgentConfig
   runtime: AcpProfileRuntime
   bindingOf(peer: AcpProfileRuntime): AcpBindingData | undefined
   eligible(): boolean
@@ -117,7 +116,6 @@ interface ManagedDispatchAccess {
 export async function verifyManagedDispatch({
   sidecar,
   sessionId,
-  profile,
   runtime,
   bindingOf,
   eligible,
@@ -126,12 +124,12 @@ export async function verifyManagedDispatch({
 }: ManagedDispatchAccess): Promise<ManagedDispatchReceipt> {
   const bound = bindingOf(runtime)
   const current = await sidecar.readLatestBinding(sessionId as never)
-  const selected = acpModelConfigOption(runtime.configOptions)
+  const selected = confirmedModelControl(runtime.configOptions)
   if (
     !bound ||
     current?.status !== 'ok' ||
     !selected?.currentValue ||
-    !sameSwitchableAgent(bound.agent.name, runtime.agentInfo?.name, profile) ||
+    !sameSwitchableAgent(bound.agent.name, runtime.agentInfo?.name) ||
     bound.agentSessionId !== runtime.acpSessionId ||
     modeIntentBindingKey(bound) !== modeIntentBindingKey(current.binding) ||
     !eligible()
@@ -147,7 +145,7 @@ export async function verifyManagedDispatch({
     throw managedModelUnavailable()
   const target = intent?.target ?? selected.currentValue
   await apply(target)
-  const effective = acpModelConfigOption(runtime.configOptions)
+  const effective = confirmedModelControl(runtime.configOptions)
   if (
     effective?.id !== selected.id ||
     effective.currentValue !== target ||
@@ -159,9 +157,10 @@ export async function verifyManagedDispatch({
     binding: bound,
     target,
     verify: () => {
-      const actual = acpModelConfigOption(runtime.configOptions)
+      const actual = confirmedModelControl(runtime.configOptions)
       if (
         actual?.id !== selected.id ||
+        !sameSwitchableAgent(bound.agent.name, runtime.agentInfo?.name) ||
         actual.currentValue !== target ||
         runtime.acpSessionId !== bound.agentSessionId ||
         bindingOf(runtime) !== bound

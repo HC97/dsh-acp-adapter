@@ -40,14 +40,10 @@ function createRuntime(
     | { request: Partial<acp.ToolCallUpdate>; changes?: readonly Partial<acp.ToolCallUpdate>[] }
     | 'raw-input'
     | 'generic-metadata'
-    | 'opencode-child'
     | 'content-json'
     | 'content-json-prefixed'
     | 'content-json-unrelated'
     | 'content-json-late'
-    | 'devin-mcp-bare-name'
-    | 'devin-mcp-uncorrelated'
-    | 'devin-mcp-verified'
     | 'bridge-tool' = 'raw-input',
   previousStatus: 'in_progress' | 'completed' = 'in_progress',
   mcpLease?: AcpMcpLease,
@@ -59,14 +55,13 @@ function createRuntime(
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-acp-runtime-permission-snapshot-'))
   roots.push(root)
   const race = typeof mode === 'object' ? mode : undefined
-  const devin = typeof mode === 'string' && mode.startsWith('devin-mcp-')
-  const peer = devin
-    ? { name: 'affogato', title: 'Devin Agent', version: '3000.16.16' }
-    : { name: mode === 'opencode-child' ? 'OpenCode' : 'permission-snapshot', version: '1' }
+  const peer = { name: 'permission-snapshot', version: '1' }
   const initialInput =
-    race || mode === 'raw-input' || devin || mode === 'bridge-tool'
-      ? `rawInput:{command:'printf SNAPSHOT_OK'},`
-      : `content:[{type:'content',content:{type:'text',text:'{\\"command\\":\\"printf SNAPSHOT_OK\\"}'}}],`
+    mode === 'bridge-tool' || (race && mcpLease)
+      ? 'rawInput:{},'
+      : race || mode === 'raw-input'
+        ? `rawInput:{command:'printf SNAPSHOT_OK'},`
+        : `content:[{type:'content',content:{type:'text',text:'{\\"command\\":\\"printf SNAPSHOT_OK\\"}'}}],`
   const permissionCallId =
     mode === 'content-json-prefixed'
       ? '0:shared-call'
@@ -74,29 +69,12 @@ function createRuntime(
         ? 'permission-only-id'
         : 'shared-call'
   const permissionMeta =
-    mode === 'opencode-child'
-      ? ",_meta:{'opencode/child-session':{id:'child',parentID:'root',depth:1}}"
-      : mode === 'devin-mcp-uncorrelated' || mode === 'devin-mcp-verified'
-        ? ",_meta:{'cognition.ai/permissionRule':'mcp__dsh__present'}"
-        : mode === 'generic-metadata'
-          ? ",_meta:{toolName:'ask_user_question',interactionKind:'question'}"
-          : ''
-  const updateMeta =
-    mode === 'devin-mcp-verified'
-      ? ",_meta:{'cognition.ai/toolName':'mcp__dsh__present','cognition.ai/eventType':'mcp_tool_call'}"
-      : ''
+    mode === 'generic-metadata' ? ",_meta:{toolName:'ask_user_question',interactionKind:'question'}" : ''
   const permissionKind = mode === 'raw-input' ? '' : `,kind:'execute'`
   const updateSessionId = 'permission-snapshot-session'
-  const updateTitle = mode === 'devin-mcp-bare-name' ? 'Calling present from dsh' : 'Run visible command'
-  const updateName =
-    mode === 'devin-mcp-bare-name'
-      ? 'present'
-      : mode === 'devin-mcp-verified'
-        ? 'mcp__dsh__present'
-        : mode === 'bridge-tool'
-          ? `mcp__${mcpLease!.servers[0]!.name}__present`
-          : 'terminal'
-  const updates = `send({jsonrpc:'2.0',method:'session/update',params:{sessionId:'${updateSessionId}',update:{sessionUpdate:'tool_call',toolCallId:'shared-call',title:'${updateTitle}',name:'${updateName}',kind:'execute',status:'pending'${updateMeta},${initialInput}locations:[{path:'/tmp/snapshot'}]}}});send({jsonrpc:'2.0',method:'session/update',params:{sessionId:'${updateSessionId}',update:{sessionUpdate:'tool_call_update',toolCallId:'shared-call',title:null,status:'${previousStatus}',rawOutput:{phase:'awaiting-permission'}}}});`
+  const updateTitle = 'Run visible command'
+  const updateName = mode === 'bridge-tool' ? `mcp__${mcpLease!.servers[0]!.name}__present` : 'terminal'
+  const updates = `send({jsonrpc:'2.0',method:'session/update',params:{sessionId:'${updateSessionId}',update:{sessionUpdate:'tool_call',toolCallId:'shared-call',title:'${updateTitle}',name:'${updateName}',kind:'execute',status:'pending',${initialInput}locations:[{path:'/tmp/snapshot'}]}}});send({jsonrpc:'2.0',method:'session/update',params:{sessionId:'${updateSessionId}',update:{sessionUpdate:'tool_call_update',toolCallId:'shared-call',title:null,status:'${previousStatus}',rawOutput:{phase:'awaiting-permission'}}}});`
   const firstPrompt =
     mode === 'content-json-late'
       ? `permission(permissionId);setTimeout(()=>{${updates}},40);`
@@ -221,7 +199,7 @@ function permissionRace(changes: readonly Partial<acp.ToolCallUpdate>[]) {
   return { advance, reply }
 }
 
-async function permissionBridge(profile?: 'devin') {
+async function permissionBridge() {
   const agent = { id: 'permission-snapshot-session', inbox: { nextStep: [], nextTurn: [] }, inject: vi.fn() }
   const definitions = new Map(
     ['present', 'todo_write', 'enter_worktree'].map((name) => [
@@ -252,7 +230,7 @@ async function permissionBridge(profile?: 'devin') {
       return () => listeners.delete(name)
     },
   } as unknown as Context
-  const lease = (await createFixtureToolBridge(ctx, agent.id, { mcpCapabilities: { http: true } }, profile, [
+  const lease = (await createFixtureToolBridge(ctx, agent.id, { mcpCapabilities: { http: true } }, undefined, [
     ...definitions.values(),
   ]))!
   bridgeCleanups.push(() => lease.close())
@@ -547,7 +525,7 @@ describe('AcpSessionRuntime prompt-scoped permission snapshots', () => {
       beginPrompt() {},
       endPrompt() {},
       async close() {},
-      inspectPermission: () => ({ reason: 'invalid-tool-name', identitySource: 'devin-meta', response }),
+      inspectPermission: () => ({ reason: 'invalid-tool-name', identitySource: 'name', response }),
     }
     const runtime = createRuntime(
       async () => {
@@ -563,7 +541,7 @@ describe('AcpSessionRuntime prompt-scoped permission snapshots', () => {
     )
     await runtime.prompt(PROMPT, () => undefined)
     expect(nativeRequests).toBe(0)
-    expect(records[0]).toMatchObject({ phase: 'bridge', reason: 'invalid-tool-name', identitySource: 'devin-meta' })
+    expect(records[0]).toMatchObject({ phase: 'bridge', reason: 'invalid-tool-name', identitySource: 'name' })
   })
   it.each(['inactive-prompt', 'inactive-connection'] as const)(
     'cancels a bridge request with %s before asking for approval',

@@ -48,7 +48,6 @@ import type { AcpMcpLease } from './mcp-lease.ts'
 import { type AcpPermissionFeedback } from '../../domain/policy/permissions.ts'
 
 import type { LiveDiagnosticTrace } from '../../contract/live-diagnostic-trace.ts'
-import { AcpClientError } from '../../protocol/v1/errors.ts'
 import { startPromptTrace, watchPromptCancellation } from './prompt-lifecycle.ts'
 import { generatedContextBlock, type AcpPromptProjection } from '../text-block-boundary.ts'
 import { ACP_CONFIG_IDENTIFIER_MAX } from '../../contract/config-options.ts'
@@ -158,8 +157,6 @@ export interface AcpSessionRuntimeOptions extends PermissionHandlers {
   readonly onHostSettlementChanged?: () => void
   /** Invalidate the session's live capabilities if its negotiated peer disconnects while idle. */
   readonly onPeerDisconnected?: () => void
-  /** Reopen a confirmed-cancelled native session before its next bound prompt. */
-  readonly refreshSessionAfterCancelledPrompt?: (agentName: string | undefined) => boolean
   /** Grace period after `session/cancel` before the Agent process is closed. */
   readonly cancelGraceMs?: number
 }
@@ -227,26 +224,6 @@ export interface AcpPromptOptions extends DelegationObserver {
 
 const POLICY_FEEDBACK_MAX = 16
 
-/** Transient failure while refreshing an already-settled, cancelled session. */
-export class AcpSessionRefreshRetryError extends Error {
-  readonly code = 'ACP_SESSION_REFRESH_FAILED'
-
-  constructor(cause: unknown) {
-    super('The cancelled ACP session could not be refreshed before dispatch', { cause })
-    this.name = 'AcpSessionRefreshRetryError'
-  }
-}
-
-/** The runtime was explicitly closed while refreshing a cancelled session. */
-export class AcpSessionRefreshAbortedError extends Error {
-  readonly code = 'ACP_SESSION_REFRESH_ABORTED'
-
-  constructor(cause?: unknown) {
-    super('The cancelled ACP session refresh was cancelled before dispatch', { cause })
-    this.name = 'AcpSessionRefreshAbortedError'
-  }
-}
-
 /** A conforming Agent normally settles cancellation immediately; this only
  * bounds an Agent that ignores `session/cancel`. */
 const ACP_CANCEL_SETTLE_GRACE_MS = 5_000
@@ -277,10 +254,6 @@ export function waitForReconnect(signal: AbortSignal | undefined, delayMs: numbe
     signal?.addEventListener('abort', onAbort, { once: true })
     if (signal?.aborted === true) onAbort()
   })
-}
-
-function isTransientSessionRefreshFailure(error: unknown): boolean {
-  return error instanceof AcpClientError && (error.kind === 'crash' || error.kind === 'timeout')
 }
 
 /** One reusable ACP connection/session, lazily started on the first prompt. */
@@ -321,7 +294,6 @@ export class AcpSessionRuntime {
   /** Keep restore/new initialization behind process teardown. Lease shutdown is
    * allowed its own grace, but must not shorten the subprocess close ladder. */
   private closing: Promise<void> | undefined
-  private cancelledRefreshController: AbortController | undefined
   private launch: AcpRuntimeLaunch | undefined
   private preToolPolicyAtLaunch = false
   private replayHandler: ((notification: AcpSessionNotification) => void) | undefined
@@ -346,9 +318,6 @@ export class AcpSessionRuntime {
    * session/prompt request has actually been dispatched. */
   private promptClaimed = false
   private hostSettlementPendingValue = false
-  private refreshBeforeRestore = false
-  private refreshBindingSessionId: string | undefined
-  private lastRestoreRefreshedCancelledSessionValue = false
   private promptActive = false
   private activePromptOptions: Pick<AcpPromptOptions, 'onDelegationBlocked'> | undefined
   /** One map per active prompt. Tool call ids are only meaningful inside this
@@ -372,7 +341,6 @@ export class AcpSessionRuntime {
       !this.sessionId ||
       this.closing ||
       this.launchRestore ||
-      this.refreshBeforeRestore ||
       !this.connection?.isTransportAvailable ||
       this.connectionAbort?.signal.aborted ||
       this.connectionNeedsRefresh()
@@ -390,13 +358,6 @@ export class AcpSessionRuntime {
         'Failed to notify session controls of a command directory change',
       )
     }
-  }
-  /** Close a vendor process after a cancelled response and its local settlement
-   * complete, keeping the same-session refresh marker for the next user input.
-   * This is deliberately not a prompt retry. */
-  async retireCancelledSession(): Promise<void> {
-    if (!this.refreshBeforeRestore || this.refreshBindingSessionId === undefined) return
-    await this.close()
   }
   /** Delete an ACP session over an already-open idle connection when advertised by the peer. */
   async deleteBoundSessionIfAdvertised(
@@ -476,15 +437,6 @@ export class AcpSessionRuntime {
   get contextUsage(): AcpRuntimeContextUsage | undefined {
     return this.usageSnapshot
   }
-  get lastRestoreRefreshedCancelledSession(): boolean {
-    return this.lastRestoreRefreshedCancelledSessionValue
-  }
-  get cancelledSessionRefreshPending(): boolean {
-    return this.refreshBeforeRestore
-  }
-  get cancelledSessionRefreshBindingId(): string | undefined {
-    return this.refreshBindingSessionId
-  }
   /** Only a confirmed exit between settled turns can accept a deferred mode choice. */
   get idleNativeProcessExited(): boolean {
     return (
@@ -494,8 +446,7 @@ export class AcpSessionRuntime {
       !this.closing &&
       !this.launchRestore &&
       !this.isBusy &&
-      !this.hostSettlementPending &&
-      !this.cancelledSessionRefreshPending
+      !this.hostSettlementPending
     )
   }
   async readPeerAccount(signal: AbortSignal, authorize: () => void) {
@@ -512,8 +463,7 @@ export class AcpSessionRuntime {
       !this.starting &&
       !this.closing &&
       !this.hostSettlementPending &&
-      !this.launchRestore &&
-      !this.refreshBeforeRestore
+      !this.launchRestore
     if (!connection || !id || !idle()) return
     const result = await connection.accountStatus(signal, () => {
       authorize()
@@ -694,7 +644,7 @@ export class AcpSessionRuntime {
     beforeRestore?: () => void,
     onReplay?: ReplayObserver,
   ): Promise<'resumed' | 'loaded'> {
-    if (this.launchRestore || this.sessionId || this.promptClaimed || this.refreshBeforeRestore)
+    if (this.launchRestore || this.sessionId || this.promptClaimed)
       throw new Error('ACP launch restore needs an unbound runtime')
     this.launchRestore = { originalId: binding.agentSessionId, mayStartReplacement: false }
     const result = await this.restoreCold(binding, signal, onReplay, beforeRestore)
@@ -736,14 +686,8 @@ export class AcpSessionRuntime {
     onReplay?: ReplayObserver,
   ): Promise<'reused' | 'resumed' | 'loaded'> {
     if (this.launchRestore) throw new Error('ACP launch restore has not been committed')
-    this.lastRestoreRefreshedCancelledSessionValue = false
     if (this.forkReplayRead) await this.forkReplayRead.settled
     if (this.promptClaimed) throw new Error('ACP_PROMPT_ALREADY_ACTIVE')
-    if (this.refreshBeforeRestore) {
-      if (this.refreshBindingSessionId !== binding.agentSessionId)
-        throw new Error('ACP binding session id does not match the cancelled runtime session')
-      return await this.refreshCancelledSession(binding, signal, onReplay)
-    }
     if (this.closing !== undefined) await this.closing
     // A closed transport cannot own a reusable in-memory session, even if the
     // remote session id is still cached. Clear local state before deciding
@@ -757,62 +701,6 @@ export class AcpSessionRuntime {
       return 'reused'
     }
     return await this.restoreCold(binding, signal, onReplay)
-  }
-
-  private async waitForCancelledSessionSettlement(): Promise<void> {
-    if (this.promptClaimed) throw new AcpHostSettlementError('ACP_HOST_GENERATION_STILL_ACTIVE')
-    if (this.hasPendingHostCalls()) throw new AcpHostSettlementError('ACP_HOST_GENERATION_STILL_ACTIVE')
-    await this.flushHostFeedback()
-    if (this.promptClaimed || this.hasPendingHostCalls() || this.hasUncommittedHostFeedback())
-      throw new AcpHostSettlementError('ACP_HOST_GENERATION_STILL_ACTIVE')
-  }
-
-  private async refreshCancelledSession(
-    binding: AcpRuntimeBindingRef,
-    signal?: AbortSignal,
-    onReplay?: ReplayObserver,
-  ): Promise<'resumed' | 'loaded'> {
-    const refreshController = new AbortController()
-    this.cancelledRefreshController = refreshController
-    const refreshSignal =
-      signal === undefined ? refreshController.signal : AbortSignal.any([signal, refreshController.signal])
-    const retryDelaysMs = [100, 300] as const
-    try {
-      await this.waitForCancelledSessionSettlement()
-      if (refreshSignal.aborted) throw new AcpSessionRefreshAbortedError(refreshSignal.reason)
-      for (let attempt = 0; ; attempt += 1) {
-        if (refreshSignal.aborted) throw new AcpSessionRefreshAbortedError(refreshSignal.reason)
-        try {
-          await this.closeForCancelledRefresh(refreshController)
-          if (attempt > 0) onReplay?.reset?.()
-          const restored = await this.restoreCold(binding, refreshSignal, onReplay)
-          if (refreshSignal.aborted) throw new AcpSessionRefreshAbortedError(refreshSignal.reason)
-          this.refreshBeforeRestore = false
-          this.refreshBindingSessionId = undefined
-          this.lastRestoreRefreshedCancelledSessionValue = true
-          return restored
-        } catch (error) {
-          if (refreshSignal.aborted) throw new AcpSessionRefreshAbortedError(refreshSignal.reason ?? error)
-          if (!isTransientSessionRefreshFailure(error) || attempt >= retryDelaysMs.length) {
-            if (attempt >= retryDelaysMs.length && isTransientSessionRefreshFailure(error))
-              throw new AcpSessionRefreshRetryError(error)
-            throw error
-          }
-          try {
-            await waitForReconnect(refreshSignal, retryDelaysMs[attempt]!)
-          } catch (waitError) {
-            if (refreshSignal.aborted) throw new AcpSessionRefreshAbortedError(refreshSignal.reason ?? waitError)
-            throw waitError
-          }
-        }
-      }
-    } finally {
-      if (this.cancelledRefreshController === refreshController) this.cancelledRefreshController = undefined
-    }
-  }
-
-  private async closeForCancelledRefresh(owner: AbortController): Promise<void> {
-    await this.closeInternal(owner)
   }
 
   private async restoreCold(
@@ -832,7 +720,6 @@ export class AcpSessionRuntime {
     this.replayHandler = onReplay
     this.restoringSessionId = binding.agentSessionId
     const cursors = this.sessionForkCursors(binding.agentSessionId)
-    // A cancelled runtime may retain its last controls for passive display.
     // Only this load's response or same-session updates can confirm a switch.
     if (binding.requireFreshConfig) {
       this.configSnapshot = undefined
@@ -866,6 +753,7 @@ export class AcpSessionRuntime {
     } catch (error) {
       this.replayHandler = undefined
       this.restoringSessionId = undefined
+      onReplay?.reset?.()
       if (connection === this.connection && !this.closing)
         await connection.diagnoseRestore(error, binding.agentSessionId, this.options.cwd, signal)
       throw error
@@ -883,8 +771,7 @@ export class AcpSessionRuntime {
       this.closing ||
       this.launchRestore ||
       this.restoringSessionId ||
-      this.hostSettlementPending ||
-      this.refreshBeforeRestore
+      this.hostSettlementPending
     )
       throw new AcpForkPreDispatchError('ACP_FORK_PRECONDITION_FAILED')
     return this.readCodexForkReplay(sessionId, messageId, 'source', signal)
@@ -1231,14 +1118,6 @@ export class AcpSessionRuntime {
         )
         promptAbort.abort(new Error('ACP prompt lifetime ended'))
         let drainError: unknown
-        if (
-          remoteTurnMayHaveStarted &&
-          promptResponse?.stopReason === 'cancelled' &&
-          this.options.refreshSessionAfterCancelledPrompt?.(connection.agentInfo?.name)
-        ) {
-          this.refreshBeforeRestore = true
-          this.refreshBindingSessionId = sessionId
-        }
         if (this.mcpLease?.drainPrompt !== undefined) {
           try {
             await this.mcpLease.drainPrompt()
@@ -1353,14 +1232,8 @@ export class AcpSessionRuntime {
 
   /** Cancel initialization and await acquired resources and late setup cleanup before reuse. */
   close(): Promise<void> {
-    return this.closeInternal()
-  }
-
-  private closeInternal(refreshOwner?: AbortController): Promise<void> {
     this.sessionCreation?.updates.clear()
     this.sessionCreation = undefined
-    if (this.cancelledRefreshController !== undefined && this.cancelledRefreshController !== refreshOwner)
-      this.cancelledRefreshController.abort(new Error('ACP session runtime closed during cancelled-session refresh'))
     if (this.closing !== undefined) return this.closing
 
     // Capture one generation before signalling it. A concurrent restore waits
@@ -1446,16 +1319,10 @@ export class AcpSessionRuntime {
       this.mcpLease = undefined
       this.sessionId = undefined
       this.launch = undefined
-      // A confirmed cancelled response keeps the same durable ACP binding for
-      // the next explicit user action. Preserve its last-known controls while
-      // the process is retired so a passive UI refresh can still render them;
-      // the next prompt/control write must restore the binding before use.
-      if (!this.refreshBeforeRestore) {
-        this.configSnapshot = undefined
-        this.currentMode = undefined
-        this.modeSnapshot = undefined
-        this.usageSnapshot = undefined
-      }
+      this.configSnapshot = undefined
+      this.currentMode = undefined
+      this.modeSnapshot = undefined
+      this.usageSnapshot = undefined
     }
     if (this.connectionAbort === connectionAbort) this.connectionAbort = undefined
 

@@ -205,7 +205,7 @@ export class ProfileRecovery {
 
   async restoreBinding(
     sessionId: string,
-    runtime: Pick<AcpProfileRuntime, 'restore' | 'lastRestoreRefreshedCancelledSession'>,
+    runtime: Pick<AcpProfileRuntime, 'restore'>,
     binding: AcpBindingData,
     signal: AbortSignal | undefined,
     verification?: Pick<AcpRuntimeBindingRef, 'requireFreshConfig'>,
@@ -219,21 +219,16 @@ export class ProfileRecovery {
     )
     if (method === 'loaded' && !signal?.aborted) await plans.commit(this.warn, runtime)
     if (method === 'reused' && verification !== undefined) return method
-    try {
-      await this.sidecar?.append(SessionId(sessionId), {
-        kind: 'replay-assessment',
-        data: {
-          status: 'not-compared',
-          method,
-          detail: `ACP session ${method} (${String(plans.updates)} staged updates, ${String(plans.chars)} text characters)`,
-          acpSessionId: binding.agentSessionId,
-          generation: binding.generation,
-        },
-      })
-    } catch (error) {
-      // Audit storage cannot invalidate an already confirmed cancelled-session refresh.
-      if (!runtime.lastRestoreRefreshedCancelledSession) throw error
-    }
+    await this.sidecar?.append(SessionId(sessionId), {
+      kind: 'replay-assessment',
+      data: {
+        status: 'not-compared',
+        method,
+        detail: `ACP session ${method} (${String(plans.updates)} staged updates, ${String(plans.chars)} text characters)`,
+        acpSessionId: binding.agentSessionId,
+        generation: binding.generation,
+      },
+    })
     return method
   }
 

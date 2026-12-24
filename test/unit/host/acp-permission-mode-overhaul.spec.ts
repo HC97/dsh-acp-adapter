@@ -1158,7 +1158,6 @@ describe('ACP permission & mode overhaul', () => {
       handoffPending: () => false,
       bindingCompatible: async () => true,
       recovery: async () => undefined,
-      restoreCancelledRuntime: async () => undefined,
       persistSnapshot: async () => undefined,
       changed: () => undefined,
     })

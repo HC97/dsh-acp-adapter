@@ -156,7 +156,7 @@ export class ProfileModelCatalog {
 
   supportsNamedModelSwitch(provider: string): boolean {
     const result = this.probeSnapshot(provider)?.result
-    return result?.kind === 'ok' && supportsNamedModelSwitch(result, this.readConfig())
+    return result?.kind === 'ok' && supportsNamedModelSwitch(result)
   }
 
   invalidateProbe(routeId: string): void {

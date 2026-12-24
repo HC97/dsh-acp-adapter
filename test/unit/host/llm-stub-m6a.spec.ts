@@ -8,7 +8,7 @@ import {
   reasoningInfoFromConfigOptions,
 } from '../../../src/host/composition/llm-stub.ts'
 import type { LlmModelInfo } from '@deepseek-ai/dsh-llm'
-import { supportsAgentManagedModels } from '../../../src/agents/compatibility.ts'
+import { sameSwitchableAgent } from '../../../src/agents/compatibility.ts'
 import { acpConfigOptionsSnapshot } from '../../../src/domain/session/acp-config-options.ts'
 import { ACP_CURRENT_CONFIG_MODEL_ID, acpDeclaredModelRoute } from '../../../src/contract/model-selection.ts'
 
@@ -183,7 +183,8 @@ describe('ACP model display labels', () => {
   it.each([
     ['OpenCode', true, 'one', true],
     ['codebuddy-code', true, 'one', true],
-    ['replacement', true, 'one', false],
+    ['replacement', true, 'one', true],
+    [' ', true, 'one', false],
     ['OpenCode', false, 'one', false],
     ['OpenCode', true, 'missing', false],
   ] as const)(
@@ -228,18 +229,31 @@ describe('ACP model display labels', () => {
     })
   })
 
-  it('recognizes the anonymous CodeBuddy CLI by its launch, while a conflicting peer identity takes precedence', () => {
-    const direct = { command: '/opt/bin/codebuddy', args: ['--acp'] }
-    const registry = {
-      command: 'npx.cmd',
-      args: ['-y', '@tencent-ai/codebuddy-code@2.184.0', '--acp'],
-      runtime: 'codebuddy' as const,
+  it('requires a consistent peer and an unambiguous live model control', () => {
+    expect(sameSwitchableAgent(undefined, undefined)).toBe(false)
+    expect(sameSwitchableAgent('a', 'A')).toBe(false)
+    expect(sameSwitchableAgent('sample-acp', 'sample-acp')).toBe(true)
+    const option = {
+      id: 'engine',
+      name: 'Model',
+      type: 'select' as const,
+      category: 'model',
+      currentValue: 'a',
+      options: [{ name: 'A', value: 'a' }],
     }
-    expect(supportsAgentManagedModels(undefined, direct)).toBe(true)
-    expect(supportsAgentManagedModels(undefined, registry)).toBe(true)
-    expect(supportsAgentManagedModels('another-agent', direct)).toBe(false)
-    expect(supportsAgentManagedModels(undefined, { ...registry, args: ['-y', 'another-package', '--acp'] })).toBe(false)
-    expect(supportsAgentManagedModels(undefined, { ...registry, command: 'arbitrary-wrapper' })).toBe(false)
+    for (const configOptions of [
+      [option, option],
+      [option, { ...option, id: 'two' }],
+      [{ ...option, options: [...option.options, ...option.options] }],
+    ]) {
+      expect(
+        supportsNamedModelSwitch({
+          agentInfo: { name: 'test', version: '1' },
+          agentCapabilities: { loadSession: true },
+          configOptions,
+        }),
+      ).toBe(false)
+    }
   })
 })
 

@@ -19,7 +19,7 @@ import type * as acp from '@agentclientprotocol/sdk'
 import { acpProbeConfigKey, acpProbeFresh } from '../../domain/session/agent-config.ts'
 import type { AcpStubAgentConfig } from '../../domain/session/agent-config.ts'
 import { effectiveRuntimeOf, retiredAgentReason } from '../../contract/agent-config.ts'
-import { modelProbeOptions, supportsAgentManagedModels } from '../../agents/compatibility.ts'
+import { modelProbeOptions, hasPeerIdentity } from '../../agents/compatibility.ts'
 import { acpConfigOptionsSnapshot } from '../../domain/session/acp-config-options.ts'
 import { acpCanonicalHash16 } from '../../persistence/sidecar.ts'
 import { AcpClientConnection } from '../../protocol/v1/connection.ts'
@@ -38,6 +38,7 @@ import {
   ACP_CURRENT_CONFIG_MODEL_ID,
   acpDeclaredModelRoute,
   acpModelConfigOption,
+  confirmedModelControl,
   acpModelSelection,
   isAcpAgentManagedModel,
 } from '../../contract/model-selection.ts'
@@ -180,8 +181,7 @@ export function probeModels(provider: string, configOptions: AcpProbeResult['con
   const seen = new Set<string>()
   const models: LlmModelInfo[] = []
   for (const entry of option?.options ?? []) {
-    // SessionConfigSelectOptions is a flat option list OR a group list; devin's
-    // 40-variant catalog arrives grouped. Flatten without assuming either.
+    // ACP supports both flat and grouped choices.
     const options = 'options' in entry ? entry.options : [entry]
     for (const item of options) {
       // LlmRuntime.listModels rejects duplicates with INVALID_CATALOG, which
@@ -206,18 +206,11 @@ export function supportsNamedModelSwitch(
     Extract<AcpProbeCacheEntry['result'], { kind: 'ok' }>,
     'agentInfo' | 'agentCapabilities' | 'configOptions'
   >,
-  profile?: AcpStubAgentConfig,
 ): boolean {
-  const option = acpModelConfigOption(result.configOptions)
   return (
     result.agentCapabilities?.loadSession === true &&
-    supportsAgentManagedModels(result.agentInfo?.name, profile) &&
-    option !== undefined &&
-    option.options.some((entry) =>
-      'options' in entry
-        ? entry.options.some((item) => item.value === option.currentValue)
-        : entry.value === option.currentValue,
-    )
+    hasPeerIdentity(result.agentInfo?.name) &&
+    confirmedModelControl(result.configOptions) !== undefined
   )
 }
 

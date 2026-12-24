@@ -50,8 +50,6 @@ export interface AcpProfileRuntime {
   ): Promise<'resumed' | 'loaded'>
   commitLaunchRestore?(): void
   closeForReplacement?(): Promise<void>
-  /** Retire a cancelled vendor process after its response and local settlement complete. */
-  retireCancelledSession?(): Promise<void>
   readonly acpSessionId?: string | undefined
   readonly nativeCommands?: AcpSessionRuntime['nativeCommands']
   readonly agentInfo?: acp.Implementation | null | undefined
@@ -68,10 +66,7 @@ export interface AcpProfileRuntime {
   readonly historyForkPoint?: AcpHistoryForkPoint | undefined
   readCodexForkPrefix?: AcpSessionRuntime['readCodexForkPrefix']
   isHistoryForkPointAvailable?(point: AcpHistoryForkPoint): boolean
-  readonly lastRestoreRefreshedCancelledSession?: boolean | undefined
-  readonly cancelledSessionRefreshPending?: boolean | undefined
   readonly idleNativeProcessExited?: boolean
-  readonly cancelledSessionRefreshBindingId?: string | undefined
   readPeerAccount?: AcpSessionRuntime['readPeerAccount']
   readonly isBusy?: boolean
   readonly diagnosticWaitStage?: AcpSessionRuntime['diagnosticWaitStage']

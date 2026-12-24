@@ -319,8 +319,7 @@ it('discards partial replay when load crashes and the next attempt succeeds', as
   const argv = [process.execPath, '-e', script]
   let attempt = 0
   const runtime = new AcpSessionRuntime({
-    profileId: 'codebuddy',
-    refreshSessionAfterCancelledPrompt: () => true,
+    profileId: 'test-acp',
     enableSessionEvents: true,
     enablePlanUpdates: true,
     cwd,
@@ -335,8 +334,11 @@ it('discards partial replay when load crashes and the next attempt succeeds', as
   try {
     await runtime.start()
     expect(await runtime.prompt([], () => {})).toMatchObject({ stopReason: 'cancelled' })
-    const binding = { agentSessionId: 'saved', profileId: 'codebuddy' }
+    const binding = { agentSessionId: 'saved', profileId: 'test-acp' }
     const replay = stagePlanReplay('dsh', binding, sidecar, { planReplayAnchor: () => 'one' })
+    await runtime.close()
+    await expect(runtime.restore(binding, undefined, replay.observe)).rejects.toThrow()
+    await runtime.close()
     const method = await runtime.restore(binding, undefined, replay.observe)
     expect(method).toBe('loaded')
     expect(attempt).toBe(3)

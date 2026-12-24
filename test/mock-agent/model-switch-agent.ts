@@ -9,8 +9,7 @@ import { waitForFileGate } from './file-gate.ts'
 const directory = process.env.MOCK_SWITCH_DIRECTORY!
 const statePath = (id: string) => join(directory, id + '.json')
 type State = { model: string; history: string[] }
-const splitImageSupport = process.env.OPENCODE_CONFIG_CONTENT !== undefined
-const modelIds = splitImageSupport ? ['fixture/text', 'fixture/vision'] : ['a', 'b']
+const modelIds = ['a', 'b']
 const send = (message: object) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
 const save = (id: string, state: State) => writeFileSync(statePath(id), JSON.stringify(state))
 const options = (model: string, id = 'model') => [
@@ -71,9 +70,9 @@ input.on('line', async (line) => {
         version: '1',
       },
       agentCapabilities: {
-        loadSession: fault !== 'no-cold-restore',
+        loadSession: fault !== 'no-cold-restore' && process.env.MOCK_SWITCH_LOAD !== 'no',
         ...(fault === 'host-matrix' ? { mcpCapabilities: { http: true } } : {}),
-        ...(splitImageSupport ? { promptCapabilities: { image: true } } : {}),
+        promptCapabilities: { image: process.env.MOCK_SWITCH_IMAGE === 'yes' },
       },
     })
   const session: string = method === 'session/new' ? randomUUID() : params?.sessionId
@@ -118,6 +117,9 @@ input.on('line', async (line) => {
       if (fault === 'disconnect-before') process.exit(0)
       state.model = target
       save(session, state)
+      if (fault === 'ambiguous-receipt')
+        return result({ configOptions: [...options(target), ...options(target, 'alternative')] })
+      if (fault === 'renamed-receipt') return result({ configOptions: options(target, 'changed') })
       if (fault === 'disconnect-after') process.exit(0)
       if (fault === 'hold-ack') {
         log({ applied: target })
