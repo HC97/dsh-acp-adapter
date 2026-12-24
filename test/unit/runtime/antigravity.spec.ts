@@ -64,6 +64,8 @@ describe('antigravity MCP adapter and schema parsing', () => {
         { ...question, name: 'dshteam_123_unknown' },
         { ...question, kind: 'execute' },
         { ...question, _meta: { mcp: null } },
+        { ...question, _meta: { 'example.test/toolName': 'other' } },
+        { ...question, _meta: { foreign: {} } },
         { ...question, _meta: { serverName: 'dshteam_123', toolName: 'unknown' } },
         { ...question, rawInput: { command: 'printf nope' } },
         { ...question, toolCallId: 'interaction_bad' },

@@ -36,20 +36,9 @@ export function isAntigravityInteractionCall(value: unknown): boolean {
   const meta = call._meta
   if (meta != null) {
     if (typeof meta !== 'object' || Array.isArray(meta)) return false
-    const metadata = meta as Record<string, unknown>
-    if (
-      [
-        'mcp',
-        'is_mcp_tool_call',
-        'server',
-        'serverName',
-        'tool',
-        'toolName',
-        'claudeCode',
-        'cognition.ai/toolName',
-      ].some((key) => key in metadata)
-    )
-      return false
+    // This private interaction shape carries no tool metadata. Unknown
+    // envelopes remain ordinary ACP calls, irrespective of their namespace.
+    if (Reflect.ownKeys(meta).length !== 0) return false
   }
   return !['server', 'serverName', 'tool', 'toolName', 'mcp', 'is_mcp_tool_call'].some((key) => key in call)
 }

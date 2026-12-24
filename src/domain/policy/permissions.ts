@@ -48,7 +48,7 @@ const ACP_PERMISSION_ID_MAX_BYTES = 512
 export interface AcpPermissionAuditRecord {
   readonly kind: typeof ACP_PERMISSION_AUDIT_KIND
   readonly time: number
-  readonly data: Exclude<AcpPermissionAuditData, { phase: 'bridge' | 'pre-tool' | 'codebuddy-review' }>
+  readonly data: Exclude<AcpPermissionAuditData, { phase: 'bridge' | 'pre-tool' }>
 }
 export interface AcpPermissionAuditChannel {
   append(record: AcpPermissionAuditRecord): Promise<void>

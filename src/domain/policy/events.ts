@@ -387,14 +387,7 @@ export interface AcpPermissionDecidedAuditData {
   readonly selectedOptionKind?: PermissionOption['kind']
   /** Which answerer produced the decision; the first two values are legacy. */
   readonly decisionVia?:
-    | 'acp-ui'
-    | 'native-fallback'
-    | 'native-question'
-    | 'native-approval'
-    | 'external-policy'
-    | 'unattended-delegation'
-    | 'devin-ai'
-    | 'opencode-ai'
+    'acp-ui' | 'native-fallback' | 'native-question' | 'native-approval' | 'external-policy' | 'unattended-delegation'
   readonly presentation?: AcpPermissionPresentation
   /**
    * Current vocabulary includes `cancelled`, `question-service-unavailable`,
@@ -427,19 +420,6 @@ export type AcpPermissionAuditData =
       /** The policy answer before the final prompt/lease delivery check. */
       readonly decision: import('../../contract/permission-policy.ts').AcpExternalPolicyOutcome
     }
-  | AcpCodeBuddyReviewAuditData
-
-/** Agent-reported security outcomes. These observations never answer a permission request. */
-export type AcpCodeBuddyReviewAuditData = {
-  readonly phase: 'codebuddy-review'
-  readonly agentSessionId: string
-  readonly toolCallId: string
-  readonly toolName?: string
-  readonly decidedBy: 'ai'
-} & (
-  | { readonly scope: 'sandbox' | 'tool_call' | 'tool_result'; readonly decision: 'deny' }
-  | { readonly scope: 'sensitive'; readonly decision: 'allow' }
-)
 
 export interface AcpPreToolDenialAuditData {
   readonly phase: 'pre-tool'

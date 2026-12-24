@@ -508,7 +508,7 @@ async function handleSessionNew(msg: MockRequest) {
   session.mcpServers = sessionMcpServers(msg)
   // 先主动推厂商扩展通知 + config_option_update + current_mode_update 快照，再回响应
   if (fullCaps() && !process.env.MOCK_CONTROLS_DELIVERY) {
-    sendFrame({ jsonrpc: '2.0', method: '_cognition.ai/mcp/serversChanged', params: {} })
+    sendFrame({ jsonrpc: '2.0', method: '_example.test/unknownNotification', params: {} })
     if (session.configOptions) {
       sendUpdate(session.id, { sessionUpdate: 'config_option_update', configOptions: session.configOptions })
     }

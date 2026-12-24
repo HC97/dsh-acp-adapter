@@ -101,8 +101,6 @@ export const acpSettingsSchema: ((value: unknown) => AcpSettings) & { toJSON(): 
     if (value === undefined) value = {}
     if (!isPlainObject(value))
       throw new TypeError('dsh-acp settings: the section must be an object with an "agents" map')
-    // Legacy keys (handoffHistoryTool, aiApproval, devinReviewModel, reviewSelection, highRiskAction,
-    // delegationInteraction, followParentMode, expandAgentSettings) are silently ignored for backward compatibility.
     const createAgentSessionTool = value['createAgentSessionTool']
     if (createAgentSessionTool !== undefined && typeof createAgentSessionTool !== 'boolean')
       throw new TypeError('dsh-acp settings: "createAgentSessionTool" must be a boolean')

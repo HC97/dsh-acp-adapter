@@ -11,16 +11,7 @@ export interface AcpPermissionCheck {
     | 'worktree-unsupported'
   readonly toolName?: string
   readonly identitySource?:
-    | 'codex-input'
-    | 'mcp-input'
-    | 'codebuddy-deferred-input'
-    | 'name'
-    | 'qualified-title'
-    | 'claude-meta'
-    | 'devin-meta'
-    | 'devin-title'
-    | 'antigravity-meta'
-    | 'antigravity-title'
+    'codex-input' | 'mcp-input' | 'name' | 'qualified-title' | 'antigravity-meta' | 'antigravity-title'
   readonly structuredIdentityPresent?: boolean
   readonly titleMatchesCurrentTool?: boolean
 }

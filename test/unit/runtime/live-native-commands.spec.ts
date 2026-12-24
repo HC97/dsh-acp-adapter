@@ -10,13 +10,8 @@ import { sharedTestSubprocess } from '../../fixtures/subprocess-seam-testing.ts'
 // sessions through the adapter runtime. No model prompt is needed for a catalog.
 const provider = process.env.DSH_NATIVE_COMMAND_AGENT
 const peers: Record<string, readonly [string, ...string[]]> = {
-  devin: ['devin', 'acp'],
-  codebuddy: ['codebuddy', '--acp'],
   codex: ['codex-acp'],
-  claude: ['claude-agent-acp'],
   antigravity: ['agy', 'acp'],
-  opencode: ['opencode', 'acp'],
-  copilot: ['copilot', '--acp', '--stdio'],
 }
 it.skipIf(!provider)(
   'reads the selected real Agent command directory from its own connection',
@@ -45,21 +40,14 @@ it.skipIf(!provider)(
     try {
       await runtime.initialize(AbortSignal.timeout(45_000))
       const version = runtime.agentInfo?.version
-      let creationFailed = false
-      try {
-        await runtime.start(AbortSignal.timeout(45_000))
-      } catch (error) {
-        if (provider !== 'copilot' || !String(error).includes('session/new')) throw error
-        creationFailed = true
-      }
-      if (creationFailed) expect(runtime.nativeCommands).toBeUndefined()
-      else await vi.waitFor(() => expect(runtime.nativeCommands?.commands.length).toBeGreaterThan(0), { timeout: 8000 })
+      await runtime.start(AbortSignal.timeout(45_000))
+      await vi.waitFor(() => expect(runtime.nativeCommands?.commands.length).toBeGreaterThan(0), { timeout: 8000 })
       const commands = runtime.nativeCommands?.commands ?? []
       expect(new Set(commands.map((item) => item.name)).size).toBe(commands.length)
       const receipt = {
         provider,
         version,
-        created: !creationFailed,
+        created: true,
         count: commands.length,
         argumentHints: commands.filter((item) => item.inputHint).length,
         sha256: createHash('sha256').update(JSON.stringify(commands)).digest('hex'),

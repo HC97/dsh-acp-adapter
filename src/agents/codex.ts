@@ -65,8 +65,7 @@ export function codexElicitationTool(
   const tool =
     envelope !== undefined ? (envelope.conflict ? undefined : envelope.tool) : codexMcpInput(call, serverName)?.tool
   if (!tool || isOuterRouterNameConflicting(call.name, tool, serverName, knownTools)) return undefined
-  if (call._meta?.claudeCode != null || call._meta?.['cognition.ai/toolName'] != null || call._meta?.mcp != null)
-    return undefined
+  if (call._meta && Object.keys(call._meta).some((key) => key !== 'is_mcp_tool_call')) return undefined
   return tool
 }
 

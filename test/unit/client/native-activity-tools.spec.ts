@@ -144,13 +144,22 @@ describe('ACP presentation normalization into native tool blocks', () => {
     for (const props of slots) expect(props.useDisclosure()).toBe(disclosure)
   })
 
+  it.each(['bash', 'pwsh'])('preserves exit-like %s output without fabricating status', (command) => {
+    const block = normalize({
+      toolKind: 'execute',
+      rawInput: { command },
+      content: [{ type: 'content', content: { type: 'text', text: 'Exited with code 77' } }],
+    })
+    expect(JSON.stringify(block)).toContain('Exited with code 77')
+    expect(JSON.stringify(block)).not.toContain('[exit code: 77]')
+  })
   it.each(['completed-missing', 'failed-missing', 'running-missing', 'completed-empty', 'completed-output'])(
     'keeps the missing-output notice outside tool data for %s',
     (scenario) => {
       const detail = {
         toolKind: 'execute',
         rawInput: { command: 'run command' },
-        content: [{ type: 'content', content: { type: 'text', text: 'Exited with code 17' } }],
+        exitCode: 17,
         ...(scenario === 'completed-empty'
           ? { rawOutput: '' }
           : scenario === 'completed-output'
@@ -788,19 +797,17 @@ describe('ACP presentation normalization into native tool blocks', () => {
       call: { name: 'MCP · github · bash', argsRaw: '{"command":"ls"}' },
     })
 
-    // 5. Streaming titles (`DeferExecuteTool` + `"MCP Tool ..."` and `"Calling X from <server>"`)
-    const deferStreamingDetail = { toolKind: 'execute', toolName: 'DeferExecuteTool' }
-    const deferStreamingRow: AcpActivityView = {
-      ...row,
-      status: 'running',
-      presentation: 'MCP Tool cua_run_code',
-      rawDetail: JSON.stringify(deferStreamingDetail),
+    // An opaque router name cannot redirect a generic tool by its title.
+    for (const toolName of ['DeferExecuteTool', 'OtherRouter']) {
+      const detail = { toolKind: 'other', toolName }
+      const streaming = {
+        ...row,
+        status: 'running' as const,
+        presentation: 'Calling cua_run_code from dsh',
+        rawDetail: JSON.stringify(detail),
+      }
+      expect(nativeActivityToolBlock(streaming)).toMatchObject({ phase: 'start', name: toolName })
     }
-    expect(terminalDetail(deferStreamingRow, deferStreamingDetail)).toBeUndefined()
-    expect(nativeActivityToolBlock(deferStreamingRow)).toMatchObject({
-      phase: 'start',
-      name: 'cua_run_code',
-    })
 
     const callingHostDetail = { toolKind: 'execute', toolName: 'use_mcp_tool' }
     const callingHostRow: AcpActivityView = {

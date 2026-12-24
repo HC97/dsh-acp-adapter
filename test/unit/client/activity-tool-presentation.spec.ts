@@ -197,7 +197,7 @@ describe('native mixed ACP tool presentation', () => {
             {
               toolKind: 'execute',
               rawInput: { command: 'command' },
-              content: [{ type: 'content', content: { type: 'text', text: 'Exited with code 17' } }],
+              exitCode: 17,
               ...(output === undefined ? {} : { rawOutput: output }),
             },
             { status: 'failed' },
@@ -243,7 +243,8 @@ describe('native mixed ACP tool presentation', () => {
       withDetail({
         toolKind: 'execute',
         rawInput: { command: 'export report' },
-        content: [...content, { type: 'content', content: { type: 'text', text: 'Exited with code 0' } }],
+        content,
+        exitCode: 0,
       }),
       undefined,
       undefined,

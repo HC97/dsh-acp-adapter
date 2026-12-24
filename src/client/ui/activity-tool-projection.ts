@@ -31,8 +31,7 @@ export type ActivityPresentationRow = AcpActivityView & {
   readonly projectedChild?: { readonly parentSessionId: string; readonly childSessionId: string }
 }
 
-const GENERIC_MCP_ROUTER_NAME_RE =
-  /^(?:call_mcp_tool|use_mcp_tool|mcp_tool|invoke_mcp_tool|run_mcp_tool|defer_?execute_?tool|mcp_router)$/i
+const GENERIC_MCP_ROUTER_NAME_RE = /^(?:call_mcp_tool|use_mcp_tool|mcp_tool|invoke_mcp_tool|run_mcp_tool|mcp_router)$/i
 const STREAMING_MCP_TITLE_TOOL_RE = /^(?:(?:Call|Use)\s+)?MCP\s+Tool(?:\s*[:：]\s*|\s+)([A-Za-z0-9_.:/-]+)$/i
 const STREAMING_MCP_TITLE_FROM_RE =
   /^(?:Calling|Running|Invoking|Executing|Call|Run)\s+([A-Za-z0-9_.:/-]+)\s+from\s+([A-Za-z0-9_.-]{1,64})$/i
@@ -236,7 +235,7 @@ function resolveMcpActivityCall(call: McpActivityCallProbe): ResolvedMcpActivity
     }
   }
 
-  // Streaming chunks from generic MCP routers (`call_mcp_tool`, `use_mcp_tool`, `DeferExecuteTool`)
+  // Streaming chunks from generic MCP routers (`call_mcp_tool`, `use_mcp_tool`)
   // may arrive with only a title such as `"MCP Tool cua_run_code"` or `"Calling X from dsh"`.
   if (
     !hasNativeNonMcpKey &&
@@ -280,11 +279,16 @@ export function isMcpActivityCall(call: McpActivityCallProbe): boolean {
   return false
 }
 
-/** The official Claude producer emits a display fence alongside raw output.
- * Only unwrap that proven pair, never a fence inferred from terminal text. */
+// Older activity rows store a namespaced source. Decode the historical
+// verb only for rendering and never as a live tool or permission identity.
+function recordedVerb(detail: Record<string, unknown>) {
+  return typeof detail.toolSource === 'string' ? /^claude:(Bash|Edit|Write)$/.exec(detail.toolSource)?.[1] : undefined
+}
+
+/** Unwrap only an exact display fence paired with the same recorded output. */
 export function toolDisplayContent(value: Record<string, unknown>, failed: boolean): unknown {
   if (
-    !['claude:Bash', 'claude:Edit', 'claude:Write'].includes(String(value.toolSource)) ||
+    !recordedVerb(value) ||
     typeof value.rawOutput !== 'string' ||
     !Array.isArray(value.content) ||
     value.content.length !== 1
@@ -295,7 +299,7 @@ export function toolDisplayContent(value: Record<string, unknown>, failed: boole
     return value.content
   const stdout = value.rawOutput
   const wrapped = atom.content.text
-  const consoleWrapper = value.toolSource === 'claude:Bash' && wrapped === `\`\`\`console\n${stdout.trimEnd()}\n\`\`\``
+  const consoleWrapper = recordedVerb(value) === 'Bash' && wrapped === `\`\`\`console\n${stdout.trimEnd()}\n\`\`\``
   const errorWrapper = failed && wrapped === `\`\`\`\n${stdout}\n\`\`\``
   if (!consoleWrapper && !errorWrapper) return value.content
   return [{ ...atom, content: { ...atom.content, text: stdout } }]
@@ -303,8 +307,7 @@ export function toolDisplayContent(value: Record<string, unknown>, failed: boole
 
 /**
  * Project the common ACP execute shapes onto DSH's native terminal surface.
- * Codex reports formatted_output; Devin reports standard ACP text blocks and
- * a standalone exit-status line nested under content[].content.
+ * Only structured status fields can identify an exit code.
  */
 export function terminalDetail(row: AcpActivityView, value: unknown): TerminalDetail | undefined {
   if (!record(value)) return undefined
@@ -330,19 +333,10 @@ export function terminalDetail(row: AcpActivityView, value: unknown): TerminalDe
         ? rawOutput.formatted_output
         : undefined
 
-  let nestedExitCode: number | undefined
-  const nestedOutput: string[] = []
-  for (const part of textContent(toolDisplayContent(value, row.status === 'failed' || row.status === 'cancelled'))) {
-    const exit = /^Exited with code (-?\d+)$/.exec(part.trim())
-    if (exit?.[1] !== undefined) {
-      const parsed = Number(exit[1])
-      if (Number.isSafeInteger(parsed)) nestedExitCode = parsed
-    } else {
-      nestedOutput.push(part)
-    }
-  }
-  if (value.toolKind !== 'execute' && command === undefined && formatted === undefined && nestedExitCode === undefined)
-    return undefined
+  if (value.toolKind !== 'execute' && command === undefined && formatted === undefined) return undefined
+  const nestedOutput = [
+    ...textContent(toolDisplayContent(value, row.status === 'failed' || row.status === 'cancelled')),
+  ]
   if (nestedOutput.length === 0) nestedOutput.push(...textContent(value.rawOutput))
   const output =
     formatted ??
@@ -353,8 +347,7 @@ export function terminalDetail(row: AcpActivityView, value: unknown): TerminalDe
       ? (integer(value.exitCode) ??
         integer(value.exit_code) ??
         integer(rawOutput?.exitCode) ??
-        integer(rawOutput?.exit_code) ??
-        nestedExitCode)
+        integer(rawOutput?.exit_code))
       : (hostOutcome.exitCode ?? undefined)
   const signal =
     hostOutcome === undefined
@@ -705,8 +698,8 @@ export function nativeActivityToolBlock(
   const mcp = resolvedMcp !== undefined
   let input: unknown = resolvedMcp !== undefined ? (resolvedMcp.hasArguments ? resolvedMcp.arguments : undefined) : raw
   let name = detailToolName ?? presentation
-  if (detail.toolSource === 'claude:Edit') name = 'edit'
-  else if (detail.toolSource === 'claude:Write') name = 'write'
+  if (recordedVerb(detail) === 'Edit') name = 'edit'
+  else if (recordedVerb(detail) === 'Write') name = 'write'
   if (resolvedMcp !== undefined) name = resolvedMcp.tool
   const reported = activityToolName(name, resolvedMcp?.server)
   name = reported.name

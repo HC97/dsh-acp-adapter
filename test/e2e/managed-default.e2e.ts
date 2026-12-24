@@ -18,7 +18,7 @@ async function registerProfile(host: AdapterWorld) {
         name: 'Default fixture',
         command: process.execPath,
         args: [join(root, 'test/mock-agent/mock-agent.ts')],
-        env: { HOME: host.workspaceCwd, MOCK_AGENT_NAME: 'OpenCode', MOCK_SCENARIO: 'regression' },
+        env: { HOME: host.workspaceCwd, MOCK_AGENT_NAME: 'Example Agent', MOCK_SCENARIO: 'regression' },
       },
     },
   })

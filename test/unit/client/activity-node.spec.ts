@@ -907,13 +907,13 @@ describe('ACP activity conversation node', () => {
     expect(rendered).not.toContain('formatted_output')
   })
 
-  it('projects the captured Devin nested exit text as terminal status, not JSON output', () => {
+  it('preserves exit-like text as ordinary content', () => {
     const element = activityRowElement({
       row: {
         dshSessionId: 'dsh-1',
         ownerDshSessionId: 'dsh-1',
         promptAnchorMessageId: 'user-3',
-        activityId: 'tool-devin-terminal',
+        activityId: 'tool-output',
         activitySeq: 1,
         revisionSeq: 4,
         time: 4,
@@ -928,12 +928,8 @@ describe('ACP activity conversation node', () => {
       open: true,
     })
     const rendered = JSON.stringify(element)
-    expect(rendered).toContain('"command":"Ran printf"')
-    expect(rendered).toContain('"exitCode":0')
-    expect(rendered).toContain('"running":false')
-    expect(rendered).not.toContain('Exited with code 0')
-    expect(rendered).not.toContain('"type":"text"')
-    expect(rendered).toContain('"noOutput":"activity.terminal.outputNotProvided"')
+    expect(rendered).not.toContain('"exitCode":0')
+    expect(rendered).toContain('Exited with code 0')
   })
 
   it.each([
