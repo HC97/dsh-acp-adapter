@@ -46,10 +46,7 @@ function loopbackEnvironment(env: Record<string, string>, hosts: readonly string
 export async function prepareAgentLaunch(
   runtime: AcpAgentId | undefined,
   config: AcpStubAgentConfig,
-  hook?: Pick<
-    Parameters<typeof prepareAgyPreToolUseLaunch>[0],
-    'cwd' | 'enabled' | 'onPreToolUse' | 'resolveExecutable'
-  >,
+  hook?: Pick<Parameters<typeof prepareAgyPreToolUseLaunch>[0], 'enabled' | 'onPreToolUse' | 'resolveExecutable'>,
   host?: { subprocess: SubprocessSeam; signal: AbortSignal },
 ): Promise<AcpRuntimeLaunch> {
   let env = await acpLaunchEnvironment({ config })

@@ -69,9 +69,9 @@ function service(extra: Partial<AcpRemoteServiceDeps> = {}) {
 }
 
 describe('AcpRemoteService current public surface', () => {
-  it('discovers the verified local OpenCode profile without rebinding generic profiles or exposing credentials', async () => {
+  it('uses the configured PATH and cached handshake version for a generic profile', async () => {
     const searchEnv = { PATH: '/tools/work', PATHEXT: '.EXE' }
-    const config = { name: 'Work', command: 'opencode', args: ['acp'], env: { ...searchEnv, TOKEN: 'test-secret' } }
+    const config = { name: 'Work', command: 'example-acp', args: ['acp'], env: { ...searchEnv, TOKEN: 'test-secret' } }
     const missing = { ...config, env: { PATH: '/tools/removed' } }
     const seam = {
       localExecution: true as const,
@@ -88,7 +88,7 @@ describe('AcpRemoteService current public surface', () => {
       key: acpProbeConfigKey(config),
       result: {
         kind: 'ok' as const,
-        agentInfo: { name: 'OpenCode', version: '2.3.2' },
+        agentInfo: { name: 'Example ACP', version: '2.3.2' },
         models: [{ id: 'work/fast' }, { id: 'implicit' }, { id: ACP_CURRENT_CONFIG_MODEL_ID }],
       },
     }
@@ -98,7 +98,7 @@ describe('AcpRemoteService current public surface', () => {
         { one: config, two: config, unavailable: missing, wrapper: config },
         {
           'acp-one': snap,
-          'acp-two': { ...snap, result: { ...snap.result, agentInfo: { name: 'OpenCode', version: '1.2.3' } } },
+          'acp-two': { ...snap, result: { ...snap.result, agentInfo: { name: 'Example ACP', version: '1.2.3' } } },
           'acp-unavailable': { ...snap, key: acpProbeConfigKey(missing) },
         },
       ),
@@ -107,12 +107,12 @@ describe('AcpRemoteService current public surface', () => {
     expect(one?.executable).toBe(true)
     expect(unavailable).toMatchObject({ executable: false, probe: { status: 'ok' } })
     expect(JSON.stringify([one, two])).not.toContain('test-secret')
-    expect(seam.resolveExecutable).toHaveBeenCalledWith('opencode', searchEnv, expect.any(AbortSignal))
+    expect(seam.resolveExecutable).toHaveBeenCalledWith('example-acp', searchEnv, expect.any(AbortSignal))
     expect((await instance.health({ agentId: 'one', recheck: true })).providers[0]?.version).toBe('2.3.2')
     expect(seam.spawn).not.toHaveBeenCalled()
     await instance.health({ agentId: 'wrapper', recheck: true })
     expect(seam.spawn).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ argv: ['opencode', '--version'], env: searchEnv }),
+      expect.objectContaining({ argv: ['example-acp', '--version'], env: searchEnv }),
     )
   })
   it.each([
@@ -276,6 +276,10 @@ describe('AcpRemoteService current public surface', () => {
       checkExecutable,
       queryVersion,
     })
+    await instance.health()
+    expect(probe).not.toHaveBeenCalled()
+    expect(queryVersion).not.toHaveBeenCalled()
+    checkExecutable.mockClear()
     for (const agentId of Object.keys(configurations)) {
       const result = await instance.health({ recheck: true, agentId })
       expect(result.providers).toMatchObject([{ id: agentId, executable: true }])
@@ -633,6 +637,9 @@ it('looks up reference versions by catalog identity after customizing the profil
     at: Date.now(),
     result: { kind: 'ok', models: [], agentInfo: { name: 'custom', version } },
   }
+  const { catalogId: _, ...manual } = config
+  const sameId = service({ registry: registry({ 'fast-agent': manual }, { 'acp-fast-agent': probe }) }).instance
+  expect((await sameId.health()).providers[0]?.probe).toMatchObject({ versionCompatibility: null })
   const { instance } = service({ registry: registry({ custom: config }, { 'acp-custom': probe }) })
   expect((await instance.health()).providers[0]?.probe).toMatchObject({ versionCompatibility: 'current' })
   const changed = service({

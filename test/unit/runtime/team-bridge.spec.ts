@@ -101,7 +101,7 @@ afterEach(async () => {
   )
 })
 
-it.each([undefined, 'devin'])(
+it.each([undefined, 'codex', 'antigravity'])(
   'leaves Team creation policy native and scopes shared-catalog discovery for %s',
   async (wireProfile) => {
     const fixture = await setup(wireProfile)
@@ -423,7 +423,7 @@ async function rawMcp(server: { url: string }, message: Record<string, unknown>,
   })
 }
 
-describe('session-owned native Teams MCP bridge', () => {
+describe('session-owned MCP bridge', () => {
   it('keeps real ToolRuntime exclusive calls behind pending calls and ahead of later parallel calls', async () => {
     const dsh = new CordisContext()
     await dsh.plugin(MemorySessionDataService)
@@ -2228,8 +2228,8 @@ describe('session-owned native Teams MCP bridge', () => {
     }
   })
   it('uses identical native names while binding each connection to its own caller', async () => {
-    const one = await setup('devin'),
-      two = await setup('devin')
+    const one = await setup(undefined),
+      two = await setup(undefined)
     expect(one.server.name).toBe('dsh_host')
     expect(two.server.name).toBe(one.server.name)
     expect(one.name).toBe('list_agents')
@@ -2248,8 +2248,8 @@ describe('session-owned native Teams MCP bridge', () => {
         .isError,
     ).toBe(false)
   })
-  it('preserves a native DSH execution denial for Devin without retrying or changing authority', async () => {
-    const { lease, client, execute, agent } = await setup('devin', ['file_write'], false)
+  it('preserves a native execution denial on a generic connection without retrying', async () => {
+    const { lease, client, execute, agent } = await setup(undefined, ['file_write'], false)
     lease.beginPrompt(new AbortController().signal)
     execute.mockResolvedValueOnce({
       content: [{ type: 'text', text: 'Native policy denied this write' }],
@@ -2288,7 +2288,7 @@ describe('session-owned native Teams MCP bridge', () => {
     expect((await inspect(server.name, false)).verifiedToolName).toBeUndefined()
   })
   it('rejects invalid ACP names owned by this connection without executing or repairing them', async () => {
-    const { lease, tools, permission, execute } = await setup('devin', ['bash'])
+    const { lease, tools, permission, execute } = await setup(undefined, ['bash'])
     lease.beginPrompt(new AbortController().signal)
     const wait = tools.find((tool) => tool.name === 'wait_agent')!.name
     const malformed = `${wait}<arg_key>arguments</arg_key><arg_value>{"timeout_ms":60000}`
@@ -2319,7 +2319,7 @@ describe('session-owned native Teams MCP bridge', () => {
     ).toBeUndefined()
   })
   it('uses server identity independently of provider names and rejects ambiguous conflicts', async () => {
-    const one = await setup('devin'),
+    const one = await setup(undefined),
       two = await setup('codex'),
       generic = await setup()
     for (const item of [one, two, generic]) item.lease.beginPrompt(new AbortController().signal)
@@ -3139,23 +3139,25 @@ setInterval(() => {}, 1 << 30);
   })
 
   it('keeps Antigravity metadata and presentation rules scoped to Antigravity', async () => {
-    const devin = await setup('devin', ['glob', 'write'], false)
-    devin.lease.beginPrompt(new AbortController().signal)
+    const genericPeer = await setup(undefined, ['glob', 'write'], false)
+    genericPeer.lease.beginPrompt(new AbortController().signal)
 
     const foreignProtocolMeta: RequestPermissionRequest = {
-      ...devin.permission(),
+      ...genericPeer.permission(),
       toolCall: {
-        toolCallId: 'devin-unknown-mcp-meta',
+        toolCallId: 'other-unknown-mcp-meta',
         kind: 'other',
-        _meta: { is_mcp_tool_call: true, mcp: { server: devin.server.name, tool: 'glob' } },
+        _meta: { is_mcp_tool_call: true, mcp: { server: genericPeer.server.name, tool: 'glob' } },
       },
     }
-    expect(await devin.lease.inspectPermission!(foreignProtocolMeta)).toMatchObject({ reason: 'identity-unmatched' })
+    expect(await genericPeer.lease.inspectPermission!(foreignProtocolMeta)).toMatchObject({
+      reason: 'identity-unmatched',
+    })
 
     const originalRawInput = { path: '/workspace/a.ts', extra: 'preserve' }
-    const presented = devin.lease.presentTool!({
-      toolCallId: 'devin-write-presentation',
-      name: `mcp__${devin.server.name}__write`,
+    const presented = genericPeer.lease.presentTool!({
+      toolCallId: 'other-write-presentation',
+      name: `mcp__${genericPeer.server.name}__write`,
       kind: 'other',
       rawInput: originalRawInput,
       rawOutput: 'original output',

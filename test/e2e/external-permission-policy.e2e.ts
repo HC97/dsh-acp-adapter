@@ -54,7 +54,10 @@ async function fixture() {
   const log = join(host.workspaceCwd, 'permission-policy-wire.log')
   const directory = join(root, '.local/issue69-policy-e2e', randomUUID())
   mkdirSync(directory, { recursive: true })
-  page.on('pageerror', (error) => errors.push(error.message))
+  page.on('pageerror', (error) => {
+    // Keep the browser frames for intermittent render failures, omitting URL parameters.
+    errors.push((error.stack || error.message).replace(/\?[^\s)]+/g, ''))
+  })
   host.ctx.on('api-session/error', (sessionId, message) => policyErrors.push({ sessionId, message }))
   let closing: Promise<void> | undefined
   const close = () =>

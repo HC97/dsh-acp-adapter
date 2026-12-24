@@ -171,14 +171,13 @@ export function buildProfileRuntimeOptions(
         )
       : {}),
     cwd,
-    prepareLaunch: (config, launchCwd, preToolUse) =>
+    prepareLaunch: (config, _launchCwd, preToolUse) =>
       prepareAgentLaunch(
         runtime,
         config as AcpStubAgentConfig,
         preToolUse === undefined
           ? undefined
           : {
-              cwd: launchCwd,
               onPreToolUse: preToolUse,
               resolveExecutable: (command, env) => processSeam.resolveExecutable(command, env),
             },

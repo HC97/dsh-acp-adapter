@@ -50,7 +50,7 @@ describe('ACP catalog reasoning metadata', () => {
     expect(info?.efforts.map((effort) => effort.name)).toEqual(['Low', 'High', 'Max'])
   })
 
-  it('does not invent reasoning controls for legacy Devin model variants', () => {
+  it('does not infer reasoning controls from model names', () => {
     expect(
       reasoningInfoFromConfigOptions([
         {

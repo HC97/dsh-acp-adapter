@@ -1111,7 +1111,7 @@ describe('错误分类', () => {
 })
 
 describe('拆除梯子', () => {
-  it('EOF 不退出（devin 口径）：EOF 窗口耗尽后 SIGTERM 生效', async () => {
+  it('对端在 EOF 后未退出：EOF 窗口耗尽后 SIGTERM 生效', async () => {
     const { conn, logPath } = connectMock('happy', { conn: { eofGraceMs: 200, termGraceMs: 600 } })
     await conn.initialize()
     const t0 = Date.now()

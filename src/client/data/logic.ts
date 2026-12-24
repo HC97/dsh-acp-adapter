@@ -71,11 +71,7 @@ export interface AgentDraft {
    * 带上本字段。
    */
   maskedEnv?: Record<string, string>
-  /**
-   * 存量 agent 的 runtime 绑定（边界）原样过站：编辑器不暴露本
-   * 字段，但保存时必须挂回——否则面板保存会静默解除 runtime 绑定。
-   * 仅「编辑存量 agent 且其配置带 runtime」路径携带本字段。
-   */
+  /** Preserve configured wrappers on unrelated edits. Recheck preset identity on launch edits. */
   runtime?: AcpConfiguredRuntime
   catalogId?: string
 }

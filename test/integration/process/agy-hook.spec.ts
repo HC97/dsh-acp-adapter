@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { openAgyHookWorkspace } from '../../../src/runtime/process/agy-hook-workspace.ts'
 import { HOOK_KEY_ENV, HOOK_SOCKET_ENV, HOOK_UNAVAILABLE } from '../../../src/runtime/process/agy-hook-wire.ts'
 import type { AgyPreToolUseInput, AgyPreToolUseReply } from '../../../src/runtime/process/agy-hook-wire.ts'
-import { prepareAgyPreToolUseLaunch } from '../../../src/runtime/process/agy-pre-tool-use.ts'
+import { isAgyPreToolUseCandidate, prepareAgyPreToolUseLaunch } from '../../../src/runtime/process/agy-pre-tool-use.ts'
 import { prepareAgentLaunch } from '../../../src/host/composition/agent-launch.ts'
 
 const payload = {
@@ -47,6 +47,10 @@ function runHook(env: Record<string, string>, input: unknown = payload): Promise
 }
 
 describe('official agy PreToolUse bridge', () => {
+  it('rejects relative paths even when the executable basename is agy', () => {
+    for (const command of ['./agy', '../bin/agy', 'dir/agy'])
+      expect(isAgyPreToolUseCandidate([command, 'acp'])).toBe(false)
+  })
   it.each([
     ['wrapper', ['antigravity-acp', 'acp']],
     ['shell', ['sh', '-c', 'agy acp']],
@@ -55,7 +59,7 @@ describe('official agy PreToolUse bridge', () => {
   ])('leaves %s launches alone before resolving any executable', async (_name, argv) => {
     const resolveExecutable = vi.fn()
     await expect(
-      prepareAgyPreToolUseLaunch({ argv, cwd: process.cwd(), env: {}, resolveExecutable, onPreToolUse: vi.fn() }),
+      prepareAgyPreToolUseLaunch({ argv, env: {}, resolveExecutable, onPreToolUse: vi.fn() }),
     ).resolves.toBeUndefined()
     expect(resolveExecutable).not.toHaveBeenCalled()
   })
@@ -65,7 +69,7 @@ describe('official agy PreToolUse bridge', () => {
     await expect(
       prepareAgyPreToolUseLaunch({
         argv: ['agy', 'acp'],
-        cwd: process.cwd(),
+
         env: {},
         resolveExecutable,
         onPreToolUse: vi.fn(),
@@ -77,7 +81,7 @@ describe('official agy PreToolUse bridge', () => {
 
   it('requires a verified hook only when the session has a pre-tool policy', async () => {
     const config = { name: 'Antigravity', command: 'agy', args: ['acp'], env: {} }
-    const hook = { cwd: process.cwd(), resolveExecutable: async () => process.execPath, onPreToolUse: vi.fn() }
+    const hook = { resolveExecutable: async () => process.execPath, onPreToolUse: vi.fn() }
     await expect(prepareAgentLaunch('antigravity', config, hook)).rejects.toMatchObject({
       code: 'ACP_CONFIG_UNSUPPORTED',
     })
@@ -90,7 +94,7 @@ describe('official agy PreToolUse bridge', () => {
     await expect(
       prepareAgyPreToolUseLaunch({
         argv: ['agy', 'acp'],
-        cwd: process.cwd(),
+
         env: {},
         enabled: false,
         resolveExecutable: skippedResolve,
@@ -100,7 +104,6 @@ describe('official agy PreToolUse bridge', () => {
     expect(skippedResolve).not.toHaveBeenCalled()
 
     const disabledHook = await prepareAgentLaunch('antigravity', config, {
-      cwd: process.cwd(),
       enabled: false,
       resolveExecutable: skippedResolve,
       onPreToolUse: vi.fn(),

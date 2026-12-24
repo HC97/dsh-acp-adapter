@@ -410,7 +410,15 @@ it('ignores stale bound-session counts after cancelling, switching agents, and u
     const detail = await openAcpPluginDetail(page)
     const generic = detail.locator('[data-dsh-acp-agent="generic"]')
     const codex = detail.locator('[data-dsh-acp-agent="codex"]')
-    expect(await detail.getByRole('button', { name: 'Check all Agents', exact: true }).count()).toBe(0)
+    const checkAll = detail.getByRole('button', { name: 'Check all Agents', exact: true })
+    await checkAll.waitFor()
+    const health = vi.spyOn(service, 'health')
+    await checkAll.click()
+    await expect
+      .poll(() => health.mock.calls.some(([request]) => request?.recheck === true && request.agentId === undefined))
+      .toBe(true)
+    await expect.poll(() => checkAll.isEnabled()).toBe(true)
+    health.mockRestore()
 
     await manageAgent(generic, 'Delete')
     await expect.poll(() => pending.length).toBe(1)

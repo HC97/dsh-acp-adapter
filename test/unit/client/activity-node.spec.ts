@@ -958,7 +958,7 @@ describe('ACP activity conversation node', () => {
     expect(JSON.stringify(element)).toContain('"noOutput":"activity.terminal.noOutput"')
   })
 
-  it('keeps other Devin nested content readable as settled terminal output', () => {
+  it('keeps nested ACP text readable as settled terminal output', () => {
     const element = activityRowElement({
       row: {
         dshSessionId: 'dsh-1',

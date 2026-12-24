@@ -82,9 +82,11 @@ describe.each(profiles)('Agent controls: %s', (profile) => {
           .first()
         const composer = conversation.locator('[data-composer-card]').first()
         const controls = () => composer.locator('[data-acp-agent-menu-trigger]')
+        // The generic peer's labels come directly from MODE_ENTRIES.
+        const initialMode = profile === 'generic' ? 'Code' : 'Accept edits'
         const expectFreshControls = async () => {
           if (delivery === 'response') {
-            await expect.poll(() => controls().innerText()).toBe('Accept edits')
+            await expect.poll(() => controls().innerText()).toBe(initialMode)
             expect(await controls().isEnabled()).toBe(true)
           } else {
             // This peer reports only its model selector until the first prompt's live update.
@@ -116,7 +118,7 @@ describe.each(profiles)('Agent controls: %s', (profile) => {
           await page.keyboard.press('Escape')
         }
         const stop = page.getByRole('button', { name: 'Stop generating', exact: true })
-        const ask = page.getByRole('menuitem', { name: /^Always ask(?:\s|$)/ })
+        const ask = page.getByRole('menuitem', { name: profile === 'generic' ? /^Ask(?:\s|$)/ : /^Always ask(?:\s|$)/ })
         const openControls = async () => {
           await expect.poll(() => controls().getAttribute('aria-expanded')).toBe('false')
           await expect.poll(() => controls().isEnabled()).toBe(true)
@@ -152,7 +154,7 @@ describe.each(profiles)('Agent controls: %s', (profile) => {
         if (delivery === 'response') {
           // No session/update has carried any controls: only session/new provided them.
           await controls().waitFor()
-          expect(await controls().innerText()).toContain('Accept edits')
+          expect(await controls().innerText()).toContain(initialMode)
         } else {
           await composer
             .locator('[data-slot="conversation.input.permission"] button')
@@ -236,7 +238,7 @@ describe.each(profiles)('Agent controls: %s', (profile) => {
         const next = host.whenTurnSettled(30000)
         await send('E2E_MESSAGE')
         await next
-        if (delivery === 'response') await expect.poll(() => controls().innerText()).toContain('Accept edits')
+        if (delivery === 'response') await expect.poll(() => controls().innerText()).toContain(initialMode)
         expect(errors).toEqual([])
         await page.context().tracing.stop()
       } catch (error) {
