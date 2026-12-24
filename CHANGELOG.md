@@ -4,6 +4,20 @@
 
 This log also covers release candidates. Check [GitHub Releases](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter/releases) for published installation commands, dates and package checksums.
 
+## 0.4.0-rc.3
+
+### 中文
+
+- 仅保留 Antigravity（agy）和 Codex 的专属行为。包括 Kimi 在内的其他连接使用通用 ACP。DSH 加载模型目录时可能启动所有已配置的 Agent 进行探测。
+- 通用会话沿用对端默认模式，保留表单、模式说明、速度选项和命令原文。模型设置和旧快照不能触发动作工具自动审批。“检查全部 Agent”覆盖全部配置。
+- 核对历史启动指纹与待发操作。匿名托管会话在原模型得到确认时可原地续接。清理归档前重验原有环境记录。保留历史审计和工具记录，移除已撤下的团队工具执行分支。
+
+### English
+
+- Keep dedicated behavior for Antigravity (agy) and Codex only. Other connections, including Kimi, use generic ACP. DSH may launch every configured Agent when probing the model catalog.
+- Preserve the peer’s defaults, form fields, mode descriptions, speed options and command names. Model settings and cached snapshots cannot grant action approvals. The batch check covers all profiles.
+- Verify older launch records and pending operations. Resume anonymous managed sessions only on their confirmed model. Recheck recorded environment settings before archive cleanup. Preserve audit history and remove unused team tool execution paths.
+
 ## 0.4.0-rc.2
 
 ### 中文

@@ -28,12 +28,20 @@ DSH uses model, reasoning and mode choices reported by the connection. To switch
 
 Generic connections use ACP messages, tools, permissions and session updates. The adapter ignores private review events and vendor model files. A manual quota refresh can query an existing idle connection.
 
+DSH may start every configured Agent to probe its connection when loading the model catalog or when you select **Check all Agents**. This includes Kimi profiles previously skipped by name. Probes send no chat messages. Configure only commands you trust.
+
+When you replace a preset command or its arguments, the editor drops any preset and default login hint that no longer match. Saving an unchanged explicitly bound wrapper preserves its binding. Omit `runtime` for generic connections. Old identifiers enable no dedicated features.
+
+Historical sessions keep their original bindings and chat history. An anonymous managed session can continue only after the original session and its selected model are confirmed.
+
+- If the launch record for a pending operation cannot identify the current connection, you may need to confirm your choices again before sending.
+- Older versions recorded the same identifier for a wrapper named `codex` and one explicitly bound to Codex. When the adapter cannot verify that the runtime is the same, it blocks in-place continuation. The history remains readable. Reconfirming pending choices cannot clear that block.
+
 ## Legacy profiles and migration
 
 <details>
 <summary>A new task fails after an upgrade or an old profile will not start</summary>
 
 - **`Unknown agent preset: acp-adapter`**. Under **Settings → Agent presets → Standard mode**, choose **Set as new task default**. Select the Agent in the model menu. History for chats created with the standalone ACP preset is retained. To resume the original chat, review the [storage and rollback steps](storage-maintenance.md#english) and use a compatible pair such as DSH `0.3.0-rc.3` with adapter `0.3.0-rc.3.2`.
-- **Kimi**. Profiles with `runtime: kimi`, or ID `kimi` with no runtime, stay disabled. Settings and history are retained. The adapter will neither probe nor launch these profiles or switch them to generic ACP. You can remove them manually.
 
 </details>
