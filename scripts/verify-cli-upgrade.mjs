@@ -16,6 +16,7 @@ import {
 } from './install-gate.ts'
 import {
   adapter,
+  assertBundleHost,
   candidateManifest,
   digest,
   hostRoot,
@@ -172,7 +173,7 @@ function verify(directory, { released, candidate, releasedProject }) {
     const pkg = json(join(installed, 'package.json'))
     assert.equal(pkg.name, adapter)
     assert.equal(pkg.version, version)
-    assert.equal(pkg.engines.dsh, json(join(hostRoot(project), 'package.json')).version)
+    assertBundleHost(pkg, json(join(hostRoot(project), 'package.json')).version)
     const defaults = cli(project, dump).stdout
     assertOnlyBundleCompositionChanged(stock, defaults)
     const phase = project === releasedProject ? 'upgrade-baseline' : 'current'

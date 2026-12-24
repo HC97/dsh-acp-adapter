@@ -17,7 +17,7 @@ import os from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseDocument } from 'yaml'
-import { DSH_SOURCE_TAG } from './dsh-target.ts'
+import { DSH_HOSTS } from './dsh-target.ts'
 
 export interface InstallGateArgs {
   hostRoot: string
@@ -439,7 +439,7 @@ export async function bootAndCheck(hostRoot: string, dshHome: string) {
 
 function hostCli(hostRoot: string) {
   const manifest = JSON.parse(readFileSync(join(hostRoot, 'package.json'), 'utf8'))
-  if (manifest.version !== DSH_SOURCE_TAG.slice(5)) fail('host version does not match the accepted DSH tag')
+  if (!DSH_HOSTS.includes(manifest.version)) fail(`Unsupported DSH release: ${manifest.version}`)
   return manifest.name === '@deepseek-ai/dsh'
     ? join(hostRoot, 'lib', 'bin.js')
     : join(hostRoot, 'apps', 'cli', 'lib', 'bin.js')

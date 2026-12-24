@@ -11,6 +11,7 @@
 import { execFileSync } from 'node:child_process'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
+import valid from 'semver/functions/valid.js'
 import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { dirname, join } from 'node:path'
@@ -18,7 +19,7 @@ import { fileURLToPath } from 'node:url'
 import { coversClientRequest, PLATFORM_EXTERNALS, PLATFORM_PACKAGES } from './dsh-platform-snapshot.ts'
 import { assertTarballEntries } from './install-gate.ts'
 import { findMissingRelativeRuntimeImports } from './verify-runtime-closure.ts'
-import { DSH_COMPAT_RANGE, DSH_SOURCE_VERSION } from './dsh-target.ts'
+import { DSH_COMPAT_RANGE, DSH_HOSTS, DSH_SOURCE_VERSION } from './dsh-target.ts'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const read = (rel: string) => readFileSync(join(root, rel), 'utf8')
@@ -123,18 +124,18 @@ for (const spec of declaredExternal) {
 }
 
 // Host compatibility is separate from exact published development dependencies.
-if (pkg.engines?.dsh !== DSH_COMPAT_RANGE) {
-  fail(`package.json: engines.dsh must be ${DSH_COMPAT_RANGE}; found ${pkg.engines?.dsh}`)
-}
+for (const host of DSH_HOSTS) if (valid(host) !== host) fail(`Invalid DSH release: ${host}`)
 for (const [name, peerRange] of Object.entries(pkg.peerDependencies ?? {})) {
   if (pkg.peerDependenciesMeta?.[name]?.optional !== true) {
     fail(`package.json: peerDependenciesMeta.${name}.optional must be true; host modules must not be auto-installed`)
   }
-  if (name.startsWith('@deepseek-ai/dsh-') && peerRange !== DSH_COMPAT_RANGE) {
+  const dsh = name === '@deepseek-ai/dsh' || name.startsWith('@deepseek-ai/dsh-')
+  if (dsh && peerRange !== DSH_COMPAT_RANGE) {
     fail(`package.json: peerDependencies.${name} is ${peerRange}; expected ${DSH_COMPAT_RANGE}`)
   }
-  if (pkg.devDependencies?.[name] !== peerRange) {
-    fail(`package.json: devDependencies.${name} must match its exact peer version`)
+  const buildVersion = dsh ? DSH_SOURCE_VERSION : peerRange
+  if (pkg.devDependencies?.[name] !== buildVersion) {
+    fail(`package.json: devDependencies.${name} must be ${buildVersion}`)
   }
 }
 for (const section of ['dependencies', 'optionalDependencies'] as const) {

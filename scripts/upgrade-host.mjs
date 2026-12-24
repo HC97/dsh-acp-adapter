@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { DSH_SOURCE_VERSION } from './dsh-target.ts'
+import satisfies from 'semver/functions/satisfies.js'
 import { redactGateOutput } from './install-gate.ts'
 
 export const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -36,11 +38,19 @@ export function upgradeInputs(args, version, integrity) {
   const [released, candidate, releasedProject] = args.map((arg) => resolve(arg))
   const previousHost = version === '0.2.3-alpha.3.2' ? '0.2.3-alpha.3' : '0.2.3-alpha.4'
   assertHost(releasedProject, previousHost)
-  assertHost(repo, candidateManifest.engines.dsh)
+  assertHost(repo, DSH_SOURCE_VERSION)
   const [algorithm, expected] = integrity.split('-')
   assert.equal(digest(released, algorithm, 'base64'), expected, `expected the published ${version} tarball`)
   assert.notEqual(digest(candidate), digest(released), 'candidate must differ from the previous package')
   return { released, candidate, releasedProject }
+}
+
+export function assertBundleHost(manifest, hostVersion) {
+  const range = manifest.engines?.dsh
+  assert(
+    typeof range === 'string' && range.trim() && satisfies(hostVersion, range, { includePrerelease: true }),
+    `DSH ${hostVersion} is outside the installed adapter's declared range`,
+  )
 }
 
 export function unpackBundle(sandbox, file, name, hostProject, version) {
@@ -51,7 +61,9 @@ export function unpackBundle(sandbox, file, name, hostProject, version) {
   const manifest = json(join(bundle, 'package.json'))
   assert.equal(manifest.name, adapter)
   assert.equal(manifest.version, version)
-  assertHost(hostProject, manifest.engines.dsh)
+  const host = json(join(hostRoot(hostProject), 'package.json'))
+  assert.equal(host.name, '@deepseek-ai/dsh')
+  assertBundleHost(manifest, host.version)
   symlinkSync(join(hostProject, 'node_modules'), join(bundle, 'node_modules'), 'junction')
   return bundle
 }

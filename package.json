@@ -107,6 +107,7 @@
     "@modelcontextprotocol/client": "2.5.0",
     "@modelcontextprotocol/node": "2.1.2",
     "@modelcontextprotocol/server": "2.5.0",
+    "semver": "7.8.6",
     "undici": "8.12.4",
     "yaml": "2.9.1",
     "zod": "4.6.6"
@@ -470,7 +471,6 @@
     "prettier": "3.10.2",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "semver": "7.8.6",
     "tsdown": "0.23.9",
     "typescript": "6.0.3",
     "vitest": "4.1.12",

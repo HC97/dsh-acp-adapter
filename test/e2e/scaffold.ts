@@ -8,6 +8,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { DSH_SOURCE_VERSION } from '../../scripts/dsh-target.ts'
 import { launchWebScaffold } from '#host-scaffold'
 
 export const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
@@ -53,8 +54,7 @@ function optionalBundleDirectory(bundle: OptionalBundle): string {
     version: string
     dsh?: { bundle?: { patch?: unknown } }
   }
-  const adapter = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { engines: { dsh: string } }
-  if (manifest.version !== adapter.engines.dsh || manifest.dsh?.bundle?.patch === undefined)
+  if (manifest.version !== DSH_SOURCE_VERSION || manifest.dsh?.bundle?.patch === undefined)
     throw new Error(`Optional bundle ${bundle} does not match the pinned published Host`)
   return dirname(manifestPath)
 }
