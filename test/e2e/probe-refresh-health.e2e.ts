@@ -214,7 +214,7 @@ it('keeps a verified catalog and live session usable while reporting failed refr
     const failed = required((await remote.health()).providers.find((entry) => entry.id === profile))
     const detail = await openAcpPluginDetail(page)
     const row = detail.locator(`[data-dsh-acp-agent="${profile}"]`)
-    await expect.poll(async () => /Connection check passed|not signed in/.test(await row.innerText())).toBe(true)
+    await row.getByText('The Agent is not signed in.', { exact: false }).waitFor()
     const failedText = await row.innerText()
     // A failed check is labelled as such, distinct from an Agent that was never checked.
     expect(failedText).toContain('Last check failed')
@@ -225,19 +225,18 @@ it('keeps a verified catalog and live session usable while reporting failed refr
     // so a failing baseline still contains real UI and subprocess evidence.
     await returnToConversation(page, sessionId)
     const continuedSessionId = await send('E2E_PROBE_CONTINUED')
-    const recoveryStarted = Date.now()
     writeFileSync(authFile, 'authenticated')
     const recoveryDetail = await openAcpPluginDetail(page)
     const recoveryRow = recoveryDetail.locator(`[data-dsh-acp-agent="${profile}"]`)
+    await recoveryRow.getByText('Last check failed', { exact: true }).waitFor()
+    const recoveryStarted = Date.now()
     await recoveryRow.getByRole('button', { name: 'Re-check', exact: true }).click()
-    await expect
-      .poll(async () => {
-        const check = (await remote.health()).providers.find((entry) => entry.id === profile)?.probe
-        return check?.status === 'ok' && check.at >= recoveryStarted
-      })
-      .toBe(true)
+    // The panel publishes the result after the real probe completes. Observe
+    // that transition before verifying the Host's snapshot and its timestamp.
     await recoveryRow.getByText('Connection check passed', { exact: true }).waitFor()
     const recovered = required((await remote.health()).providers.find((entry) => entry.id === profile))
+    expect(recovered.probe.status).toBe('ok')
+    expect(recovered.probe.at).toBeGreaterThanOrEqual(recoveryStarted)
     await page.screenshot({ path: join(evidence, 'recovered.png'), fullPage: true })
     const recoveredText = await recoveryRow.innerText()
     await returnToConversation(page, sessionId)
