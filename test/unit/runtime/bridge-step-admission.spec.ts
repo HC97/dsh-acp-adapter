@@ -459,57 +459,60 @@ describe('Host admission reaches the MCP executor', () => {
     expect(sets[0]).not.toBe(sets[1])
   })
 
-  it('keeps an elicitation bound to its captured Host step until its manual reply', async () => {
-    const f = await fixture()
-    const remotePrompt = new AbortController()
-    let connection: Awaited<ReturnType<typeof f.connect>> | undefined
-    let approvalSignal: AbortSignal
-    let request: CreateElicitationRequest
-    let call: { toolCallId: string; _meta: { is_mcp_tool_call: boolean }; rawInput: { server: string; tool: string } }
-    let previousAdmission: ReturnType<typeof f.readAdmission>
-    f.adapter.run = async (options) => {
-      if (connection === undefined) {
-        connection = await f.connect(options, 'codex')
-        connection.lease.beginPrompt(remotePrompt.signal)
-        previousAdmission = f.readAdmission(f.agent)
-        request = {
-          sessionId: 'remote',
-          toolCallId: 'cross-step',
-          mode: 'form',
-          message: 'Allow this MCP tool?',
-          _meta: { codex_approval_kind: 'mcp_tool_call' },
-          requestedSchema: {
-            type: 'object',
-            properties: { persist: { type: 'string', enum: ['once', 'session', 'always'] } },
-            required: ['persist'],
-          },
+  it.each([false, true])(
+    'keeps an elicitation bound to its captured Host step until its manual reply (additional metadata %s)',
+    async (extra) => {
+      const f = await fixture()
+      const remotePrompt = new AbortController()
+      let connection: Awaited<ReturnType<typeof f.connect>> | undefined
+      let approvalSignal: AbortSignal
+      let request: CreateElicitationRequest
+      let call: { toolCallId: string; _meta: { is_mcp_tool_call: boolean }; rawInput: { server: string; tool: string } }
+      let previousAdmission: ReturnType<typeof f.readAdmission>
+      f.adapter.run = async (options) => {
+        if (connection === undefined) {
+          connection = await f.connect(options, 'codex')
+          connection.lease.beginPrompt(remotePrompt.signal)
+          previousAdmission = f.readAdmission(f.agent)
+          request = {
+            sessionId: 'remote',
+            toolCallId: 'cross-step',
+            mode: 'form',
+            message: 'Allow this MCP tool?',
+            _meta: { codex_approval_kind: 'mcp_tool_call' },
+            requestedSchema: {
+              type: 'object',
+              properties: { persist: { type: 'string', enum: ['once', 'session', 'always'] } },
+              required: ['persist'],
+            },
+          }
+          call = {
+            toolCallId: 'cross-step',
+            _meta: { is_mcp_tool_call: true, ...(extra && { trace: 'example' }) },
+            rawInput: { server: connection.lease.servers[0]!.name, tool: 'conditional' },
+          }
+          approvalSignal = connection.lease.elicitationSignal!(request, call)!
+          expect(connection.lease.validateElicitationDecision!(request, call)).toBe(true)
+          return
         }
-        call = {
-          toolCallId: 'cross-step',
-          _meta: { is_mcp_tool_call: true },
-          rawInput: { server: connection.lease.servers[0]!.name, tool: 'conditional' },
-        }
-        approvalSignal = connection.lease.elicitationSignal!(request, call)!
-        expect(connection.lease.validateElicitationDecision!(request, call)).toBe(true)
-        return
+        expect(f.readAdmission(f.agent)).not.toBe(previousAdmission)
+        expect(previousAdmission?.isActive()).toBe(false)
+        expect(approvalSignal.aborted).toBe(false)
+        expect(connection.lease.validateElicitationDecision!(request, call)).toBe(false)
+        // Reading the old question's signal again must never capture the new admission.
+        expect(connection.lease.elicitationSignal!(request, call)).toBe(approvalSignal)
+        expect(connection.lease.validateElicitationDecision!(request, call)).toBe(false)
+        // The unchanged directory and remote prompt can still approve this step's own request.
+        const currentRequest = { ...request }
+        expect(connection.lease.elicitationSignal!(currentRequest, call)?.aborted).toBe(false)
+        expect(connection.lease.validateElicitationDecision!(currentRequest, call)).toBe(true)
+        connection.lease.endPrompt({ stopReason: 'end_turn' })
+        await connection.lease.drainPrompt?.()
       }
-      expect(f.readAdmission(f.agent)).not.toBe(previousAdmission)
-      expect(previousAdmission?.isActive()).toBe(false)
-      expect(approvalSignal.aborted).toBe(false)
-      expect(connection.lease.validateElicitationDecision!(request, call)).toBe(false)
-      // Reading the old question's signal again must never capture the new admission.
-      expect(connection.lease.elicitationSignal!(request, call)).toBe(approvalSignal)
-      expect(connection.lease.validateElicitationDecision!(request, call)).toBe(false)
-      // The unchanged directory and remote prompt can still approve this step's own request.
-      const currentRequest = { ...request }
-      expect(connection.lease.elicitationSignal!(currentRequest, call)?.aborted).toBe(false)
-      expect(connection.lease.validateElicitationDecision!(currentRequest, call)).toBe(true)
-      connection.lease.endPrompt({ stopReason: 'end_turn' })
-      await connection.lease.drainPrompt?.()
-    }
-    await f.send()
-    await f.send()
-  })
+      await f.send()
+      await f.send()
+    },
+  )
 
   it('keeps the injected tools provider until accepted work has settled on provider unload', async () => {
     const f = await fixture()

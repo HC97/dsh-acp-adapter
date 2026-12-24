@@ -897,7 +897,7 @@ export async function openToolLease(
     elicitationSignal(request, toolCall) {
       const existing = directory.permissionSignal(request)
       if (existing !== undefined) return existing
-      const target = elicitationTarget(request, toolCall)
+      const target = elicitationTarget(request, toolCall, 'track')
       const captured = directory.capturePrompt()
       return target === undefined || captured.signal === undefined
         ? undefined
@@ -905,11 +905,11 @@ export async function openToolLease(
     },
     validateElicitationDecision(request, toolCall) {
       if (directory.permissionSignal(request) === undefined) return undefined
-      return directory.validatePermission(request, () => elicitationTarget(request, toolCall))
+      return directory.validatePermission(request, () => elicitationTarget(request, toolCall, 'track'))
     },
     elicitationToolName(request, toolCall) {
       if (!directory.isLive() || directory.prompt === undefined || directory.prompt.aborted) return undefined
-      const definition = elicitationTarget(request, toolCall)
+      const definition = elicitationTarget(request, toolCall, 'authorize')
       if (definition === undefined || !directory.isDefinitionLive(definition)) return undefined
       // Only the plain, exact Agent question can be relabelled without losing extra context.
       return request.message === `Allow the ${serverName} MCP server to run tool "${definition.name}"?`

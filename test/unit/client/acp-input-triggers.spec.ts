@@ -447,9 +447,11 @@ describe('installAcpInputTriggers', () => {
     })
     h.commandStore.publish('s-1', 'acp-codex', {
       connectionId: 'local:demo',
-      commands: [{ name: '$unit', description: 'Example' }],
+      commands: ['unit', '$unit'].map((name) => ({ name, description: 'Example' })),
     })
     const source = h.getCommandSource()
+    for (const query of ['unit', '$unit'])
+      expect((await source.candidates(session, { ...baseReq(), query }))[0]?.name).toBe(query)
     const candidate = (await source.candidates(session, baseReq())).find((c) => c.name === '$unit')!
     expect(candidate).toBeDefined()
     expect(

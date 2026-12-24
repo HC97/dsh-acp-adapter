@@ -10,7 +10,12 @@ import {
   antigravityToolIdentity,
   isAntigravityInteractionCall,
 } from '../../agents/antigravity.ts'
-import { codexMcpInput, codexElicitationTool, codexConflictsWithTool } from '../../agents/codex.ts'
+import {
+  codexMcpInput,
+  codexElicitationTool,
+  codexElicitationCandidate,
+  codexConflictsWithTool,
+} from '../../agents/codex.ts'
 import {
   directMcpArgumentsCompatible,
   explicitForeignQualifiedMcpTool,
@@ -196,8 +201,14 @@ export function bridgeToolIdentity(
     const tool = identityOf(call, requestMeta).tool
     return tool === undefined ? undefined : definitions.get(tool)
   }
-  const elicitationTarget = (request: acp.CreateElicitationRequest, call: acp.ToolCallUpdate | undefined) => {
-    const tool = wireProfile === 'codex' ? codexElicitationTool(request, call, serverName, definitions) : undefined
+  const elicitationTarget = (
+    request: acp.CreateElicitationRequest,
+    call: acp.ToolCallUpdate | undefined,
+    purpose: 'track' | 'authorize',
+  ) => {
+    if (wireProfile !== 'codex') return
+    const resolve = purpose === 'track' ? codexElicitationCandidate : codexElicitationTool
+    const tool = resolve(request, call, serverName, definitions)
     return tool === undefined ? undefined : definitions.get(tool)
   }
   const inspectPermission: NonNullable<AcpMcpLease['inspectPermission']> = async (request) => {

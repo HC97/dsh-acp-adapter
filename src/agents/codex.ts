@@ -44,7 +44,9 @@ export function exactCodexMcpArguments(call: ToolCallUpdate, serverName: string,
   if (codexMcpInput(call, serverName)?.tool === tool) return plainToolRecord(input.arguments)
 }
 
-export function codexElicitationTool(
+/** A matching tool can invalidate a pending reply even when extra metadata
+ * prevents using its identity to grant or relabel an approval. */
+export function codexElicitationCandidate(
   request: CreateElicitationRequest,
   call: ToolCallUpdate | undefined,
   serverName: string,
@@ -65,8 +67,13 @@ export function codexElicitationTool(
   const tool =
     envelope !== undefined ? (envelope.conflict ? undefined : envelope.tool) : codexMcpInput(call, serverName)?.tool
   if (!tool || isOuterRouterNameConflicting(call.name, tool, serverName, knownTools)) return undefined
-  if (call._meta && Object.keys(call._meta).some((key) => key !== 'is_mcp_tool_call')) return undefined
   return tool
+}
+
+export function codexElicitationTool(...args: Parameters<typeof codexElicitationCandidate>): string | undefined {
+  const call = args[1]
+  if (call?._meta && Object.keys(call._meta).some((key) => key !== 'is_mcp_tool_call')) return
+  return codexElicitationCandidate(...args)
 }
 
 /** Additional approval context, e.g. a connector or mandated reviewer, stays with the native form. */

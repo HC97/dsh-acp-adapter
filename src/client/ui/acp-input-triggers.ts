@@ -218,18 +218,18 @@ export function formatExternalSkillLabel(wireName: string): string | undefined {
 }
 
 /** Score a candidate against a non-empty slash search query; undefined when it does not match. */
-export function scoreTriggerCandidate(row: TriggerCandidateLike, rawQuery: string): number | undefined {
+function scoreTriggerCandidate(row: TriggerCandidateLike, rawQuery: string, codexSkill: boolean): number | undefined {
   const needle = rawQuery.trim().toLowerCase()
   if (needle.length === 0) return 0
-  const strippedNeedle = needle.startsWith('$') ? needle.slice(1) : needle
-  const bareName = row.name.startsWith('$') ? row.name.slice(1).toLowerCase() : row.name.toLowerCase()
-  const colonIdx = bareName.indexOf(':')
+  const strippedNeedle = codexSkill && needle.startsWith('$') ? needle.slice(1) : needle
+  const bareName = codexSkill && row.name.startsWith('$') ? row.name.slice(1).toLowerCase() : row.name.toLowerCase()
+  const colonIdx = codexSkill ? bareName.indexOf(':') : -1
   const nsPart = colonIdx > 0 ? bareName.slice(0, colonIdx) : undefined
   const subPart = colonIdx > 0 && colonIdx < bareName.length - 1 ? bareName.slice(colonIdx + 1) : undefined
 
   const keys = [
     row.name.toLowerCase(),
-    row.name.startsWith('$') ? bareName : undefined,
+    codexSkill && row.name.startsWith('$') ? bareName : undefined,
     row.label?.toLowerCase(),
     subPart,
     nsPart,
@@ -276,13 +276,18 @@ export function scoreTriggerCandidate(row: TriggerCandidateLike, rawQuery: strin
   return best
 }
 
-export function searchTriggerCandidates(
+function searchTriggerCandidates(
   rows: readonly TriggerCandidateLike[],
   query: string,
+  codex = false,
 ): readonly TriggerCandidateLike[] {
   const scored: { readonly row: TriggerCandidateLike; readonly score: number; readonly order: number }[] = []
   rows.forEach((row, order) => {
-    const score = scoreTriggerCandidate(row, query)
+    const score = scoreTriggerCandidate(
+      row,
+      query,
+      codex && typeof row.value === 'string' && row.value.startsWith(ACP_EXTERNAL_SKILL_VALUE_PREFIX),
+    )
     if (score !== undefined) {
       const { section: _section, ...unsectioned } = row
       scored.push({ row: unsectioned, score, order })
@@ -413,7 +418,9 @@ export function buildAcpSkillCandidates(input: {
     }))
 
   const all = [...externalSkills, ...keptDshSkills]
-  return input.query.trim() === '' ? all : searchTriggerCandidates(all, input.query)
+  return input.query.trim() === ''
+    ? all
+    : searchTriggerCandidates(all, input.query, effectiveRuntimeOf(input.profileId, input.profile) === 'codex')
 }
 
 /** Resolve pick insertion text for an external Agent skill (`$name ` for Codex `$` skills, `/name ` otherwise). */

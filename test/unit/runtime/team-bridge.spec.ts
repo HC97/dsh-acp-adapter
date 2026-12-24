@@ -2567,7 +2567,11 @@ describe('session-owned native Teams MCP bridge', () => {
     expect(
       lease.elicitationToolName!(request, { ...call, _meta: { ...call._meta, mcp: { server: 'other', tool: name } } }),
     ).toBeUndefined()
+    const tracked = { ...call, _meta: { ...call._meta, trace: 'more context' } }
+    expect(lease.elicitationToolName!(request, tracked)).toBeUndefined()
+    expect(lease.elicitationSignal!(request, tracked)?.aborted).toBe(false)
     definitions.delete('glob')
+    expect(lease.validateElicitationDecision!(request, tracked)).toBe(false)
     expect(lease.elicitationToolName!(request, call)).toBeUndefined()
   })
 

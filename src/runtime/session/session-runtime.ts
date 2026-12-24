@@ -1533,8 +1533,11 @@ export class AcpSessionRuntime {
                 const decisionCurrent = () =>
                   !isAborted(signal) &&
                   lease === this.mcpLease &&
-                  (hostToolName === undefined ||
-                    (toolCall !== undefined && this.promptToolSnapshots?.get(toolCall.toolCallId) === toolCall)) &&
+                  ((targetSignal === undefined && hostToolName === undefined) ||
+                    (toolCall !== undefined &&
+                      toolCall.status !== 'completed' &&
+                      toolCall.status !== 'failed' &&
+                      this.promptToolSnapshots?.get(toolCall.toolCallId) === toolCall)) &&
                   lease?.signal.aborted !== true &&
                   lease?.validateElicitationDecision?.(params, toolCall) !== false
                 if (!decisionCurrent()) return { action: 'cancel' }
