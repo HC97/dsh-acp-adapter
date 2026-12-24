@@ -6,12 +6,12 @@ import {
 import type { AcpPermissionQuestionService } from '../../../src/domain/policy/elicitation.ts'
 import type { RequestPermissionRequest } from '@agentclientprotocol/sdk'
 
-it('retains CodeBuddy’s original once, always and reject choices', async () => {
+it('preserves generic ACP permission choices when unknown private metadata is present', async () => {
   const request: RequestPermissionRequest = {
     sessionId: 's',
     toolCall: {
       toolCallId: 'write',
-      _meta: { 'codebuddy.ai/toolName': 'Write' },
+      _meta: { 'example.invalid/toolName': 'Write' },
       rawInput: { file_path: 'note.txt', content: 'test' },
     },
     options: [
@@ -26,7 +26,7 @@ it('retains CodeBuddy’s original once, always and reject choices', async () =>
   }))
   const records: AcpPermissionAuditRecord[] = []
   const response = await createAcpNativePermissionHandler({
-    permissionProfile: 'codebuddy',
+    permissionProfile: 'generic',
     getAgent: () => owner,
     permissionQuestions: { ask },
     audit: {

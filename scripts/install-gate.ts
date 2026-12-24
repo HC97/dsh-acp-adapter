@@ -166,8 +166,8 @@ function isGitSpec(spec: string) {
 export function assertAcpConfigSentinel(dump: string) {
   const adapterRows = rowBlocks(dump).filter((block) => /^\s*- id: dsh-acp-adapter(?:\s|$)/m.test(block))
   if (adapterRows.length !== 1) fail(`expected one dsh-acp-adapter config row, found ${adapterRows.length}`)
-  if (!/^\s*devinReviewModel:\s*swe-1-6-fast\s*$/m.test(adapterRows[0]!))
-    fail('ACP review model sentinel was not preserved')
+  if (!/^\s*createAgentSessionTool:\s*true\s*$/m.test(adapterRows[0]!))
+    fail('ACP session creation sentinel was not preserved')
 }
 
 /**
@@ -519,7 +519,7 @@ export async function checkInstall(args: InstallGateArgs, exercise?: (directory:
     if (args.updateSpec !== undefined) {
       writeFileSync(
         join(dshHome, 'profiles', profileName, 'cordis.patch.yml'),
-        '- id: dsh-acp-adapter\n  config:\n    devinReviewModel: swe-1-6-fast\n',
+        '- id: dsh-acp-adapter\n  config:\n    createAgentSessionTool: true\n',
       )
     }
     const initialDump = dump()

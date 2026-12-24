@@ -158,13 +158,12 @@ function thoughtLevelsForModel(model: string) {
     ? values
     : undefined
 }
-// 清理矩阵的广告旋钮（真机 devin：delete 有、close 无）：
+// 可选会话清理能力组合。
 //   no-delete 不广告 delete；cleanup-close-delete 额外广告 close。
 const advertisesDelete = () => fullCaps() && state.scenario !== 'no-delete'
 const advertisesClose = () => state.scenario === 'cleanup-close-delete'
 
 // ---------- 固定脚本数据（对齐 reference/agent-client-protocol/schema/v1/schema.json） ----------
-// mode 集合固定自 Devin 3000.4.25 的 ACP 模式（3000.14.30821 和 3000.16.16 复核）：id accept-edits（显示名 "Code"）等 5 项，
 // modes 与 configOptions.mode 一一对应双发。
 const MODE_ENTRIES = [
   { id: 'accept-edits', name: 'Code', description: 'Write and edit code' },
@@ -429,7 +428,6 @@ async function handleInitialize(msg: MockRequest) {
     `initialize nativeSubagentSessions=${String(Array.isArray(nativeSubagentCapabilities) && nativeSubagentCapabilities.includes('nativeSubagentSessions'))}`,
   )
   // AgentCapabilities：happy 系全能力；minimal-caps 仅基线。
-  // fixture 基线来自 Devin 3000.4.25 历史实测：{ list, delete, additionalDirectories }，无 close；
   // 清理矩阵的 scenario 旋钮（no-delete / cleanup-close-delete）改写 delete/close 两键。
   const sessionCapabilities = fullCaps()
     ? {
@@ -443,7 +441,7 @@ async function handleInitialize(msg: MockRequest) {
     : {}
   const agentCapabilities = fullCaps()
     ? {
-        loadSession: true,
+        loadSession: process.env.MOCK_ADVERTISE_LOAD !== '0',
         promptCapabilities: { image: true, audio: false, embeddedContext: true },
         mcpCapabilities: { http: process.env.MOCK_MCP_HTTP === '1', sse: false },
         sessionCapabilities,
@@ -508,7 +506,6 @@ async function handleSessionNew(msg: MockRequest) {
   if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay))
   const session = createSession(nextSessionId(), msg.params?.cwd ?? '/mock/cwd')
   session.mcpServers = sessionMcpServers(msg)
-  // 对齐 devin 实测流量（research/probe-output.log L55-58 先于 session/new 响应）：
   // 先主动推厂商扩展通知 + config_option_update + current_mode_update 快照，再回响应
   if (fullCaps() && !process.env.MOCK_CONTROLS_DELIVERY) {
     sendFrame({ jsonrpc: '2.0', method: '_cognition.ai/mcp/serversChanged', params: {} })
@@ -627,7 +624,7 @@ function handleSessionClose(msg: MockRequest) {
     return respondError(msg.id, -32602, `Invalid params: unknown sessionId ${String(sessionId)}`)
   }
   // 规范：close 隐含 cancel 当前进行中的工作。会话条目保留在表内（标记
-  // closed）——close 只结束活动会话，delete 才删除持久状态；真机 devin 的
+  // closed）。close 只结束活动会话，delete 才删除持久状态。
   // list 在 close 后仍列出该会话，delete 对已 close 会话合法（清理
   // 次序 close→delete 依赖此语义）。
   session.turn?.cancel()
@@ -1103,7 +1100,7 @@ rl.on('close', () => {
     log('stdin EOF -> exit(0) (eof-exit)')
     process.exit(0)
   }
-  // 默认行为：对齐 devin——stdin EOF 不退出，等 SIGTERM 级拆除
+  // 默认模拟 stdin EOF 后等待进程终止信号的对端。
   log('stdin EOF; staying alive until SIGTERM')
 })
 

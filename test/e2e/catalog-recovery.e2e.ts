@@ -8,7 +8,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { connectFreshWorkspace, writeComposerDraft } from '#host-support'
 import { launchAdapterWorld, root } from './scaffold.ts'
 
-describe.each(['devin', 'claude', 'codex'])('catalog recovery: %s', (profile) => {
+describe.each(['generic', 'antigravity', 'codex'])('catalog recovery: %s', (profile) => {
   it('updates the mounted picker after a failed probe and explicit recheck, keeping the original session', async () => {
     const host = await launchAdapterWorld()
     let browser!: TestBrowser
@@ -19,6 +19,7 @@ describe.each(['devin', 'claude', 'codex'])('catalog recovery: %s', (profile) =>
         agents: {
           [profile]: {
             name: `Fixture ${profile}`,
+            ...(profile === 'generic' ? {} : { runtime: profile }),
             command: process.execPath,
             args: [join(root, 'test/mock-agent/mock-agent.ts')],
             env: {

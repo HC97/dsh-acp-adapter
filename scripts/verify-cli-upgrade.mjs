@@ -38,7 +38,7 @@ async function worker(phase, directory, project) {
   const { ctx, shutdown } = await startHost(directory, project)
   try {
     assert(ctx.profileContext.startedBundles.includes(adapter))
-    if (phase === 'seed') await seed(ctx, directory, { devinReviewModel: 'swe-1-6-fast' })
+    if (phase === 'seed') await seed(ctx, directory, { createAgentSessionTool: true })
     else await checkColdSession(ctx, directory, phase === 'resume')
     console.log(JSON.stringify({ phase, host: json(join(hostRoot(project), 'package.json')).version }))
   } catch (error) {

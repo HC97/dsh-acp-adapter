@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 import { connectFreshWorkspace, writeComposerDraft } from '#host-support'
-import { PARENT_PERMISSION_OPTIONS, parentPermissionMarker } from '../mock-agent/parent-permission-options-turn.ts'
+import { parentPermissionMarker } from '../mock-agent/parent-permission-options-turn.ts'
 import { acpPermissionAudit } from './acp-permission-audit.ts'
 import { launchBrowser, newEnglishPage } from './browser.ts'
 import { required } from './required.ts'
@@ -72,15 +72,12 @@ async function fixture() {
   try {
     await host.ctx.settings.replace('locale', { preference: 'en' })
     await host.ctx.settings.replace('dsh-acp-adapter', {
-      delegationInteraction: 'interactive',
       agents: {
         'policy-fixture': {
           name: 'External policy fixture',
           command: process.execPath,
           args: [join(root, 'test/mock-agent/mock-agent.ts')],
-          // The remote fixture speaks seven-choice ACP. No trusted Devin runtime
-          // is configured: that separately tested enterprise boundary must stay manual.
-          env: { HOME: host.workspaceCwd, MOCK_SCENARIO: 'regression', MOCK_PROFILE: 'devin', MOCK_LOG: log },
+          env: { HOME: host.workspaceCwd, MOCK_SCENARIO: 'regression', MOCK_PROFILE: 'generic', MOCK_LOG: log },
         },
       },
     })
@@ -182,7 +179,7 @@ function assertAudit(world: World, child: Agent, key: string, decision: Record<s
   })
 }
 
-it('isolates concurrent machine decisions while preserving the original full parent choice across refresh', async (context) => {
+it('isolates concurrent machine decisions while denying unattended fallback across refresh', async (context) => {
   const world = await fixture()
   const calls: { agentId: string; requestId: string; callId: string | undefined }[] = []
   const manualReason = 'This rule covers reads only. Review the requested write.'
@@ -226,7 +223,7 @@ it('isolates concurrent machine decisions while preserving the original full par
     await Promise.all([...policyEntered.values()].map(({ promise }) => promise))
     expect(calls).toHaveLength(4)
     expect(world.effects('machine-allow')).toEqual([])
-    expect(acpPermissionAudit(world, 'decided')).toHaveLength(0)
+    expect(acpPermissionAudit(world, 'decided').filter((entry) => entry.sessionId !== manual.child.id)).toHaveLength(0)
     releaseConcurrent.resolve()
     await Promise.all([allow.activation.result, deny.activation.result, failed.activation.result])
     expect(world.effects('machine-allow')).toEqual([
@@ -253,34 +250,17 @@ it('isolates concurrent machine decisions while preserving the original full par
     expect(
       world.policyErrors.filter((entry) => entry.sessionId === failed.child.id).map((entry) => entry.message),
     ).toEqual([expect.stringContaining('(ACP_PERMISSION_POLICY_UNAVAILABLE)')])
-    const card = world.card('manual')
-    await card.getByRole('radio', { name: 'Allow', exact: true }).waitFor()
-    expect(await card.innerText()).toContain(manualReason)
-    expect(await card.getByRole('radio').count()).toBe(PARENT_PERMISSION_OPTIONS.length)
-    expect(await card.locator('[data-question-source]').innerText()).toContain(
-      `${world.ctx.subagents.namesOf(manual.child).self} · ${manual.child.id.slice(0, 8)}`,
-    )
-    expect(world.effects('manual')).toEqual([])
-    await world.save('manual-pending-wide', { calls, legacyCalls })
-    await world.page.reload()
-    await card.getByRole('radio', { name: 'Reject', exact: true }).waitFor()
-    const cardAfterRefresh = await card.innerText()
-    expect(cardAfterRefresh.split(manualReason)[1]).toContain('External ACP marker manual')
-    for (const option of PARENT_PERMISSION_OPTIONS)
-      expect(await card.getByRole('radio', { name: option.name, exact: true }).count()).toBe(1)
-    expect(acpPermissionAudit(world, 'asked')).toHaveLength(4)
-    expect(acpPermissionAudit(world, 'decided')).toHaveLength(3)
-    await world.save('manual-refreshed-wide', { calls, legacyCalls })
-    const manualOption = required(PARENT_PERMISSION_OPTIONS.find((option) => option.optionId === 'allow_session'))
-    await card.getByRole('radio', { name: manualOption.name, exact: true }).click()
-    await card.getByRole('button', { name: 'Submit', exact: true }).click()
     await manual.activation.result
     assertAudit(world, manual.child, 'manual', {
       outcome: 'selected',
-      optionId: 'allow_session',
-      decisionVia: 'native-question',
+      optionId: 'reject_once',
+      decisionVia: 'unattended-delegation',
     })
-    expect(world.effects('manual')).toHaveLength(1)
+    expect(world.effects('manual')).toEqual([])
+    expect(await world.card('manual').count()).toBe(0)
+    await world.page.reload()
+    await world.page.locator('[data-composer-input]').first().waitFor()
+    expect(world.effects('manual')).toEqual([])
     expect(calls).toHaveLength(4)
     expect(new Set(calls.map((entry) => entry.requestId)).size).toBe(4)
     expect(new Set(calls.map((entry) => entry.agentId))).toEqual(

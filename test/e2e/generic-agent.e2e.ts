@@ -61,7 +61,6 @@ it.each([
       const controls = page.locator('[data-acp-agent-menu-trigger]')
       await expect.poll(() => controls.isEnabled()).toBe(true)
       await controls.click()
-      await page.getByRole('menuitem', { name: /^Agent choice/ }).click()
       await page.getByRole('menuitem', { name: 'Mock Model B', exact: true }).click()
       await expect
         .poll(() => readFileSync(agentLog, 'utf8'))

@@ -42,11 +42,11 @@ const TURN_COUNT = LONG_MODE ? LONG_CONVERSATION_TURNS : DEBUG_TURNS
 const EVIDENCE = process.env.DSH_E2E_LONG_FLOW_EVIDENCE ?? join(root, '.local/long-flow-comparison-2026-10-03')
 const MOCK_LOG = join(EVIDENCE, 'acp-agent.log')
 const NATIVE_RELEASE = join(EVIDENCE, 'native-control-release-last')
-const ACP_RELEASE = join(EVIDENCE, 'acp-devin-release-last')
+const ACP_RELEASE = join(EVIDENCE, 'acp-generic-release-last')
 const NATIVE_FINISH_RELEASE = join(EVIDENCE, 'native-control-release-finish')
-const ACP_FINISH_RELEASE = join(EVIDENCE, 'acp-devin-release-finish')
+const ACP_FINISH_RELEASE = join(EVIDENCE, 'acp-generic-release-finish')
 const NATIVE_HISTORY_RELEASE = join(EVIDENCE, 'native-control-release-history')
-const ACP_HISTORY_RELEASE = join(EVIDENCE, 'acp-devin-release-history')
+const ACP_HISTORY_RELEASE = join(EVIDENCE, 'acp-generic-release-history')
 
 interface Metrics {
   readonly turns: number
@@ -239,7 +239,7 @@ class NativeControl extends LlmAdapter {
     if (currentStepResults.length === 0 && !['markdown', 'reasoning'].includes(spec.kind)) {
       const name =
         spec.kind === 'fixture-tool'
-          ? 'long_fixture'
+          ? 'mcp__isolated__long_fixture'
           : spec.kind === 'run-code'
             ? 'run_code'
             : spec.kind === 'failed-read'
@@ -296,7 +296,7 @@ describe('long conversation native renderer comparison', () => {
   const allEvents: SessionEvent[] = []
   const allEventRecords: { sessionId: string; event: SessionEvent }[] = []
   const nativeProvider = 'native-control'
-  const acpProvider = 'acp-devin'
+  const acpProvider = 'acp-generic'
   const nativeControl = new NativeControl()
   let releaseToolPresentation: (() => Promise<void>) | undefined
   let releaseNativeExecutor: (() => Promise<void>) | undefined
@@ -316,14 +316,14 @@ describe('long conversation native renderer comparison', () => {
     await startupPhase('ACP settings', () =>
       host.ctx.settings.replace('dsh-acp-adapter', {
         agents: {
-          devin: {
-            name: 'Long flow Devin protocol fixture',
+          generic: {
+            name: 'Long flow Generic protocol fixture',
             command: process.execPath,
             args: [join(root, 'test/mock-agent/mock-agent.ts')],
             env: {
               HOME: host.workspaceCwd,
               MOCK_SCENARIO: 'regression',
-              MOCK_PROFILE: 'devin',
+              MOCK_PROFILE: 'generic',
               MOCK_LOG,
               MOCK_LONG_FLOW_GATE_DIR: EVIDENCE,
             },
@@ -341,7 +341,7 @@ describe('long conversation native renderer comparison', () => {
     host.ctx.effect(() => host.ctx.llm.registerAdapter([nativeProvider], nativeControl))
     host.ctx.effect(() =>
       host.ctx.tools.register({
-        name: 'long_fixture',
+        name: 'mcp__isolated__long_fixture',
         description: 'Return the provided long-flow marker.',
         parameters: { type: 'object', properties: { marker: { type: 'string' } }, required: ['marker'] },
         output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: String(value) }] },
@@ -547,7 +547,7 @@ describe('long conversation native renderer comparison', () => {
     const renderDuringTail: RunEvidence['renderDuringTail'] = {}
     const tailStreamingBaseline: Record<string, { mounted: boolean; count: number }> = {}
     let recentHistoryKey: string | undefined
-    let verifyProgramRow: ((tag: string) => Promise<void>) | undefined
+    let verifyToolRow: ((tag: string) => Promise<void>) | undefined
     const toolKinds: RunEvidence['toolKinds'] = {}
     const limitations: string[] = []
     const performanceBaseline: RunEvidence['performanceBaseline'] = await (async () => {
@@ -592,7 +592,7 @@ describe('long conversation native renderer comparison', () => {
       const turnEventOffset = allEvents.length
       reportPhase(index, 'draft')
       const spec = longTurnSpec(index, turnCount)
-      if (spec.kind === 'run-code') {
+      if (provider !== acpProvider && spec.kind === 'run-code') {
         const agent = host.ctx.agents.get(SessionId(sessionId))
         if (agent === undefined) throw new Error(`Long-flow Agent ${sessionId} is not active before its PTC turn`)
         // One legal presentation at a time: the real PTC turn temporarily
@@ -749,9 +749,11 @@ describe('long conversation native renderer comparison', () => {
       if (['fixture-tool', 'read', 'edit', 'run-code', 'present', 'failed-read'].includes(spec.kind)) {
         const expectedName =
           spec.kind === 'fixture-tool'
-            ? 'long_fixture'
+            ? 'mcp__isolated__long_fixture'
             : spec.kind === 'run-code'
-              ? 'run_code'
+              ? provider === acpProvider
+                ? 'edit'
+                : 'run_code'
               : spec.kind === 'failed-read'
                 ? 'read'
                 : spec.kind
@@ -773,7 +775,7 @@ describe('long conversation native renderer comparison', () => {
           resultOutput = JSON.stringify(result.data.message.content)
           resultIsError = 'isError' in result.data.message ? result.data.message.isError : undefined
         } else {
-          // ACP tool executions are confirmed by the actual MCP call result logged by the fixture;
+          // The same peer logs Agent-owned file results and the real bridge receipts.
           // ACP activity rows do not become native Session tool/call or tool/result events.
           const logLines = readFileSync(MOCK_LOG, 'utf8').split('\n')
           const catalogLine = logLines.find((line) => line.includes(`long-flow catalog turn=${index} tools=`))
@@ -784,7 +786,7 @@ describe('long conversation native renderer comparison', () => {
           presentedTools = catalog
           const logLine = logLines.find((line) => line.includes(`long-flow tool=${expectedName} turn=${index} `))
           if (logLine === undefined) {
-            throw new Error(`ACP fixture did not log a real ${expectedName} MCP result for turn ${index}`)
+            throw new Error(`ACP fixture did not log a real ${expectedName} result for turn ${index}`)
           }
           const fields = /error=(true|false) output=(.*)$/.exec(logLine)
           if (fields === null) throw new Error(`ACP tool result log did not match the expected schema: ${logLine}`)
@@ -792,7 +794,7 @@ describe('long conversation native renderer comparison', () => {
           resultOutput = fields[2]!
           callId = `long-flow-tool-${index}`
         }
-        if (spec.kind === 'run-code') expect(presentedTools).toEqual(['run_code'])
+        if (provider !== acpProvider && spec.kind === 'run-code') expect(presentedTools).toEqual(['run_code'])
         else expect(presentedTools).not.toContain('run_code')
         const row = conversation.locator(`[data-chat-call-id$="${callId}"]`)
         const turnToggle = conversation.locator(`[data-turn-process="${index}"]`)
@@ -824,33 +826,33 @@ describe('long conversation native renderer comparison', () => {
           expect(readFileSync(join(workspace, LONG_FLOW_FILE), 'utf8')).toContain('LONG_FLOW_SEED')
         if (spec.kind === 'edit')
           expect(readFileSync(join(workspace, LONG_FLOW_FILE), 'utf8')).toContain('LONG_FLOW_007_EDITED')
-        if (provider === acpProvider && spec.kind === 'edit') {
-          // The peer echoes the MCP result, but never sends ACP diff content.
-          const disclosure = row.locator('[aria-expanded]').first()
-          if ((await disclosure.getAttribute('aria-expanded')) === 'false')
-            await disclosure.locator(':scope > span').first().click()
-          const diff = row.locator('[data-diff]')
-          await expect.poll(() => diff.count()).toBe(1)
-          expect(await diff.innerText()).toContain('LONG_FLOW_SEED')
-          expect(await diff.innerText()).toContain('LONG_FLOW_007_EDITED')
-          await page.screenshot({ path: join(EVIDENCE, 'confirmed-host-edit.png'), animations: 'disabled' })
-        }
         if (provider === acpProvider && (spec.kind === 'edit' || spec.kind === 'run-code')) {
-          const changes = allEvents
-            .slice(turnEventOffset)
-            .filter((event) => String(event.type) === 'plugin:dsh-acp-adapter/tool-files')
-          expect(changes.map((event) => event.data)).toEqual([{ turn: index, files: [LONG_FLOW_FILE] }])
-          expect(changes[0]?.ignorable).toBe(true)
+          expect(presentedTools).not.toContain('edit')
+          expect(presentedTools).not.toContain('read')
           expect(callEvents).toHaveLength(0)
           expect(resultEvents).toHaveLength(0)
+          const verifyDiff = async (tag: string) => {
+            await revealTool()
+            const disclosure = row.locator('[aria-expanded]').first()
+            if ((await disclosure.getAttribute('aria-expanded')) === 'false')
+              await disclosure.locator(':scope > span').first().click()
+            const diff = row.locator('[data-diff]')
+            await expect.poll(() => diff.count()).toBe(1)
+            expect(await diff.innerText()).toContain(index === 7 ? 'LONG_FLOW_SEED' : 'LONG_FLOW_007_EDITED')
+            expect(await diff.innerText()).toContain(spec.marker + '_EDITED')
+            expect(readFileSync(join(workspace, LONG_FLOW_FILE), 'utf8')).toContain(spec.marker + '_EDITED')
+            await capture(tag)
+          }
+          await verifyDiff('agent-edit-' + index)
+          if (index === 8) verifyToolRow = verifyDiff
         }
-        if (spec.kind === 'run-code') {
+        if (provider !== acpProvider && spec.kind === 'run-code') {
           const bytes = readFileSync(join(workspace, LONG_FLOW_FILE), 'utf8')
           expect(bytes).toContain('LONG_FLOW_008_PTC_EDITED')
           const children = allEvents.slice(turnEventOffset).filter((event) => event.type === 'tool/ptc-dispatch')
           expect(children.map((event) => event.data.name)).toEqual(['read', 'edit'])
           expect(new Set(children.map((event) => event.data.rootCallId)).size).toBe(1)
-          verifyProgramRow = async (tag) => {
+          verifyToolRow = async (tag) => {
             await revealTool()
             const header = row.locator('[data-program-call] [data-disclosure-row]').first()
             await expect.poll(() => header.textContent()).toContain('×2')
@@ -864,23 +866,13 @@ describe('long conversation native renderer comparison', () => {
             const labels = () => row.locator('[data-subcalls] [data-chat-call-id]').allTextContents()
             await expect.poll(labels).toEqual(children.map(() => expect.stringContaining(LONG_FLOW_FILE)))
             const summaries = page.locator('[data-acp-tool-files]')
-            if (provider === acpProvider) {
-              await expect
-                .poll(() =>
-                  summaries.evaluateAll((nodes) =>
-                    nodes.map((node) => [node.getAttribute('data-acp-tool-files'), node.textContent]),
-                  ),
-                )
-                .toEqual(['7', '8'].map((turn) => [turn, expect.stringContaining(LONG_FLOW_FILE)]))
-            } else {
-              expect(await summaries.count()).toBe(0)
-            }
+            expect(await summaries.count()).toBe(0)
             await row.scrollIntoViewIfNeeded()
             await capture(tag)
             if (expand) await header.click()
             expect(await row.count()).toBe(1)
           }
-          await verifyProgramRow('ptc-expanded')
+          await verifyToolRow('ptc-expanded')
         }
       }
 
@@ -934,7 +926,7 @@ describe('long conversation native renderer comparison', () => {
       !sessionEvents.some((event) => event.type === 'tool/call' || event.type === 'tool/result')
     )
       limitations.push(
-        'ACP file/tool executions are confirmed by real MCP results and activity rows, but this bridge path does not expose native Session tool/call or tool/result events.',
+        'The ACP fixture checks local edits, MCP receipts and activity rows, but this bridge path does not expose native Session tool/call or tool/result events.',
       )
     if (
       (toolKinds.read?.visible === true || toolKinds.edit?.visible === true) &&
@@ -956,7 +948,7 @@ describe('long conversation native renderer comparison', () => {
       events: sessionEvents,
       performanceBaseline,
     }
-    if (!verifyProgramRow) throw new Error('The PTC turn did not record a verifiable program row')
+    if (!verifyToolRow) throw new Error('The eighth turn did not record a verifiable tool row')
     reportPhase(turnCount, 'history-reload')
     await page.reload({ waitUntil: 'load' })
     await expect.poll(() => conversation.count(), { timeout: 30_000 }).toBe(1)
@@ -967,7 +959,7 @@ describe('long conversation native renderer comparison', () => {
       .waitFor({ timeout: 30_000 })
 
     if (turnCount < LONG_CONVERSATION_TURNS) {
-      await verifyProgramRow('ptc-reloaded')
+      await verifyToolRow('tool-reloaded')
       return artifacts
     }
     reportPhase(turnCount, 'history-pagination')
@@ -985,7 +977,7 @@ describe('long conversation native renderer comparison', () => {
       previous = await users.count()
     }
     expect(previous).toBe(turnCount)
-    await verifyProgramRow('ptc-reloaded')
+    await verifyToolRow('tool-reloaded')
     reportPhase(turnCount, 'history-navigation')
     const navigation = page.getByRole('navigation', { name: 'Turn navigation', exact: true })
     const railScroller = navigation.locator(':scope > div').first()

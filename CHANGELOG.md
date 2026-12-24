@@ -4,6 +4,20 @@
 
 This log also covers release candidates. Check [GitHub Releases](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter/releases) for published installation commands, dates and package checksums.
 
+## 0.4.0-rc.2
+
+### 中文
+
+- 保留 Codex 和 Google Antigravity 的专属适配。其他 Agent 使用手动配置和通用 ACP，原有命令、参数和会话历史保留。
+- 在原会话换模时核对连接能力、控制项和实际回执。子会话记录来自 ACP 定向消息与完成状态。
+- 通用 ACP 自动授权仅使用唯一的单次允许选项。手动刷新额度可读取空闲 ACP 连接上报的限额。移除其他 Agent 的专属登录、审批和启动逻辑。Windows 上仅提供 .cmd 启动器的第三方 Agent 可能需要改填可执行文件与入口参数。
+
+### English
+
+- Codex and Google Antigravity retain dedicated adapters. Use manual ACP connections for other Agents. Saved commands, arguments and conversation history remain available.
+- Same-session model changes verify the live capabilities, selector and acknowledgement. Child records use directed ACP messages and completion updates.
+- Generic automatic grants are single-use. Manual quota refresh can read an idle ACP connection. Removed vendor-specific login, approval and launch paths for other Agents. On Windows, third-party Agents installed with only a .cmd launcher may need a direct executable and entry script.
+
 ## 0.4.0-rc.1
 
 ### 中文

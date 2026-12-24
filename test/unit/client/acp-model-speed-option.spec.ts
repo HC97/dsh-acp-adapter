@@ -6,6 +6,7 @@ import { en, zh } from '../../../src/client/ui/locales.ts'
 
 const runtime = vi.hoisted(() => ({
   cursor: 0,
+  emitSnapshot: true,
   cells: [] as unknown[],
   effects: [] as (() => void)[],
   cleanups: new Map<number, () => void>(),
@@ -56,7 +57,9 @@ vi.mock('../../../src/client/data/agent-session-stream.ts', () => ({
     _target: unknown,
     changed: (value: AcpAgentSessionSnapshotView | null) => void,
   ) => ({
-    start: () => changed(runtime.snapshot),
+    start: () => {
+      if (runtime.emitSnapshot) changed(runtime.snapshot)
+    },
     dispose: async () => {},
   }),
 }))
@@ -173,6 +176,7 @@ beforeEach(() => {
   runtime.cells = []
   runtime.effects = []
   runtime.cleanups.clear()
+  runtime.emitSnapshot = true
   runtime.snapshot = null
 })
 
@@ -263,6 +267,52 @@ describe('AcpModelSpeedOption & AcpModelSpeedPane', () => {
     })
   })
 
+  it.each(['success', 'failure'])(
+    'keeps a new model editable when the old speed write returns a late %s',
+    async (outcome) => {
+      runtime.snapshot = codexSpeedSnapshot('standard')
+      const fixture = baseProps()
+      const deferred = Promise.withResolvers<Awaited<ReturnType<typeof fixture.remote.setAgentSessionOption>>>()
+      fixture.remote.setAgentSessionOption.mockReturnValueOnce(deferred.promise)
+      const options = (props: typeof fixture.props) => renderPass(AcpModelSpeedPane, props)!.props.children as Tree[]
+      ;(options(fixture.props)[1]!.props.onClick as () => void)()
+      expect(options(fixture.props)[1]!.props.disabled).toBe(true)
+      const next: typeof fixture.props = {
+        ...fixture.props,
+        useProjection: ((key: string) =>
+          key === 'modelSelection'
+            ? { next: { provider: 'acp-codex', model: 'gpt-5-next' } }
+            : fixture.props.useProjection(key as never)) as typeof fixture.props.useProjection,
+      }
+      const updated = codexSpeedSnapshot('standard')
+      runtime.snapshot = {
+        ...updated,
+        configOptions: updated.configOptions!.map((option) =>
+          option.id === 'model' && option.type === 'select'
+            ? { ...option, currentValue: 'gpt-5-next', options: [{ value: 'gpt-5-next', name: 'Next' }] }
+            : option,
+        ),
+      }
+      expect(options(next)[1]!.props.disabled).toBe(false)
+      if (outcome === 'failure') {
+        deferred.reject(new Error('OLD_SPEED_WRITE_FAILED'))
+        await vi.waitFor(() => expect(fixture.feedback.report).toHaveBeenCalledOnce())
+      } else {
+        deferred.resolve({ ok: true, value: codexSpeedSnapshot('fast') })
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(fixture.feedback.report).not.toHaveBeenCalled()
+      }
+      // A remount reads the cached selection while its new stream is still connecting.
+      for (const close of runtime.cleanups.values()) close()
+      runtime.cleanups.clear()
+      runtime.cells = []
+      runtime.emitSnapshot = false
+      expect(options(next)[0]!.props['aria-checked']).toBe(true)
+      expect(fixture.reportFailure).not.toHaveBeenCalled()
+      expect(fixture.dismiss).not.toHaveBeenCalled()
+    },
+  )
+
   it('renders menuitemradio options in detail pane, writes back exact protocol payload, and reports failure', async () => {
     runtime.snapshot = codexSpeedSnapshot('standard')
     const fixture = baseProps()
@@ -298,6 +348,7 @@ describe('AcpModelSpeedOption & AcpModelSpeedPane', () => {
       { kind: 'config', id: 'speed', value: 'fast' },
       expect.any(AbortSignal),
     )
+    expect(failing.feedback.report).not.toHaveBeenCalled()
     expect(failing.reportFailure.mock.calls[0]?.[0]).toContain('ACP_SPEED_FAILED')
     expect(failing.dismiss).not.toHaveBeenCalled()
   })

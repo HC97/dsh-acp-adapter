@@ -29,10 +29,10 @@ Use Codex or Google Antigravity in **DeepSeek Harness** with the built-in preset
 
 Starting with `0.4.0-rc.1`, the adapter has its own version sequence. Choose a supported DSH release from the compatibility information. You can still view sessions created with the retired ACP preset. See [legacy profiles and migration](docs/agent-compatibility.en.md#legacy-profiles-and-migration) before resuming them.
 
-**Local candidate** `@zaimokuza/dsh-acp-adapter@0.4.0-rc.1` targets DSH `0.3.0-rc.3` or `0.3.0-rc.4`. From the directory containing the tarball, run the following command to install it in the Web profile.
+**Local candidate** `@zaimokuza/dsh-acp-adapter@0.4.0-rc.2` targets DSH `0.3.0-rc.3` or `0.3.0-rc.4`. From the directory containing the tarball, run the following command to install it in the Web profile.
 
 ```sh
-dsh plugin --profile web add ./zaimokuza-dsh-acp-adapter-0.4.0-rc.1.tgz --save-exact
+dsh plugin --profile web add ./zaimokuza-dsh-acp-adapter-0.4.0-rc.2.tgz --save-exact
 ```
 
 **Updating an npm install** Go to **Plugins → Installed → ACP adapter → Versions** and select **Check again**. Expand the list, enable **Show prereleases**, then select **Update** beside the compatible version and confirm. The version list is unavailable for local packages and Git installs.
@@ -44,6 +44,8 @@ dsh plugin --profile web add ./zaimokuza-dsh-acp-adapter-0.4.0-rc.1.tgz --save-e
 1. [Install the Agent CLI and sign in](docs/agent-compatibility.en.md#launch-and-sign-in) on the computer running DSH.
 2. Open **Plugins → ACP adapter → Add Agent**. Choose a preset or add a manual connection. Save and wait for the connection check.
 3. Open the model menu at the bottom right of a new conversation. Choose an Agent by its icon and name. If the connected Agent lists no models, use **Agent current configuration**.
+
+On Windows, enter a directly executable program for manual connections. If an Agent only ships an npm .cmd launcher, use node.exe with the entry script path as its first argument. The adapter automatically resolves supported npm launchers only for Codex.
 
 ## Start working
 

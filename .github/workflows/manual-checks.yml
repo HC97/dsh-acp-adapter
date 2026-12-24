@@ -3,10 +3,6 @@ name: Manual checks
 on:
   workflow_dispatch:
     inputs:
-      devin_account:
-        description: Compare the signed-in Devin plan on Windows using the existing test account (no model calls)
-        type: boolean
-        default: false
       registry_checkpoint:
         description: Freeze the committed Registry and verify the same checkpoint when this job is rerun
         type: boolean
@@ -77,26 +73,3 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
-
-  windows-devin-account:
-    name: Compare the native and adapter Devin plan (ordinary Windows user)
-    if: github.event_name == 'workflow_dispatch' && inputs.devin_account && github.repository == 'zaimokuza-yoshiteru/dsh-acp-adapter'
-    runs-on: windows-2022
-    timeout-minutes: 15
-    environment: devin-e2e
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
-        with:
-          node-version-file: .nvmrc
-          package-manager-cache: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - name: Install and build before loading the test login
-        run: pnpm install --frozen-lockfile --package-import-method=copy && pnpm build
-      - name: Read the native and adapter plans
-        shell: pwsh
-        env:
-          WINDSURF_API_KEY: ${{ secrets.DEVIN_CLI_TOKEN }}
-        run: ./scripts/run-windows-user-ci.ps1 -DevinAccount

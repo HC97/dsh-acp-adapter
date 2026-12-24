@@ -3,12 +3,7 @@ import type { MockSession, PromptMessage, MockPeer } from './types.ts'
 import fs from 'node:fs'
 import { join } from 'node:path'
 import { waitForFileGate as waitForMarker } from './file-gate.ts'
-import { replayCodeBuddyBash } from './codebuddy-bash-replay.ts'
-import { claudeQuestionFixture } from '../fixtures/claude-question.ts'
-import { creatorTurn } from './creator-turn.ts'
 import { presetTurn } from './preset-turn.ts'
-import { teamTurn } from './team-turn.ts'
-import { teamWaitTurn } from './team-wait-turn.ts'
 import { hostToolsTurn } from './host-tools-turn.ts'
 import { settlementTurn } from './settlement-turn.ts'
 import { scheduleTurn } from './schedule-turn.ts'
@@ -24,15 +19,12 @@ export async function regressionTurn(
   msg: PromptMessage,
   { sendUpdate, sendAgentRequest, respond, log }: MockPeer,
 ) {
-  if (await creatorTurn(session, msg, { sendUpdate, sendAgentRequest, respond, log })) return
   if (await presetTurn(session, msg, { sendUpdate, sendAgentRequest, respond, log })) return
-  if (await teamWaitTurn(session, msg, { sendUpdate, sendAgentRequest, respond, log })) return
   if (await permissionOptionsTurn(session, msg, { sendUpdate, sendAgentRequest, respond, log })) return
   if (await committedRepliesTurn(session, msg, { sendUpdate, sendAgentRequest, respond, log })) return
   if (await richMixedTurn(session, msg, { sendUpdate, sendAgentRequest, respond, log })) return
   if (await workDetailsTurn(session, msg, { sendUpdate, sendAgentRequest, respond, log })) return
   if (await optionalToolsTurn(session, msg, { sendUpdate, sendAgentRequest, respond, log })) return
-  if (await teamTurn(session, msg, { sendUpdate, sendAgentRequest, respond, log })) return
   if (await scheduleTurn(session, msg, { sendUpdate, sendAgentRequest, respond, log })) return
   if (await longConversationTurn(session, msg, { sendUpdate, sendAgentRequest, respond, log })) return
   if (await settlementTurn(session, msg, { sendUpdate, sendAgentRequest, respond, log })) return
@@ -110,31 +102,6 @@ export async function regressionTurn(
       say('MAIN_REPLY')
       return respond(msg.id, { stopReason: 'end_turn' })
     }
-    if (prompt.includes('E2E_CODEBUDDY_BASH_REPLAY')) {
-      const directory = process.env.MOCK_BASH_GATE_DIR
-      if (directory === undefined) throw new Error('Bash replay requires a fixture gate directory')
-      const controller = new AbortController()
-      const turn = session.turn
-      turn.cancel = () => {
-        turn.cancelled = true
-        controller.abort()
-      }
-      await replayCodeBuddyBash(
-        7,
-        (update) => sendUpdate(session.id, update),
-        async () => {
-          fs.writeFileSync(join(directory, 'bash-terminal-ready'), '')
-          return waitForMarker(
-            join(directory, 'release-bash-terminal'),
-            controller.signal,
-            'Bash terminal replay timed out',
-          )
-        },
-      )
-      if (!controller.signal.aborted) say('Bash replay complete')
-      respond(msg.id, { stopReason: controller.signal.aborted ? 'cancelled' : 'end_turn' })
-      return
-    }
     if (prompt.includes('E2E_UNFINISHED_TOOL_STOP')) {
       sendUpdate(session.id, {
         sessionUpdate: 'tool_call',
@@ -171,7 +138,7 @@ export async function regressionTurn(
       return respond(msg.id, { stopReason: 'end_turn' })
     }
     const recoveryCrash = /E2E_RECOVERY_(QUEUE|PERMISSION)_CRASH/.exec(prompt)?.[1]
-    if (profile === 'devin' && recoveryCrash !== undefined) {
+    if (recoveryCrash !== undefined) {
       const directory = process.env.MOCK_RECOVERY_GATE_DIR
       if (directory === undefined) throw new Error('MOCK_RECOVERY_GATE_DIR is required for recovery E2E')
       fs.mkdirSync(directory, { recursive: true })
@@ -232,79 +199,6 @@ export async function regressionTurn(
     }
     if (prompt.includes('E2E_RECOVERY_FOLLOWUP')) {
       say('E2E_RECOVERY_FOLLOWUP_DONE')
-      return respond(msg.id, { stopReason: 'end_turn' })
-    }
-    const externalChildScenario = /E2E_EXTERNAL_CHILD_(SUCCESS|FAILURE|PARENT_CANCELLED)/.exec(prompt)?.[1]
-    if (profile === 'devin' && externalChildScenario !== undefined) {
-      const directory = process.env.MOCK_EXTERNAL_CHILD_GATE_DIR
-      if (directory === undefined) throw new Error('MOCK_EXTERNAL_CHILD_GATE_DIR is required for external-child E2E')
-      fs.mkdirSync(directory, { recursive: true })
-      const key = externalChildScenario.toLowerCase().replaceAll('_', '-')
-      const toolCallId = `external-child-${key}`
-      const agentId = `external-${key}`
-      const startedFile = `${key}-started.ready`
-      const releaseLaunch = `release-${key}-launch-tool`
-      const toolCompleteFile = `${key}-launch-tool-completed.ready`
-      const releaseChild = `release-${key}-child-terminal`
-      const terminalFile = `${key}-child-terminal.ready`
-      const turnAbort = new AbortController()
-      void cancelled.then(() => turnAbort.abort())
-      sendUpdate(session.id, {
-        sessionUpdate: 'tool_call',
-        toolCallId,
-        title: 'Inspect fixture',
-        kind: 'other',
-        status: 'in_progress',
-        rawInput: { prompt: `Inspect ${key} fixture` },
-        ...(externalChildScenario === 'SUCCESS'
-          ? { content: [{ type: 'content', content: { type: 'text', text: 'Success child tool output fixture.' } }] }
-          : {}),
-        _meta: {
-          'cognition.ai/subagent_started': {
-            agentId,
-            title: `${key} research`,
-            task: `Inspect external child lifecycle: ${key}`,
-          },
-        },
-      })
-      fs.writeFileSync(join(directory, startedFile), 'ready')
-      if (externalChildScenario === 'SUCCESS') {
-        sendUpdate(session.id, {
-          sessionUpdate: 'tool_call',
-          toolCallId: `${toolCallId}:0:content`,
-          title: 'Parent validation',
-          kind: 'other',
-          status: 'completed',
-          rawInput: { file_path: '/work/fixture/parent-check.ts' },
-          rawOutput: { result: 'Parent validation completed.' },
-        })
-      }
-      if (!(await waitForFileGate(directory, releaseLaunch, 'external child launch tool', turnAbort.signal)))
-        return respond(msg.id, { stopReason: 'cancelled' })
-      sendUpdate(session.id, {
-        sessionUpdate: 'tool_call_update',
-        toolCallId,
-        status: 'completed',
-        rawOutput: { result: 'Child launched; awaiting its independent report.' },
-      })
-      fs.writeFileSync(join(directory, toolCompleteFile), 'ready')
-      const releasedChild = await waitForFileGate(directory, releaseChild, 'external child terminal', turnAbort.signal)
-      if (!releasedChild || session.turn?.cancelled === true) return respond(msg.id, { stopReason: 'cancelled' })
-      const failed = externalChildScenario === 'FAILURE'
-      sendUpdate(session.id, {
-        sessionUpdate: 'tool_call_update',
-        toolCallId,
-        status: 'completed',
-        _meta: {
-          'cognition.ai/subagent_completed': {
-            agentId,
-            success: !failed,
-            ...(failed ? {} : { summary: `Inspection complete for ${key}.` }),
-          },
-        },
-      })
-      fs.writeFileSync(join(directory, terminalFile), 'ready')
-      say(`E2E_EXTERNAL_CHILD_${externalChildScenario}_DONE`)
       return respond(msg.id, { stopReason: 'end_turn' })
     }
     if (prompt.includes('E2E_STEERING_ACK_RACE')) {
@@ -600,18 +494,6 @@ export async function regressionTurn(
       await cancelled
       log('regression cancelled')
       return respond(msg.id, { stopReason: 'cancelled' })
-    } else if (profile === 'claude' && prompt.includes('E2E_CLAUDE_ASK_')) {
-      const { tool, request } = claudeQuestionFixture(session.id, prompt.includes('E2E_CLAUDE_ASK_BATCH'))
-      sendUpdate(session.id, { sessionUpdate: 'tool_call', ...tool })
-      const answer = await Promise.race([sendAgentRequest('elicitation/create', request), cancelled.then(() => null)])
-      if (!answer) return respond(msg.id, { stopReason: 'cancelled' })
-      log(`claude answer=${JSON.stringify(answer)}`)
-      sendUpdate(session.id, {
-        sessionUpdate: 'tool_call_update',
-        toolCallId: tool.toolCallId,
-        status: answer.action === 'accept' ? 'completed' : 'failed',
-      })
-      say(answer.action === 'accept' ? 'Answer received' : 'Tool use aborted')
     } else if (prompt.includes('E2E_PERMISSION')) {
       const options = [
         { optionId: 'permit-single', kind: 'allow_once', name: 'Allow this operation' },
@@ -649,49 +531,29 @@ export async function regressionTurn(
       say(`E2E_CONTEXT_${version}_DONE`)
     } else if (prompt.includes('E2E_CHILD')) {
       const toolCallId = 'delegation-1'
-      if (profile === 'claude') {
+      if (profile !== 'codex') {
+        const child = session.id + '-child'
         sendUpdate(session.id, {
-          sessionUpdate: 'tool_call',
-          toolCallId,
-          title: 'Inspect fixture',
-          kind: 'other',
-          status: 'in_progress',
-          rawInput: { prompt: 'E2E_CHILD_TASK', description: 'Inspect fixture' },
-          _meta: { claudeCode: { subagent: true } },
+          sessionUpdate: 'subagent_update',
+          sessionId: child,
+          title: 'Research',
+          state: { state: 'running' },
         })
+        for (const [senderSessionId, recipientSessionId, text] of [
+          [session.id, child, 'E2E_CHILD_TASK'],
+          [child, session.id, 'E2E_CHILD_RESULT'],
+        ] as const)
+          sendUpdate(session.id, {
+            sessionUpdate: 'session_message',
+            messageId: text,
+            senderSessionId,
+            recipientSessionId,
+            content: [{ type: 'text', text }],
+          })
         sendUpdate(session.id, {
-          sessionUpdate: 'tool_call_update',
-          toolCallId,
-          status: 'completed',
-          _meta: {
-            claudeCode: {
-              toolResponse: {
-                agentId: 'child-1',
-                status: 'completed',
-                prompt: 'E2E_CHILD_TASK',
-                content: [{ type: 'text', text: 'E2E_CHILD_RESULT' }],
-              },
-            },
-          },
-        })
-      } else if (profile === 'devin') {
-        sendUpdate(session.id, {
-          sessionUpdate: 'tool_call',
-          toolCallId,
-          title: 'Inspect fixture',
-          kind: 'other',
-          status: 'in_progress',
-          _meta: {
-            'cognition.ai/subagent_started': { agentId: 'child-1', task: 'E2E_CHILD_TASK', title: 'Inspect fixture' },
-          },
-        })
-        sendUpdate(session.id, {
-          sessionUpdate: 'tool_call_update',
-          toolCallId,
-          status: 'completed',
-          _meta: {
-            'cognition.ai/subagent_completed': { agentId: 'child-1', summary: 'E2E_CHILD_RESULT', success: true },
-          },
+          sessionUpdate: 'subagent_update',
+          sessionId: child,
+          state: { state: 'idle', stopReason: 'end_turn' },
         })
       } else {
         // These profiles do not supply the identity/task/result evidence needed

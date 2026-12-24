@@ -116,7 +116,8 @@ export async function optionalToolsTurn(session: MockSession, msg: PromptMessage
     }
     sendPlan('in_progress')
     for (const [index, step] of plan.calls.entries()) {
-      if (!names.includes(step.name)) throw new Error(`Official tool missing from tools/list: ${step.name}`)
+      if (!step.directMcp && !names.includes(step.name))
+        throw new Error(`Official tool missing from tools/list: ${step.name}`)
       const toolCall = {
         toolCallId: `optional-${plan.label}-${index}`,
         name: `mcp__${server.name}__${step.name}`,

@@ -109,7 +109,8 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
         op: 'set',
         path: ['agents', profile],
         value: {
-          name: `Fixture ${profile}`,
+          ...(profile === 'generic' ? {} : { runtime: profile }),
+          name: 'Fixture ' + profile,
           command: process.execPath,
           args: [join(root, 'test/mock-agent/mock-agent.ts')],
           env: {
@@ -1282,7 +1283,7 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
     }
   })
 
-  it.skipIf(profile !== 'devin')(
+  it.skipIf(profile !== 'generic')(
     'keeps the native question layout unchanged when the ACP plugin is toggled',
     async () => {
       const manager = host.ctx.pluginManager
@@ -1684,7 +1685,7 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
     }
   })
 
-  it.skipIf(profile !== 'devin')(
+  it.skipIf(profile !== 'generic')(
     'automatically reconnects after a crash and two transport failures before sending the new input once',
     async () => {
       const offset = existsSync(agentLog) ? readFileSync(agentLog, 'utf8').length : 0
@@ -1748,7 +1749,7 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
     },
   )
 
-  it.skipIf(profile !== 'devin')(
+  it.skipIf(profile !== 'generic')(
     'accepts a new input after a crash exhausts the automatic reconnect budget',
     async () => {
       const offset = existsSync(agentLog) ? readFileSync(agentLog, 'utf8').length : 0
@@ -1784,7 +1785,7 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
     },
   )
 
-  it.skipIf(profile !== 'devin')(
+  it.skipIf(profile !== 'generic')(
     'lets the user reconnect the same missing session again after a crash without replacing its context',
     async () => {
       const offset = existsSync(agentLog) ? readFileSync(agentLog, 'utf8').length : 0
@@ -2270,7 +2271,7 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
     expect(readFileSync(agentLog, 'utf8').split('regression prompt=').at(-1)).not.toContain('E2E_CRASH')
   })
 
-  it.skipIf(profile !== 'devin')('keeps recovery focus and scrolling usable at 200% layout zoom', async () => {
+  it.skipIf(profile !== 'generic')('keeps recovery focus and scrolling usable at 200% layout zoom', async () => {
     const failed = await send('E2E_CRASH', { expectError: true })
     await failed.settled
     await failAutomaticRecovery(page, host.workspaceCwd)
@@ -2413,7 +2414,7 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
     }
   })
 
-  it.skipIf(profile !== 'devin')(
+  it.skipIf(profile !== 'generic')(
     'releases a matching recovery action after a same-session lifecycle refresh',
     async () => {
       const failed = await send('E2E_CRASH', { expectError: true })
@@ -2505,7 +2506,7 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
     },
   )
 
-  it.skipIf(profile !== 'devin')('ignores an old recovery response after switching to a native session', async () => {
+  it.skipIf(profile !== 'generic')('ignores an old recovery response after switching to a native session', async () => {
     const failed = await send('E2E_CRASH', { expectError: true })
     await failed.settled
     await failAutomaticRecovery(page, host.workspaceCwd)
@@ -2958,7 +2959,7 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
     const { settled } = await send('E2E_CHILD')
     await settled
     await page.getByText('E2E_PARENT_DONE', { exact: true }).waitFor()
-    const supported = profile === 'claude' || profile === 'devin'
+    const supported = profile === 'antigravity' || profile === 'generic'
     await expect
       .poll(
         async () =>
@@ -3008,17 +3009,19 @@ describe.each(profiles)('native product parity: %s protocol fixture', (profile) 
     await record.locator(':scope > button').click()
     const transcript = page.locator(`[data-conversation-session="${child.header.id}"]:visible`)
     await transcript.getByText('External Agent record', { exact: true }).waitFor()
-    await transcript.getByText('E2E_CHILD_RESULT', { exact: profile === 'claude' }).waitFor()
+    await transcript.getByText('E2E_CHILD_RESULT', { exact: false }).waitFor()
     expect(await page.locator('[data-composer-input][contenteditable="true"]:visible').count()).toBe(0)
     await page.locator(`[data-row-key="session:${parent.id}"]`).click()
     await page.locator(`[data-conversation-session="${parent.id}"]:visible`).waitFor()
     await closeSessionPanel(page)
     await expandProcess()
-    await page.getByRole('button', { name: 'Open read-only record', exact: true }).first().click()
+    const openRecord = page.getByRole('button', { name: 'Open read-only record', exact: true })
+    await page.getByText('Research', { exact: true }).last().click()
+    await openRecord.click()
     const sidebar = page.locator('[data-sidebar-chat]')
     for (let round = 0; round < 2; round++) {
       if (round) await page.reload()
-      await sidebar.getByText('E2E_CHILD_RESULT', { exact: profile === 'claude' }).waitFor()
+      await sidebar.getByText('E2E_CHILD_RESULT', { exact: false }).waitFor()
       await sidebar.getByText('External Agent record', { exact: true }).waitFor()
       expect(await sidebar.locator('[data-composer-input][contenteditable="true"]:visible').count()).toBe(0)
       expect(await page.locator('[data-composer-input][contenteditable="true"]:visible').count()).toBe(1)

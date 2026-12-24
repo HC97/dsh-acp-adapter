@@ -15,7 +15,6 @@ it.each([false, true])('retains the answer after Reject and reload (remote cance
           name: 'Rejection regression',
           command: process.execPath,
           args: [join(root, 'test/mock-agent/mock-agent.ts')],
-          ...(remoteCancels ? { runtime: 'codebuddy' } : {}),
           env: {
             HOME: host.workspaceCwd,
             MOCK_SCENARIO: 'permission-flow',

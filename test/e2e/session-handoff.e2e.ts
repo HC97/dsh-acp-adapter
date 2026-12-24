@@ -12,7 +12,6 @@ import { handoffWorkspaces } from '../../src/host/handoff/destination.ts'
 import { dockSessionBeside } from './session-panel.ts'
 import { openAcpPluginDetail, returnToConversation } from './plugin-panel.helpers.ts'
 import type { Page } from 'playwright'
-import { CREATOR_PLAN, type CreatorRecord } from '../mock-agent/creator-turn.ts'
 
 class HandoffSource extends LlmAdapter {
   summaries = 0
@@ -61,9 +60,6 @@ async function prepare(host: AdapterWorld, page: Page, scenario: string, browser
           MOCK_PROFILE: 'codex',
           MOCK_SCENARIO: 'regression',
           MOCK_LOG: log,
-          ...(scenario.startsWith('history') && {
-            MOCK_CREATOR_RESULTS: join(host.workspaceCwd, 'history-reads.jsonl'),
-          }),
         },
       },
     },
@@ -152,7 +148,7 @@ async function prepare(host: AdapterWorld, page: Page, scenario: string, browser
   const preview = async () => {
     await handoff.click()
     await expect.poll(() => documentField.inputValue({ timeout: 10000 })).toBe('Generated brief containing SOURCE_ONLY')
-    expect(await editor.getByRole('checkbox').isChecked()).toBe(true)
+    expect(await editor.getByRole('checkbox').count()).toBe(0)
     const id = required(await active.getAttribute('data-conversation-session'))
     expect(id).not.toBe(sourceId)
     expect(await hasHistoryTool(id)).toBe(false)
@@ -390,7 +386,6 @@ it('sends only the edited handoff once when history access is off, including aft
       const destinationId = await preview()
       expect(targetPrompts()).toHaveLength(0)
       await documentField.fill('SHARED_BRIEF')
-      await editor.getByRole('checkbox').uncheck()
       const task = editor.getByRole('textbox', { name: /what should happen next/i })
       const saved = page.waitForResponse(
         (response) =>
@@ -402,7 +397,7 @@ it('sends only the edited handoff once when history access is off, including aft
       expect((await (await saved).json()).result.value).toMatchObject({ document: 'SHARED_BRIEF', allowHistory: false })
       await page.reload()
       await expect.poll(() => documentField.inputValue()).toBe('SHARED_BRIEF')
-      expect(await editor.getByRole('checkbox').isChecked()).toBe(false)
+      expect(await editor.getByRole('checkbox').count()).toBe(0)
       expect(await task.inputValue()).toBe('Only review the tests.')
       expect(targetPrompts()).toHaveLength(0)
       if (evidence)
@@ -436,17 +431,13 @@ it('changes optional tools from plugin details and hands off only the summary', 
     const sourceAgent = required(host.ctx.agents.get(SessionId(f.sourceId)))
     const canCreate = () => Boolean(host.ctx.tools.get('create_agent_session', sourceAgent))
     const detail = await openAcpPluginDetail(page)
-    await detail.getByText('Sessions and collaboration', { exact: true }).click()
+    await detail.getByText('ACP host supplements', { exact: true }).click()
     const create = detail.getByRole('switch', { name: 'Allow models to start Agent chats' })
-    const history = detail.getByRole('switch', { name: 'Allow handoff recipients to read the original chat' })
-    expect(await create.getAttribute('aria-checked')).toBe('true')
-    expect(await history.getAttribute('aria-checked')).toBe('true')
-    expect(canCreate()).toBe(true)
+    expect(await create.getAttribute('aria-checked')).toBe('false')
+    expect(canCreate()).toBe(false)
     await create.click()
-    await expect.poll(canCreate).toBe(false)
-    expect(await history.getAttribute('aria-checked')).toBe('true')
-    await history.click()
-    await expect.poll(() => history.getAttribute('aria-checked')).toBe('false')
+    await expect.poll(canCreate).toBe(true)
+    expect(await detail.getByRole('switch', { name: /read the original chat/ }).count()).toBe(0)
     if (f.evidence)
       await page.screenshot({ path: join(f.evidence, 'optional-session-tools.png'), animations: 'disabled' })
 
@@ -464,179 +455,14 @@ it('changes optional tools from plugin details and hands off only the summary', 
     expect(await f.hasHistoryTool(targetId)).toBe(false)
 
     const settings = await openAcpPluginDetail(page)
-    const heading = settings.getByText('Sessions and collaboration', { exact: true })
+    const heading = settings.getByText('ACP host supplements', { exact: true })
     await heading.waitFor()
     if (!(await create.isVisible())) await heading.click()
     await create.click()
-    await expect.poll(canCreate).toBe(true)
-    await history.click()
-    await expect.poll(() => history.getAttribute('aria-checked')).toBe('true')
+    await expect.poll(canCreate).toBe(false)
     expect(await f.hasHistoryTool(targetId)).toBe(false)
   })
 }, 120000)
-
-it('grants history access only after the handoff is explicitly sent', async () => {
-  await withHandoff(
-    'history',
-    async ({
-      host,
-      page,
-      sourceId,
-      choose,
-      preview,
-      active,
-      editor,
-      hasHistoryTool,
-      targetPrompts,
-      expectOriginalDefault,
-      backToSource,
-    }) => {
-      const { project, checkout } = await enterSourceCheckout(host, sourceId)
-      await choose()
-      const grantedId = await preview()
-      const target = required(host.ctx.agents.get(SessionId(grantedId)))
-      expect(host.ctx.workingDirectory.get(target.session)).toBe(checkout)
-      expect(project.sessionIds).toContain(target.id)
-      expect(targetPrompts()).toHaveLength(0)
-      const [deliveredTo] = await Promise.all([
-        host.whenTurnSettled(),
-        editor.getByRole('button', { name: 'Send', exact: true }).click(),
-      ])
-      expect(deliveredTo).toBe(grantedId)
-      await active.getByText('E2E_DONE mock-model-b', { exact: true }).waitFor()
-      expect(targetPrompts()).toHaveLength(1)
-      expect(targetPrompts()[0]).toContain('Generated brief containing SOURCE_ONLY')
-      expect(targetPrompts()[0]).toContain('read_handoff_history')
-      expect(targetPrompts()[0]).not.toContain('My unsent source draft')
-      expect(await hasHistoryTool(grantedId)).toBe(true)
-      expectOriginalDefault('after delivering the handoff with history access')
-      const name = 'read_handoff_history'
-      const calls = [
-        { name, arguments: { query: 'source_only', role: 'user' } },
-        // The handoff summary was produced after the source cut, and an unsent draft is never a turn.
-        { name, arguments: { query: 'source_only', role: 'assistant' } },
-        { name, arguments: { query: 'unsent source draft' } },
-      ]
-      const plan = { label: 'history-search', fixtureAvailable: false, requiredTools: [name], calls }
-      const settled = host.whenTurnSettled()
-      await writeComposerDraft(page, active.locator('[data-composer-input]'), CREATOR_PLAN + JSON.stringify(plan))
-      await active.getByRole('button', { name: 'Send message', exact: true }).click()
-      expect(await settled).toBe(grantedId)
-      await active.getByText(`E2E_CREATOR_DONE ${plan.label}`, { exact: true }).waitFor()
-      const reads: CreatorRecord[] = readFileSync(join(host.workspaceCwd, 'history-reads.jsonl'), 'utf8')
-        .trim()
-        .split('\n')
-        .map((line) => JSON.parse(line))
-      expect(reads.filter((row) => row.kind === 'failure')).toEqual([])
-      expect(reads.filter((row) => row.kind === 'call').map((row) => JSON.parse(row.text!))).toEqual([
-        { messages: [{ role: 'user', text: 'Please discuss SOURCE_ONLY.' }], nextCursor: null },
-        { messages: [], nextCursor: null },
-        { messages: [], nextCursor: null },
-      ])
-      await backToSource()
-    },
-  )
-})
-
-it('rechecks an issued history cursor after the native workspace archive action', async () => {
-  await withHandoff('history-archive', async ({ host, page, active, sourceId, choose, preview, editor, evidence }) => {
-    const registry = required(handoffWorkspaces(host.ctx))
-    const project = required(registry.list().find((row) => row.sessionIds.includes(SessionId(sourceId))))
-    const composer = active.locator('[data-composer-input]')
-    const sendButton = active.getByRole('button', { name: 'Send message', exact: true })
-    const send = async (text: string, continuation = '') => {
-      await writeComposerDraft(page, composer, text)
-      if (continuation) {
-        // The prefix establishes Lexical's selection; insert the pagination fixture in one edit.
-        await page.keyboard.insertText(continuation)
-        expect(await composer.innerText()).toBe(text + continuation)
-      }
-      const [sessionId] = await Promise.all([host.whenTurnSettled(), sendButton.click()])
-      return sessionId
-    }
-    const tail = 'ARCHIVE_SECOND_PAGE'
-    expect(await send('ARCHIVE_FIRST_PAGE ', 'a'.repeat(9000) + tail)).toBe(sourceId)
-    await choose()
-    const target = await preview()
-    const [deliveredTo] = await Promise.all([
-      host.whenTurnSettled(),
-      editor.getByRole('button', { name: 'Send', exact: true }).click(),
-    ])
-    expect(deliveredTo).toBe(target)
-    await active.getByText('E2E_DONE mock-model-b', { exact: true }).waitFor()
-
-    const history = 'read_handoff_history'
-    const read = async (label: string, args: Record<string, unknown>) => {
-      const plan = { label, fixtureAvailable: false, requiredTools: [], calls: [{ name: history, arguments: args }] }
-      expect(await send(CREATOR_PLAN + JSON.stringify(plan))).toBe(target)
-      const records: CreatorRecord[] = readFileSync(join(host.workspaceCwd, 'history-reads.jsonl'), 'utf8')
-        .trim()
-        .split('\n')
-        .map((row) => JSON.parse(row))
-      return records.filter((row) => row.label === label)
-    }
-    const first = await read('first', { role: 'user' })
-    expect(first.find((row) => row.kind === 'complete')).toBeDefined()
-    const firstText = required(first.find((row) => row.kind === 'call')?.text)
-    expect(firstText).toContain('ARCHIVE_FIRST_PAGE')
-    expect(firstText).not.toContain(tail)
-    const cursor = JSON.parse(firstText).nextCursor
-    expect(typeof cursor).toBe('string')
-    const access = await read('before-archive', { cursor })
-    expect(access.find((row) => row.kind === 'call')?.text).toContain(tail)
-
-    const archive = async () => {
-      await page.locator(`[data-row-key="workspace:${project.id}"]`).click({ button: 'right' })
-      await page.getByRole('menuitem', { name: 'Archive all sessions', exact: true }).click()
-    }
-    await writeComposerDraft(page, composer, 'E2E_STOP')
-    await sendButton.click()
-    await active.getByText('E2E_RUNNING', { exact: true }).waitFor()
-    await archive()
-    await page.getByText('1 session is still running. Stop it and try again.', { exact: true }).waitFor()
-    expect(registry.archivedSessionIds).not.toContain(SessionId(sourceId))
-    expect(registry.archivedSessionIds).not.toContain(SessionId(target))
-    if (evidence) await page.screenshot({ path: join(evidence, 'archive-active.png'), animations: 'disabled' })
-    const [stoppedId] = await Promise.all([
-      host.whenTurnSettled(),
-      page.getByRole('button', { name: 'Stop generating', exact: true }).click(),
-    ])
-    expect(stoppedId).toBe(target)
-    await archive()
-    await expect.poll(() => registry.archivedSessionIds).toEqual(expect.arrayContaining([sourceId, target]))
-    if (evidence) await page.screenshot({ path: join(evidence, 'archive-idle.png'), animations: 'disabled' })
-
-    // Reopen only the recipient so it can actually present the same cursor over MCP.
-    await host.ctx.workspaceController.unarchiveSession({ sessionId: SessionId(target) })
-    await page.locator(`[data-row-key="session:${target}"]`).click()
-    expect(registry.archivedSessionIds).toContain(SessionId(sourceId))
-    const firstPageDenied = await read('after-archive-first-page', { role: 'user' })
-    const nextPageDenied = await read('after-archive-next-page', { cursor })
-    for (const refused of [firstPageDenied, nextPageDenied]) {
-      expect(refused.find((row) => row.kind === 'directory')?.names).not.toContain(history)
-      expect(refused.find((row) => row.kind === 'call')?.text).toBe('ACP_TEAM_TOOL_UNAVAILABLE')
-      expect(refused.find((row) => row.kind === 'failure')).toBeDefined()
-      expect(refused.find((row) => row.kind === 'complete')).toBeUndefined()
-    }
-    if (evidence)
-      writeFileSync(
-        join(evidence, 'archive-handoff.json'),
-        JSON.stringify(
-          {
-            sourceId,
-            target,
-            cursor,
-            secondPageContainedTailBeforeArchive: true,
-            sourceRemainsArchived: true,
-            firstPageDenied,
-            nextPageDenied,
-          },
-          null,
-          2,
-        ),
-      )
-  })
-})
 
 it.each(['blank', 'handoff'] as const)(
   'keeps a sidebar-only %s transition in the pane that chose it',

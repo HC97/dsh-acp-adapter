@@ -1,16 +1,7 @@
-param([switch]$Live, [switch]$DevinAccount)
 # CI bootstrap only. All package commands run in the unprivileged child account.
 $ErrorActionPreference = 'Stop'
-$liveToken = $env:WINDSURF_API_KEY
-Remove-Item Env:WINDSURF_API_KEY -ErrorAction SilentlyContinue
-if ($Live -and $DevinAccount) { throw 'Choose a single Devin test mode' }
-$usesLogin = $Live -or $DevinAccount
-if ($usesLogin -and !$liveToken) { throw 'Missing DEVIN_CLI_TOKEN Secret' }
-if ($Live -and $env:DEVIN_TEST_MODEL -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\z') { throw 'Live Windows CI requires the configured Devin test model' }
-if ($Live -and ($env:GITHUB_RUN_ID -notmatch '^\d{1,15}$' -or $env:GITHUB_RUN_ATTEMPT -notmatch '^\d{1,15}$')) { throw 'Live Windows CI requires numeric workflow run metadata' }
 $auditUser = 'dsh-acp-ci'
 $auditRoot = Join-Path $env:RUNNER_TEMP ('dsh-acp-user-' + [guid]::NewGuid().ToString('N'))
-$runnerTraceDirectory = $env:DEVIN_LIVE_TRACE_DIR
 $workspace = (Get-Location).Path
 $developerKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock'
 $developerProperty = 'AllowDevelopmentWithoutDevLicense'
@@ -20,8 +11,6 @@ $createdUser = $false
 $createdProfileSid = $null
 $child = $null
 $grantedWorkspace = $false
-$traceCopyFailed = $false
-$traceRunSucceeded = $false
 $primaryFailure = $null
 $cleanupFailures = [System.Collections.Generic.List[string]]::new()
 function Invoke-AuditCleanup([string]$Operation, [scriptblock]$Action) {
@@ -36,11 +25,6 @@ function Invoke-AuditCleanup([string]$Operation, [scriptblock]$Action) {
 try {
   New-Item -ItemType Directory -Path $auditRoot | Out-Null
   $createdAuditRoot = $true
-  if ($Live) {
-    if (!$runnerTraceDirectory) { throw 'Live Windows CI requires a dedicated trace output directory' }
-    New-Item -ItemType Directory -Path (Join-Path $auditRoot 'devin-live-diagnostics') -Force | Out-Null
-    New-Item -ItemType Directory -Path $runnerTraceDirectory -Force | Out-Null
-  }
   # Include npm so the ordinary user can install its own pinned pnpm without
   # relying on an administrator's package-manager installation or cache.
   Copy-Item (Split-Path (Get-Command node).Source) (Join-Path $auditRoot 'node') -Recurse
@@ -73,21 +57,8 @@ try {
   $stdout = Join-Path $auditRoot 'stdout.log'
   $stderr = Join-Path $auditRoot 'stderr.log'
   $arguments = '-NoLogo -NoProfile -NonInteractive -File "' + (Join-Path $workspace 'scripts/windows-user-ci.ps1') + '" -AuditRoot "' + $auditRoot + '"'
-  if ($Live) {
-    if ([string]::IsNullOrWhiteSpace($env:DEVIN_TEST_COST) -or $env:DEVIN_TEST_COST.Length -gt 512) { throw 'Missing or invalid authorized Devin price' }
-    $costBase64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($env:DEVIN_TEST_COST))
-    $arguments += ' -Live -DevinTestModel ' + $env:DEVIN_TEST_MODEL + ' -DevinTestCostBase64 ' + $costBase64 + ' -WorkflowRunId ' + $env:GITHUB_RUN_ID + ' -WorkflowRunAttempt ' + $env:GITHUB_RUN_ATTEMPT
-  }
-  if ($DevinAccount) { $arguments += ' -DevinAccount' }
-  $childEnvironment = @{}
-  if ($usesLogin) { $childEnvironment.WINDSURF_API_KEY = $liveToken }
-  $liveToken = $null
-  try {
-    $child = Start-Process -FilePath (Get-Command pwsh).Source -ArgumentList $arguments -WorkingDirectory $workspace -Credential $credentials -LoadUserProfile -RedirectStandardOutput $stdout -RedirectStandardError $stderr -Environment $childEnvironment -PassThru
-  } finally {
-    $childEnvironment.Clear()
-  }
-  $timeoutMs = if ($Live) { 9 * 60000 } else { 30 * 60000 }
+  $child = Start-Process -FilePath (Get-Command pwsh).Source -ArgumentList $arguments -WorkingDirectory $workspace -Credential $credentials -LoadUserProfile -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+  $timeoutMs = 30 * 60000
   if (!$child.WaitForExit($timeoutMs)) { throw 'Ordinary-user CI timed out' }
   $child.WaitForExit()
   Write-Host "Ordinary-user CI exit code: $($child.ExitCode)"
@@ -98,7 +69,6 @@ try {
     Get-Content -Raw $summary | Add-Content -Path $env:GITHUB_STEP_SUMMARY
   }
   if ($child.ExitCode -ne 0) { throw "Ordinary-user CI failed: $($child.ExitCode)" }
-  $traceRunSucceeded = $true
 } catch {
   $primaryFailure = $_
 } finally {
@@ -112,22 +82,6 @@ try {
       } finally {
         $child.Dispose()
       }
-    }
-  }
-  if ($Live) {
-    try {
-      $childTraceDirectory = Join-Path $auditRoot 'devin-live-diagnostics'
-      $safeTraceFiles = @(Get-ChildItem -LiteralPath $childTraceDirectory -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^real-devin-live-[a-f0-9]{24}\.jsonl$' })
-      foreach ($traceFile in $safeTraceFiles) {
-        Copy-Item -LiteralPath $traceFile.FullName -Destination (Join-Path $runnerTraceDirectory $traceFile.Name) -Force
-      }
-      if ($safeTraceFiles.Count -eq 0) {
-        $traceCopyFailed = $true
-        Write-Warning 'No safe Devin live JSONL trace was produced by the ordinary-user process'
-      }
-    } catch {
-      $traceCopyFailed = $true
-      Write-Warning 'Could not copy the safe Devin live JSONL trace before audit cleanup'
     }
   }
   Invoke-AuditCleanup 'developer mode' {
@@ -177,9 +131,6 @@ try {
       node -e "require('node:fs/promises').rm(process.argv[1], { recursive: true, force: true, maxRetries: 12, retryDelay: 300 }).catch(e => { console.error(e.code, e.syscall); process.exitCode = 1 })" $auditRoot
       if ($LASTEXITCODE -ne 0 -or (Test-Path -LiteralPath $auditRoot)) { throw 'Could not remove the audit directory' }
     }
-  }
-  if ($Live -and $traceRunSucceeded -and $traceCopyFailed) {
-    $cleanupFailures.Add('Failed to preserve safe Devin live diagnostics')
   }
 }
 if ($null -ne $primaryFailure) { throw $primaryFailure }

@@ -74,15 +74,15 @@ node scripts/github-release.ts --tag v0.1.6-alpha.2.0 --backfill --changelog CHA
 
 ## Agent 目录快照
 
-目录快照随插件包发布，运行时不联网刷新。发布前的 Registry 同步只有完整验证通过才替换本次构建输入。网络或校验失败时沿用该标签中的已验证快照。实际使用的 JSON、哈希和报告保存在 `release-registry-snapshot` CI artifact，工作流重试应复用它。同步成功可能改变包内容却不回写 Git tag，因此复现发行须使用归档快照或实际发布 tarball，不能只 checkout 标签。
+完整目录快照仅用作构建输入。安装包保留 Codex 预设和版本对照，运行时不联网刷新。发布前的 Registry 同步只有完整验证通过才替换本次构建输入。网络或校验失败时沿用该标签中的已验证快照。实际使用的 JSON、哈希和报告保存在 `release-registry-snapshot` CI artifact，工作流重试应复用它。同步成功可能改变包内容却不回写 Git tag，因此复现发行须使用归档快照或实际发布 tarball，不能只 checkout 标签。
 
 如需离线演练同一次运行的快照复用，在 [Manual checks](../.github/workflows/manual-checks.yml) 勾选 `registry_checkpoint`，首次成功后重跑该任务。
 
 要更新仓库里的回退基线，手动运行 [registry sync 工作流](../.github/workflows/registry-sync.yml)，检查 `registry-snapshot-for-review` 的报告，只将成功验证的两个 JSON 通过普通 PR 放回 `assets/registry/`。`fallback` 结果不代表新目录。目录快照校验也不等于逐个 Agent 的运行验收。
 
-同步报告的 **Agent icons** 会列出需要复核的条目。先看 [图标来源清单](../assets/agent-icons/sources.json) 和[字段说明](../assets/agent-icons/NOTICE.md)。同步只比对固定 ACP CDN 上的图标，网址变化、文件内容变化、新增或缺失 ID、读取失败都交给人工复核。重跑使用首次报告。图标读取失败不阻断目录更新，未知条目使用通用图标。
+同步报告只核对两个预设的图标。查看[图标来源](../assets/agent-icons/sources.json)和[授权说明](../assets/agent-icons/NOTICE.md)，核实固定 ACP CDN 地址、内容摘要和对应产品。
 
-复核时对照产品官网，确认小尺寸、深浅色和别名。保留证据不足的原图，标记 `unconfirmed`。确认变更后再更新 `icons.json`、来源和摘要，执行 `pnpm exec vitest run test/unit/client/agent-icon.spec.ts test/unit/scripts/agent-icons.spec.ts`。同步不会自动替换素材，也不会检测官网单独换标。
+复核小尺寸、深浅色和产品标识。确认变更后再更新图标、来源和摘要，运行图标与目录回归测试。
 
 ## 桌面版本与回退
 

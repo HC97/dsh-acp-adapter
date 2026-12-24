@@ -12,7 +12,6 @@ import {
   type AcpPermissionAuditRecord,
 } from '../../../src/domain/policy/permissions.ts'
 import type { AcpNativeUserQuestionService } from '../../../src/domain/policy/elicitation.ts'
-import { intactPermissionInput } from '../../e2e/live-devin-team-scope.ts'
 
 // Use the pinned, published service through the existing Host installation.
 const requireDsh = createRequire(import.meta.resolve('@deepseek-ai/dsh/package.json'))
@@ -142,11 +141,9 @@ describe('external permission root presentation', () => {
       expect(alternate.detail).toContain(JSON.stringify(text).slice(1, -1))
       const asked = records.find((entry) => entry.data.phase === 'asked')!.data
       if (asked.phase !== 'asked') throw new Error('expected asked audit')
-      expect(() => intactPermissionInput(asked.toolCall.rawInputSummary, asked.toolCall.rawInputHash)).toThrow()
-      expect(intactPermissionInput(asked.toolCall.rawInputSummary, asked.toolCall.rawInputHash, detail)).toEqual(input)
-      expect(() =>
-        intactPermissionInput(asked.toolCall.rawInputSummary, asked.toolCall.rawInputHash, `${detail}\n\n${detail}`),
-      ).toThrow('DETAIL_INVALID')
+      expect(asked.toolCall.rawInputSummary?.length).toBeLessThan(text.length)
+      expect(asked.toolCall.rawInputHash).toBeTruthy()
+      expect(detail.split(JSON.stringify(text).slice(1, -1))).toHaveLength(2)
       return { answers: [] }
     })
     f.ctx.on('user-questions/request', ask as never)
@@ -154,7 +151,6 @@ describe('external permission root presentation', () => {
       getAgent: () => f.child,
       userQuestions: f.native,
       permissionQuestions: f.presenter(f.child, locale),
-      permissionProfile: 'devin',
       audit: {
         append: async (entry) => {
           records.push(entry)

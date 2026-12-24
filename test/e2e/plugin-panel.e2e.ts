@@ -183,11 +183,11 @@ it('hosts ACP configuration on the native bundle detail page', async () => {
   try {
     await host.ctx.settings.replace('dsh-acp-adapter', {
       agents: {
-        devin: {
+        generic: {
           name: originalName,
           command: process.execPath,
           args: [join(root, 'test/mock-agent/mock-agent.ts')],
-          env: { HOME: host.workspaceCwd, MOCK_SCENARIO: 'regression', MOCK_PROFILE: 'devin' },
+          env: { HOME: host.workspaceCwd, MOCK_SCENARIO: 'regression', MOCK_PROFILE: 'generic' },
         },
       },
     })
@@ -237,7 +237,7 @@ it('hosts ACP configuration on the native bundle detail page', async () => {
     await panel.getByText(en.maintenanceSettings, { exact: true }).click()
     await page.screenshot({ path: join(evidence, 'light.png'), fullPage: true, animations: 'disabled' })
 
-    const card = panel.locator('[data-dsh-acp-agent="devin"]')
+    const card = panel.locator('[data-dsh-acp-agent="generic"]')
     await manageAgent(panel, 'Edit')
     const name = detail.getByLabel('Display name', { exact: true })
     expect(await name.inputValue()).toBe(originalName)
@@ -339,11 +339,11 @@ it('hosts ACP configuration on the native bundle detail page', async () => {
     expect(await panel.getByRole('button', { name: 'Add Agent', exact: true }).isEnabled()).toBe(true)
     await host.ctx.settings.replace('dsh-acp-adapter', {
       agents: {
-        devin: {
+        generic: {
           name: '面板预览 Agent',
           command: process.execPath,
           args: [join(root, 'test/mock-agent/mock-agent.ts')],
-          env: { HOME: host.workspaceCwd, MOCK_SCENARIO: 'regression', MOCK_PROFILE: 'devin' },
+          env: { HOME: host.workspaceCwd, MOCK_SCENARIO: 'regression', MOCK_PROFILE: 'generic' },
         },
       },
     })
@@ -375,11 +375,11 @@ it('ignores stale bound-session counts after cancelling, switching agents, and u
   try {
     await host.ctx.settings.replace('dsh-acp-adapter', {
       agents: {
-        devin: {
-          name: 'Devin fixture',
+        generic: {
+          name: 'Generic fixture',
           command: process.execPath,
           args: [join(root, 'test/mock-agent/mock-agent.ts')],
-          env: { HOME: host.workspaceCwd, MOCK_SCENARIO: 'regression', MOCK_PROFILE: 'devin' },
+          env: { HOME: host.workspaceCwd, MOCK_SCENARIO: 'regression', MOCK_PROFILE: 'generic' },
         },
         codex: {
           name: 'Codex fixture',
@@ -408,45 +408,45 @@ it('ignores stale bound-session counts after cancelling, switching agents, and u
     await page.goto(host.authenticatedUrl)
     await connectFreshWorkspace(page, host.workspaceCwd)
     const detail = await openAcpPluginDetail(page)
-    const devin = detail.locator('[data-dsh-acp-agent="devin"]')
+    const generic = detail.locator('[data-dsh-acp-agent="generic"]')
     const codex = detail.locator('[data-dsh-acp-agent="codex"]')
     expect(await detail.getByRole('button', { name: 'Check all Agents', exact: true }).count()).toBe(0)
 
-    await manageAgent(devin, 'Delete')
+    await manageAgent(generic, 'Delete')
     await expect.poll(() => pending.length).toBe(1)
-    await devin.getByText(en.removeChecking, { exact: true }).waitFor()
-    const confirm = devin.getByRole('button', { name: en.confirmRemoveAgent })
+    await generic.getByText(en.removeChecking, { exact: true }).waitFor()
+    const confirm = generic.getByRole('button', { name: en.confirmRemoveAgent })
     expect(await confirm.isDisabled()).toBe(true)
-    await devin.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await generic.getByRole('button', { name: 'Cancel', exact: true }).click()
 
     // Reopen the same card. Resolve request two first, then the cancelled
     // request one; the newer count must remain visible.
-    await manageAgent(devin, 'Delete')
+    await manageAgent(generic, 'Delete')
     await expect.poll(() => pending.length).toBe(2)
-    expect(pending.map((request) => request.agentId)).toEqual(['devin', 'devin'])
-    pending[1]!.resolve({ agentId: 'devin', count: 23 })
-    await devin.getByText(/23 existing sessions/).waitFor()
+    expect(pending.map((request) => request.agentId)).toEqual(['generic', 'generic'])
+    pending[1]!.resolve({ agentId: 'generic', count: 23 })
+    await generic.getByText(/23 existing sessions/).waitFor()
     expect(await confirm.isEnabled()).toBe(true)
-    const firstResponse = waitForBoundSessionsCount(page, 'devin', 11)
-    pending[0]!.resolve({ agentId: 'devin', count: 11 })
+    const firstResponse = waitForBoundSessionsCount(page, 'generic', 11)
+    pending[0]!.resolve({ agentId: 'generic', count: 11 })
     await pending[0]!.returned
     await firstResponse
     await page.evaluate(
       () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
     )
-    await devin.getByText(/23 existing sessions/).waitFor()
-    expect(await devin.getByText(/11 existing sessions/).count()).toBe(0)
+    await generic.getByText(/23 existing sessions/).waitFor()
+    expect(await generic.getByText(/11 existing sessions/).count()).toBe(0)
 
-    await devin.getByRole('button', { name: 'Cancel', exact: true }).click()
-    await manageAgent(devin, 'Delete')
+    await generic.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await manageAgent(generic, 'Delete')
     await expect.poll(() => pending.length).toBe(3)
-    await devin.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await generic.getByRole('button', { name: 'Cancel', exact: true }).click()
     await manageAgent(codex, 'Delete')
     await expect.poll(() => pending.length).toBe(4)
     pending[3]!.resolve({ agentId: 'codex', count: 31 })
     await codex.getByText(/31 existing sessions/).waitFor()
-    const switchedResponse = waitForBoundSessionsCount(page, 'devin', 17)
-    pending[2]!.resolve({ agentId: 'devin', count: 17 })
+    const switchedResponse = waitForBoundSessionsCount(page, 'generic', 17)
+    pending[2]!.resolve({ agentId: 'generic', count: 17 })
     await pending[2]!.returned
     await switchedResponse
     await page.evaluate(
@@ -456,17 +456,17 @@ it('ignores stale bound-session counts after cancelling, switching agents, and u
     expect(await codex.getByText(/17 existing sessions/).count()).toBe(0)
 
     await codex.getByRole('button', { name: 'Cancel', exact: true }).click()
-    await manageAgent(devin, 'Delete')
+    await manageAgent(generic, 'Delete')
     await expect.poll(() => pending.length).toBe(5)
     pending[4]!.resolve({ agentId: 'codex', count: 0 })
-    await devin.getByText(en.removeUnknown, { exact: true }).waitFor()
+    await generic.getByText(en.removeUnknown, { exact: true }).waitFor()
     expect(await confirm.isEnabled()).toBe(true)
-    await devin.getByRole('button', { name: 'Retry', exact: true }).click()
+    await generic.getByRole('button', { name: 'Retry', exact: true }).click()
     await expect.poll(() => pending.length).toBe(6)
     expect(await confirm.isDisabled()).toBe(true)
     await backToPluginList(detail)
-    const unmountedResponse = waitForBoundSessionsCount(page, 'devin', 45)
-    pending[5]!.resolve({ agentId: 'devin', count: 45 })
+    const unmountedResponse = waitForBoundSessionsCount(page, 'generic', 45)
+    pending[5]!.resolve({ agentId: 'generic', count: 45 })
     await pending[5]!.returned
     await unmountedResponse
     await page.evaluate(

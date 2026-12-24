@@ -1453,7 +1453,7 @@ describe('ACP activity conversation node', () => {
     expect(rows.map((row) => row.activityId)).toEqual(['user-1:tool:real-call'])
   })
 
-  it('also hides legacy projection rows without replacing their source tool', () => {
+  it('keeps the ACP child link independent of an unrelated tool with the same title', () => {
     const base = {
       dshSessionId: 'parent',
       ownerDshSessionId: 'parent',
@@ -1474,7 +1474,8 @@ describe('ACP activity conversation node', () => {
         rawDetail: JSON.stringify({ projectedChildSessionId: 'child-1' }),
       },
     ])
-    expect(rows.map((row) => row.activityId)).toEqual(['tool:call-1'])
+    expect(rows.map((row) => row.activityId)).toEqual(['tool:call-1', 'delegated-record:child-1'])
+    expect(visibleActivityRows([{ ...rows[1]!, status: 'running' }])).toEqual([])
   })
 
   it('shares one live stream while lazily loading only visible turns and retaining newer live results', async () => {

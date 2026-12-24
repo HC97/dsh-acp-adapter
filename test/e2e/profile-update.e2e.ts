@@ -10,33 +10,33 @@ it('keeps working ACP routes after a refused profile update and supports repair 
   const host = await launchAdapterWorld()
   try {
     const config = {
-      name: 'Original Devin',
+      name: 'Original fixture',
       command: process.execPath,
       args: [join(root, 'test/mock-agent/mock-agent.ts')],
-      env: { HOME: host.workspaceCwd, MOCK_SCENARIO: 'regression', MOCK_PROFILE: 'devin' },
+      env: { HOME: host.workspaceCwd, MOCK_SCENARIO: 'regression', MOCK_PROFILE: 'generic' },
     }
-    await host.ctx.settings.replace('dsh-acp-adapter', { agents: { devin: config } })
-    const provider = () => host.ctx.llm.listProviders().find((item) => item.id === 'acp-devin')
+    await host.ctx.settings.replace('dsh-acp-adapter', { agents: { generic: config } })
+    const provider = () => host.ctx.llm.listProviders().find((item) => item.id === 'acp-generic')
     await vi.waitFor(() => expect(provider()?.name).toBe(`${config.name} · ACP`))
     // ConfigEditor and Loader use Standard Schema validation, not the callable
     // schema entry point. Invalid updates must leave the accepted profile live.
     await expect(
       host.ctx.settings.replace('dsh-acp-adapter', {
         agents: {
-          devin: config,
-          duplicate: { ...config, runtime: 'devin' },
+          first: { ...config, runtime: 'codex' },
+          duplicate: { ...config, runtime: 'codex' },
         },
       }),
     ).rejects.toThrow()
     await expect(
       host.ctx.settings.replace('dsh-acp-adapter', {
         agents: {
-          devin: { ...config, command: 'devin acp' },
+          generic: { ...config, command: 'generic acp' },
         },
       }),
     ).rejects.toThrow()
     expect(provider()?.name).toBe(`${config.name} · ACP`)
-    await host.ctx.agentDefaultModel.saveSelection({ provider: 'acp-devin', model: 'mock-model-a' })
+    await host.ctx.agentDefaultModel.saveSelection({ provider: 'acp-generic', model: 'mock-model-a' })
     const { sessionId } = await host.ctx.sessionController.create({ cwd: host.workspaceCwd })
     const session = required(host.ctx.sessions.get(sessionId))
     const prompt = async () => {
@@ -76,7 +76,7 @@ it('keeps working ACP routes after a refused profile update and supports repair 
     try {
       await host.ctx.settings.replace('dsh-acp-adapter', {
         agents: {
-          devin: { ...config, name: 'Uncommitted name' },
+          generic: { ...config, name: 'Uncommitted name' },
           collision: { ...config, name: 'Conflicting profile' },
         },
       })
@@ -86,12 +86,12 @@ it('keeps working ACP routes after a refused profile update and supports repair 
     } finally {
       release()
     }
-    await host.ctx.settings.replace('dsh-acp-adapter', { agents: { devin: { ...config, name: 'Repaired Devin' } } })
-    await vi.waitFor(() => expect(provider()?.name).toBe('Repaired Devin · ACP'))
+    await host.ctx.settings.replace('dsh-acp-adapter', { agents: { generic: { ...config, name: 'Repaired fixture' } } })
+    await vi.waitFor(() => expect(provider()?.name).toBe('Repaired fixture · ACP'))
     await prompt()
     await host.ctx.settings.replace('dsh-acp-adapter', { agents: {} })
     await vi.waitFor(() => expect(provider()).toBeUndefined())
-    expect((await host.ctx.modelController.catalog()).routableProviders).not.toContain('acp-devin')
+    expect((await host.ctx.modelController.catalog()).routableProviders).not.toContain('acp-generic')
   } finally {
     await host.close()
   }

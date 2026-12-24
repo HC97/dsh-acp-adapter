@@ -29,10 +29,10 @@
 
 插件从 `0.4.0-rc.1` 起独立编号。请按兼容列表选择宿主。旧独立 ACP 预设的历史仍可查看，如需续聊，请先阅读[旧配置与迁移](docs/agent-compatibility.md#旧配置与迁移)。
 
-**本地候选包**　`@zaimokuza/dsh-acp-adapter@0.4.0-rc.1` 适用于 DSH `0.3.0-rc.3` 和 `0.3.0-rc.4`。在安装包所在目录运行以下命令即可安装到 Web 配置。
+**本地候选包**　`@zaimokuza/dsh-acp-adapter@0.4.0-rc.2` 适用于 DSH `0.3.0-rc.3` 和 `0.3.0-rc.4`。在安装包所在目录运行以下命令即可安装到 Web 配置。
 
 ```sh
-dsh plugin --profile web add ./zaimokuza-dsh-acp-adapter-0.4.0-rc.1.tgz --save-exact
+dsh plugin --profile web add ./zaimokuza-dsh-acp-adapter-0.4.0-rc.2.tgz --save-exact
 ```
 
 **通过 npm 包名安装后更新**　打开 **插件 → 已安装 → ACP 适配器 → 版本**，点击 **重新检查**。展开列表，勾选 **显示预发布版本**，在匹配的版本旁点击 **更新** 并确认。通过本地包或 Git 安装时，详情页没有这份版本列表。
@@ -44,6 +44,8 @@ dsh plugin --profile web add ./zaimokuza-dsh-acp-adapter-0.4.0-rc.1.tgz --save-e
 1. 在运行 DSH 的电脑上[安装并登录 Agent CLI](docs/agent-compatibility.md#启动与登录)。
 2. 打开 **插件 → ACP 适配器 → 添加 Agent**，选择预设或手动添加。保存后等待连接检查完成。
 3. 在新会话右下角打开模型菜单，按图标和名称选择 Agent。若连接成功但没有列出模型，选择 **Agent 当前配置**。
+
+Windows 上手动连接时，请填写可直接启动的程序。仅提供 npm .cmd 启动脚本的 Agent 可将 node.exe 填为程序，将实际入口脚本路径作为第一个参数。插件仅为 Codex 预设自动解析受支持的 npm 启动脚本。
 
 ## 开始工作
 

@@ -29,22 +29,24 @@ async function setup() {
     await ownedHost.ctx.settings.replace('dsh-acp-adapter', {
       acpSupplements: { schedule: true },
       agents: {
-        devin: {
+        generic: {
           name: 'ACP Schedule fixture',
           command: process.execPath,
           args: [join(root, 'test/mock-agent/mock-agent.ts')],
           env: {
             HOME: ownedHost.workspaceCwd,
             MOCK_SCENARIO: 'regression',
-            MOCK_PROFILE: 'devin',
+            MOCK_PROFILE: 'generic',
             MOCK_SCHEDULE_RESULTS: fixtureLog,
             MOCK_SCHEDULE_ACTIVE_DUE_FILE: activeDueFile,
           },
         },
       },
     })
-    await vi.waitFor(() => expect(ownedHost.ctx.llm.listProviders().some((item) => item.id === 'acp-devin')).toBe(true))
-    await ownedHost.ctx.agentDefaultModel.saveSelection({ provider: 'acp-devin', model: 'mock-model-a' })
+    await vi.waitFor(() =>
+      expect(ownedHost.ctx.llm.listProviders().some((item) => item.id === 'acp-generic')).toBe(true),
+    )
+    await ownedHost.ctx.agentDefaultModel.saveSelection({ provider: 'acp-generic', model: 'mock-model-a' })
     const ownedBrowser = await launchBrowser({
       headless: true,
       ...(process.env.DSH_E2E_BROWSER_CHANNEL ? { channel: process.env.DSH_E2E_BROWSER_CHANNEL } : {}),
@@ -210,7 +212,7 @@ it('delivers reminders into the owning ACP Session while idle and while a turn i
     const activeSessionId = await vi.waitFor(() => {
       const agent = host.ctx.agents
         .list()
-        .find((item) => item.status === 'running' && item.options.provider === 'acp-devin')
+        .find((item) => item.status === 'running' && item.options.provider === 'acp-generic')
       expect(agent).toBeDefined()
       return required(agent).id
     })
@@ -307,11 +309,11 @@ it('preserves a pending Schedule task when the native plugin is disabled and rem
         host.ctx,
         recoverySessionId,
         { mcpCapabilities: { http: true } },
-        'devin',
+        'generic',
         toolStep.declarations,
         () => admission,
         () => ({
-          runtime: 'devin',
+          runtime: undefined,
           supportsSessionFork: false,
           supplements: { schedule: true, cordisInspect: false },
           createAgentSessionEnabled: false,

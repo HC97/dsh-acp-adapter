@@ -24,21 +24,21 @@ it('times out the native timed question and steers its late answer into the acti
     const agentLog = join(host.workspaceCwd, 'timed-question-agent.log')
     await host.ctx.settings.replace('dsh-acp-adapter', {
       agents: {
-        devin: {
+        generic: {
           name: 'Timed question fixture',
           command: process.execPath,
           args: [join(root, 'test/mock-agent/mock-agent.ts')],
           env: {
             HOME: host.workspaceCwd,
             MOCK_SCENARIO: 'regression',
-            MOCK_PROFILE: 'devin',
+            MOCK_PROFILE: 'generic',
             MOCK_LOG: agentLog,
           },
         },
       },
     })
-    await expect.poll(() => host!.ctx.llm.listProviders().some((entry) => entry.id === 'acp-devin')).toBe(true)
-    await host.ctx.agentDefaultModel.saveSelection({ provider: 'acp-devin', model: 'mock-model-a' })
+    await expect.poll(() => host!.ctx.llm.listProviders().some((entry) => entry.id === 'acp-generic')).toBe(true)
+    await host.ctx.agentDefaultModel.saveSelection({ provider: 'acp-generic', model: 'mock-model-a' })
     browser = await launchBrowser({
       headless: true,
       ...(process.env.DSH_E2E_BROWSER_CHANNEL ? { channel: process.env.DSH_E2E_BROWSER_CHANNEL } : {}),

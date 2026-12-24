@@ -47,12 +47,15 @@ it('keeps native search and reasoning usable while model changes offer an indepe
       agents: {
         codex: {
           name: 'Fixture codex',
+          runtime: 'codex',
           command: process.execPath,
           args: [join(root, 'test/mock-agent/mock-agent.ts')],
           env: {
             HOME: host.workspaceCwd,
             MOCK_SCENARIO: 'regression',
             MOCK_PROFILE: 'codex',
+            // Without session/load the picker must offer an independent session.
+            MOCK_ADVERTISE_LOAD: '0',
             MOCK_LOG: agentLog,
             MOCK_MODEL_THOUGHT_LEVELS: JSON.stringify({
               'mock-model-a': ['low', 'high'],

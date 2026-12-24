@@ -7,7 +7,7 @@ import { NativePermissionFixture } from './fixtures/native-permission.ts'
 import { describe, expect, it, vi } from 'vitest'
 import { launchAdapterWorld, root } from './scaffold.ts'
 
-const profiles = ['devin', 'codex', 'claude', 'codebuddy'] as const
+const profiles = ['generic', 'codex', 'antigravity'] as const
 
 describe.each(profiles)('permission isolation: %s', (profile) => {
   it('preserves native DSH tool policies when selecting and executing ACP', async () => {
@@ -21,7 +21,7 @@ describe.each(profiles)('permission isolation: %s', (profile) => {
             name: profile,
             command: process.execPath,
             args: [join(root, 'test/mock-agent/mock-agent.ts')],
-            runtime: profile,
+            ...(profile === 'generic' ? {} : { runtime: profile }),
             env: { HOME: host.workspaceCwd, MOCK_SCENARIO: 'regression', MOCK_PROFILE: profile },
           },
         },

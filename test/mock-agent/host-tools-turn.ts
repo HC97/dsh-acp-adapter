@@ -47,15 +47,20 @@ export async function hostToolsTurn(
     const tool = tools.find((entry) => entry.name === (present ? 'present' : 'mcp__fixture__late'))
     if (!tool) throw new Error('Native DSH tool was not discovered automatically')
     const codex = process.env.MOCK_PROFILE === 'codex'
+    const files = [
+      { path: 'delivery.txt', description: 'ACP delivery through native DSH' },
+      ...(codex && present ? [{ path: 'sales.xlsx', description: 'Sales report' }] : []),
+    ]
+    const args = present ? { files } : {}
     const toolCall = {
       toolCallId: 'host-plugin',
       name: `mcp__${server.name}__${tool.name}`,
       title: 'DSH plugin fixture',
       kind: 'other',
       status: 'pending',
-      rawInput: {},
+      rawInput: args,
       ...(codex
-        ? { _meta: { is_mcp_tool_call: true }, rawInput: { server: server.name, tool: tool.name, arguments: {} } }
+        ? { _meta: { is_mcp_tool_call: true }, rawInput: { server: server.name, tool: tool.name, arguments: args } }
         : {}),
     }
     sendUpdate(session.id, { sessionUpdate: 'tool_call', ...toolCall })
@@ -95,14 +100,10 @@ export async function hostToolsTurn(
       })
       if (answer.outcome?.optionId !== 'allow') throw new Error('Fixture permission rejected')
     }
-    const files = [
-      { path: 'delivery.txt', description: 'ACP delivery through native DSH' },
-      ...(codex && present ? [{ path: 'sales.xlsx', description: 'Sales report' }] : []),
-    ]
     const result = CallToolResultSchema.parse(
       await client.callTool({
         name: tool.name,
-        ...(present ? { arguments: { files } } : {}),
+        arguments: args,
       }),
     )
     if (result.isError) throw new Error(`Native tool failed: ${JSON.stringify(result)}`)

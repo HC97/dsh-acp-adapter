@@ -534,10 +534,9 @@ export function activityTitle(row: AcpActivityView, t: ActivityTranslate, detail
 }
 
 /**
- * A projected child is navigation metadata for its source Tool call, not a
- * second operation in the parent transcript. Keep the source call, suppress
- * the link-only sidecar row, and suppress the content children already folded
- * into the source call. This leaves exactly one visible row per ACP Tool call.
+ * Fold a child link into its source tool when the protocol supplies that identity.
+ * An ACP subagent may send messages without any parent tool call. Its completed
+ * projection then owns the only link to the read-only transcript.
  */
 export function visibleActivityRows(
   rows: readonly AcpActivityView[],
@@ -559,11 +558,11 @@ export function visibleActivityRows(
     const detail = detailValue(row)
     if (emptyToolPlaceholder(row, detail)) hidden.add(row)
     if (!projectionMetadata(detail)) continue
-    hidden.add(row)
     if (typeof detail.sourceToolCallId === 'string') {
+      hidden.add(row)
       const key = rootKey(row, detail.sourceToolCallId)
       if (!projections.has(key)) projections.set(key, row)
-    }
+    } else if (!completedProjectedChild(row)) hidden.add(row)
   }
   const children = new Map<AcpActivityView, AcpActivityView>()
   for (const [key, projection] of projections) {
@@ -572,9 +571,6 @@ export function visibleActivityRows(
   }
   return rows
     .filter((row) => {
-      // Devin can publish an id-only child lifecycle row before the actual
-      // delegation evidence arrives. It has no user-visible operation or data;
-      // showing the adapter's fallback title would create a transient duplicate.
       if (
         (row.kind === 'review-decision' || row.kind === 'review-decline') &&
         currentSessionId !== undefined &&

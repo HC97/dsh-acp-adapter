@@ -11,7 +11,7 @@ import { launchAdapterWorld, root } from './scaffold.ts'
 import { required } from './required.ts'
 
 // These use the real host and plugin UI. Only the ACP peer is deterministic/keyless.
-const profiles = ['devin', 'codex', 'claude', 'codebuddy'] as const
+const profiles = ['generic', 'codex', 'antigravity'] as const
 
 describe.each(profiles)('Agent controls: %s', (profile) => {
   it.each(['response', 'deferred'])(
@@ -32,7 +32,7 @@ describe.each(profiles)('Agent controls: %s', (profile) => {
               name: `Fixture ${profile}`,
               command: process.execPath,
               args: [join(root, 'test/mock-agent/mock-agent.ts')],
-              runtime: profile,
+              ...(profile === 'generic' ? {} : { runtime: profile }),
               env: {
                 HOME: host.workspaceCwd,
                 MOCK_SCENARIO: 'regression',
@@ -84,7 +84,7 @@ describe.each(profiles)('Agent controls: %s', (profile) => {
         const controls = () => composer.locator('[data-acp-agent-menu-trigger]')
         const expectFreshControls = async () => {
           if (delivery === 'response') {
-            await expect.poll(() => controls().innerText()).toBe('Code')
+            await expect.poll(() => controls().innerText()).toBe('Accept edits')
             expect(await controls().isEnabled()).toBe(true)
           } else {
             // This peer reports only its model selector until the first prompt's live update.
@@ -109,17 +109,14 @@ describe.each(profiles)('Agent controls: %s', (profile) => {
         }
         await expectFreshControls()
         if (profile === 'codex' && delivery === 'response') {
-          // Its ordinary catalog exposes one mode group. Opting into expansion cannot duplicate it.
-          await host.ctx.settings.update('dsh-acp-adapter', { expandAgentSettings: true })
           await controls().click()
-          await page.getByRole('menuitem', { name: /^Ask(?:\s|$)/ }).waitFor()
+          await page.getByRole('menuitem', { name: /^Always ask(?:\s|$)/ }).waitFor()
           expect(await composer.locator('[data-acp-expanded-setting]').count()).toBe(0)
           expect(await page.getByRole('menuitem', { name: /^Session Mode/ }).count()).toBe(0)
           await page.keyboard.press('Escape')
-          await host.ctx.settings.update('dsh-acp-adapter', { expandAgentSettings: false })
         }
         const stop = page.getByRole('button', { name: 'Stop generating', exact: true })
-        const ask = page.getByRole('menuitem', { name: /^Ask(?:\s|$)/ })
+        const ask = page.getByRole('menuitem', { name: /^Always ask(?:\s|$)/ })
         const openControls = async () => {
           await expect.poll(() => controls().getAttribute('aria-expanded')).toBe('false')
           await expect.poll(() => controls().isEnabled()).toBe(true)
@@ -142,79 +139,20 @@ describe.each(profiles)('Agent controls: %s', (profile) => {
         await page.getByText('E2E_CONTROLS_RUNNING', { exact: true }).waitFor()
         if (profile === 'codex' && delivery === 'response') {
           const editor = composer.locator('[data-composer-input]').first()
-          await writeComposerDraft(page, editor, 'Existing unsent draft')
-          await controls().click()
-          await page.getByRole('menuitem', { name: 'Agent commands', exact: true }).click()
-          const directory = page.getByRole('dialog', { name: 'codex · Native commands' })
-          await directory.getByText('/status', { exact: true }).waitFor()
-          const search = directory.getByRole('searchbox')
-          await expect.poll(() => search.evaluate((el) => el === el.ownerDocument.activeElement)).toBe(true)
-          const initialSearch = required(await search.boundingBox())
-          const plan = directory.getByText('/plan', { exact: true })
-          const description = directory.getByText('Make a native plan', { exact: true })
-          expect(required(await directory.boundingBox()).width).toBeGreaterThanOrEqual(560)
-          expect(required(await description.boundingBox()).x).toBeGreaterThan(required(await plan.boundingBox()).x)
-          expect(await directory.getByText('/review', { exact: true }).count()).toBe(2)
-          await search.fill('native')
-          expect(await directory.locator('li code').allTextContents()).toEqual(['/plan', '/status'])
-          await search.fill('native plan')
+          await editor.click()
+          await page.keyboard.type('/plan')
+          const plan = page.getByRole('option').filter({ hasText: 'Make a native plan' })
           await plan.waitFor()
-          expect(await directory.getByText('/status', { exact: true }).count()).toBe(0)
-          await directory.getByText('Arguments: topic', { exact: true }).waitFor()
-          await search.fill('topic')
-          await plan.waitFor()
-          expect(await directory.getByRole('listitem').count()).toBe(1)
-          await search.fill('no matching native command')
-          await directory.getByText('No matching commands.').waitFor()
-          expect(required(await search.boundingBox()).y).toBeCloseTo(initialSearch.y, 0)
-          await search.fill('')
-
-          const viewport = required(page.viewportSize())
-          try {
-            await page.setViewportSize({ width: 320, height: 360 })
-            const box = required(await directory.boundingBox())
-            expect(Math.min(box.x, box.y, 320 - box.x - box.width, 360 - box.y - box.height)).toBeGreaterThan(0)
-            const label = required(await plan.boundingBox())
-            const detail = required(await description.boundingBox())
-            expect(detail.x).toBeCloseTo(label.x, 0)
-            expect(detail.y).toBeGreaterThanOrEqual(label.y + label.height)
-            const list = directory.getByRole('list')
-            expect(
-              await list.evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight > el.clientHeight),
-            ).toBe(true)
-            await search.press('Tab')
-            await expect.poll(() => list.evaluate((el) => el === el.ownerDocument.activeElement)).toBe(true)
-            await page.keyboard.press('End')
-            await expect
-              .poll(() => list.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight))
-              .toBeLessThanOrEqual(1)
-            await search.fill('native')
-            await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBe(0)
-            expect(await search.evaluate((el) => el === el.ownerDocument.activeElement)).toBe(true)
-            expect(await list.locator('li code').allTextContents()).toEqual(['/plan', '/status'])
-            // A late scroll frame must not move the filtered results after an initial zero.
-            await page.evaluate(
-              () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
-            )
-            expect(await list.evaluate((el) => el.scrollTop)).toBe(0)
-            await search.fill('')
-          } finally {
-            await page.setViewportSize(viewport)
-          }
-          if (process.env.DSH_E2E_EVIDENCE_DIR) {
-            mkdirSync(process.env.DSH_E2E_EVIDENCE_DIR, { recursive: true })
-            await directory.screenshot({ path: join(process.env.DSH_E2E_EVIDENCE_DIR, 'native-command-directory.png') })
-          }
+          expect(await page.getByRole('option').filter({ hasText: '/status' }).count()).toBe(0)
           await page.keyboard.press('Escape')
-          await directory.waitFor({ state: 'hidden' })
-          await expect.poll(() => controls().evaluate((el) => el === el.ownerDocument.activeElement)).toBe(true)
-          expect(await editor.innerText()).toBe('Existing unsent draft')
+          await plan.waitFor({ state: 'hidden' })
+          expect((await editor.innerText()).trim()).toBe('/plan')
           await writeComposerDraft(page, editor, '')
         }
         if (delivery === 'response') {
           // No session/update has carried any controls: only session/new provided them.
           await controls().waitFor()
-          expect(await controls().innerText()).toContain('Code')
+          expect(await controls().innerText()).toContain('Accept edits')
         } else {
           await composer
             .locator('[data-slot="conversation.input.permission"] button')
@@ -253,10 +191,8 @@ describe.each(profiles)('Agent controls: %s', (profile) => {
         // layout update. Wait for native idle UI before clicking the menu anchor.
         await stop.waitFor({ state: 'hidden' })
         await page.getByRole('button', { name: 'Send message', exact: true }).waitFor()
-        if (profile === 'codebuddy') {
-          // CodeBuddy retires its process after a confirmed cancellation. A
-          // renderer reload must still show the same-session controls, and an
-          // explicit mode change must reconnect that binding without a prompt.
+        if (profile === 'generic') {
+          // Renderer reload must preserve controls on a live, cancelled session.
           await page.reload()
           await controls().waitFor()
           await expect.poll(() => controls().innerText()).toMatch(/plan/i)
@@ -300,7 +236,7 @@ describe.each(profiles)('Agent controls: %s', (profile) => {
         const next = host.whenTurnSettled(30000)
         await send('E2E_MESSAGE')
         await next
-        if (delivery === 'response') await expect.poll(() => controls().innerText()).toContain('Code')
+        if (delivery === 'response') await expect.poll(() => controls().innerText()).toContain('Accept edits')
         expect(errors).toEqual([])
         await page.context().tracing.stop()
       } catch (error) {
@@ -415,7 +351,7 @@ it.each([
         if (change === 'session') {
           await page.getByRole('button', { name: 'New session', exact: true }).last().click()
           await expect.poll(() => conversation.getAttribute('data-conversation-session')).not.toBe(sourceId)
-          await expect.poll(() => controls().innerText()).toBe('Code')
+          await expect.poll(() => controls().innerText()).toBe('Accept edits')
           expect(await controls().isEnabled()).toBe(true)
         } else {
           await host.ctx.settings.replace('locale', { preference: 'zh' })

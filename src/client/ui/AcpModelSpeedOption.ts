@@ -239,8 +239,9 @@ export function AcpModelSpeedPane(props: AcpModelSpeedPaneProps): ReactNode {
     viewSignal,
     setSnapshot,
   } = useSpeedSessionState(props)
-  const [pendingId, setPendingId] = useState<string | null>(null)
-  const busy = pendingId !== null
+  const [pending, setPending] = useState<{ id: string; epoch: number } | null>(null)
+  const pendingId = pending?.epoch === epoch.current ? pending.id : undefined
+  const busy = pendingId !== undefined
 
   if (!snapshot || !visibleSnapshot || !selectedProvider || !speedGroup || speedGroup.choices.length === 0) return null
 
@@ -261,7 +262,7 @@ export function AcpModelSpeedPane(props: AcpModelSpeedPaneProps): ReactNode {
       provider: selectedProvider,
       ...(snapshot.preselectionRevision !== undefined ? { preselectionRevision: snapshot.preselectionRevision } : {}),
     }
-    setPendingId(choice.id)
+    setPending({ id: choice.id, epoch: current })
     const token =
       preselection !== undefined && intentKey && snapshot.preselectionRevision !== undefined
         ? beginFirstTurnIntent(intentKey, snapshot.preselectionRevision, preselection)
@@ -272,8 +273,8 @@ export function AcpModelSpeedPane(props: AcpModelSpeedPaneProps): ReactNode {
     const view = viewSignal.current?.signal
     if (token) view?.addEventListener('abort', stop, { once: true })
     const notifyFailure = (detail: string): void => {
-      reportFailure(localizedDiagnostic(t, 'actionSaveFailed', detail))
-      feedback?.report('session-option-failed', current === epoch.current ? undefined : sourceSession)
+      if (current === epoch.current || !feedback) reportFailure(localizedDiagnostic(t, 'actionSaveFailed', detail))
+      else feedback.report('session-option-failed', sourceSession)
     }
     const action = (signal?: AbortSignal) =>
       remote.setAgentSessionOption(snapshot.preselection ? target : sessionId, choice.write, signal)
@@ -300,11 +301,13 @@ export function AcpModelSpeedPane(props: AcpModelSpeedPaneProps): ReactNode {
             'sessionId' in (result.value as object)
               ? (result.value as AcpAgentSessionSnapshotView)
               : undefined
+          // A previous model shares this session/provider cache key with its replacement.
+          if (current !== epoch.current) return
           if (next) {
             writeCachedSnapshot(remote, cacheKey, next)
-            if (current === epoch.current) setSnapshot(next)
+            setSnapshot(next)
           }
-          if (current === epoch.current) dismiss()
+          dismiss()
         },
         (reason) => {
           if (!token || !view?.aborted) notifyFailure(reason instanceof Error ? reason.message : String(reason))
@@ -313,7 +316,7 @@ export function AcpModelSpeedPane(props: AcpModelSpeedPaneProps): ReactNode {
       .finally(() => {
         clearTimeout(timer)
         if (token) view?.removeEventListener('abort', stop)
-        if (current === epoch.current) setPendingId(null)
+        if (current === epoch.current) setPending(null)
       })
   }
 
