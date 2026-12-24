@@ -9,11 +9,10 @@ import { launchBrowser, newEnglishPage, type TestBrowser } from './browser.ts'
 import { required } from './required.ts'
 import { launchAdapterWorld, root } from './scaffold.ts'
 
-/** Real Loader, slots and native model selector. ACP and account data are controlled fixtures. */
+/** Real Loader, slots and native model selector. ACP uses a controlled fixture. */
 it('tracks model-specific speed through selection, acknowledgement, reload, reset and withdrawal', async () => {
   const host = await launchAdapterWorld()
   let browser: TestBrowser | undefined
-  let restore: (() => void) | undefined
   const evidence = join(root, '.local/composer-1213')
   mkdirSync(evidence, { recursive: true })
   try {
@@ -58,19 +57,6 @@ it('tracks model-specific speed through selection, acknowledgement, reload, rese
     })
     await vi.waitFor(() => expect(host.ctx.llm.listProviders().some((item) => item.id === provider)).toBe(true))
     const service = host.ctx.get('dshAcp') as AcpRemoteService
-    const proto: AcpRemoteService = Object.getPrototypeOf(service)
-    const account = vi.spyOn(proto, 'accountUsage').mockImplementation(async () => ({
-      provider: 'devin',
-      status: 'ready',
-      plan: 'Pro',
-      credits: null,
-      checkedAt: Date.now(),
-      windows: [
-        { key: 'primary', minutes: 1440, remainingPercent: 100, resetsAt: null },
-        { key: 'secondary', minutes: 10080, remainingPercent: 45, resetsAt: null },
-      ],
-    }))
-    restore = () => account.mockRestore()
     await service.health({ agentId: 'devin', recheck: true })
     expect((await host.ctx.llm.listModels(provider)).map((item) => item.id)).toContain(luna)
     await host.ctx.agentDefaultModel.saveSelection({ provider, model: luna })
@@ -231,7 +217,6 @@ it('tracks model-specific speed through selection, acknowledgement, reload, rese
     await capture('composer-withdrawn-en-dark')
     expect(errors).toEqual([])
   } finally {
-    restore?.()
     try {
       await browser?.close()
     } finally {

@@ -7,7 +7,6 @@ import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { Button, IconGaugeOutlineMedium, IconRefreshOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import {
   accountPreviewExpiresAt,
-  accountUsageLinks,
   accountUsageProvider,
   type AcpAccountProvider,
   type AcpAccountUsageView,
@@ -50,10 +49,6 @@ export interface AccountQuotaController {
   refresh(target: AccountQuotaTarget): void
   refreshAll(targets: readonly AccountQuotaTarget[]): void
   dispose(): void
-}
-
-function canPeekProvider(provider: AcpAccountProvider): boolean {
-  return provider === 'codex' || provider === 'devin' || provider === 'antigravity'
 }
 
 function isReusableSnapshot(view: AcpAccountUsageView | null | undefined, provider: AcpAccountProvider): boolean {
@@ -116,7 +111,7 @@ export function createAccountQuotaController(readAccountUsage: AcpSectionWire['a
     })
     publish()
 
-    if (!force && canPeekProvider(target.provider)) {
+    if (!force && target.provider !== 'acp') {
       let peeked: AcpAccountUsageView | null
       try {
         peeked = await readAccountUsage(target.id, false, true)
@@ -196,7 +191,13 @@ export function createAccountQuotaController(readAccountUsage: AcpSectionWire['a
       if (removed) publish()
       for (const target of targets) {
         const current = entries.get(target.id)
-        if (!current || current.configKey !== target.configKey) void load(target, false)
+        if (!current || current.configKey !== target.configKey) {
+          if (target.provider === 'acp') {
+            bumpGeneration(target.id)
+            entries.set(target.id, { configKey: target.configKey, phase: 'idle' })
+            publish()
+          } else void load(target, false)
+        }
       }
     },
     refresh(target) {
@@ -221,9 +222,7 @@ interface AgentItem {
   readonly id: string
   readonly config: AcpAgentConfig
   readonly configKey: string
-  readonly rawProvider: AcpAccountProvider | undefined
   readonly provider: AcpAccountProvider | undefined
-  readonly links: ReturnType<typeof accountUsageLinks>
 }
 
 export interface ExternalAgentsQuotaSectionProps {
@@ -268,15 +267,13 @@ export function ExternalAgentsQuotaSection({
     return sortedAgentIds(agents).flatMap((id) => {
       const config = normalizeRawAgentConfig(agents[id])
       if (!config || retiredAgentReason(id, config)) return []
-      const rawProvider = accountUsageProvider(id, config)
+      const rawProvider = accountUsageProvider(id, config) ?? 'acp'
       return [
         {
           id,
           config,
           configKey: acpProbeConfigKey(config),
-          rawProvider,
           provider: mayReadAccount ? rawProvider : undefined,
-          links: accountUsageLinks(id, config),
         },
       ]
     })
@@ -370,11 +367,11 @@ export function ExternalAgentsQuotaSection({
               items.map((item) => {
                 const entry = results[item.id]
                 const activeEntry = entry && entry.configKey === item.configKey ? entry : undefined
-                const queryPhase = item.provider ? (activeEntry?.phase ?? 'reading') : 'idle'
+                const queryPhase = activeEntry?.phase ?? (item.provider && item.provider !== 'acp' ? 'reading' : 'idle')
                 const isReading = queryPhase === 'reading'
                 const refreshText = isReading
                   ? t('externalAgentsQuotaRefreshing')
-                  : activeEntry?.view?.status === 'ready'
+                  : queryPhase === 'idle' || activeEntry?.view?.status === 'ready'
                     ? t('accountRefresh')
                     : t('accountRetry')
                 const target: AccountQuotaTarget | undefined = item.provider
@@ -414,12 +411,9 @@ export function ExternalAgentsQuotaSection({
                   h(
                     'div',
                     { className: styles.agentBody },
-                    item.provider || item.links.length > 0
+                    item.provider && queryPhase !== 'idle'
                       ? h(AccountUsageContent, {
                           id: item.id,
-                          provider: item.provider,
-                          read: item.provider ? readAccountUsage : undefined,
-                          links: item.links,
                           locale,
                           query,
                           t,
@@ -427,7 +421,7 @@ export function ExternalAgentsQuotaSection({
                       : h(
                           'p',
                           { className: styles.unsupported, role: 'status' },
-                          t(item.rawProvider && !mayReadAccount ? 'accountUnavailable' : 'accountNotProvided'),
+                          t(!mayReadAccount ? 'accountUnavailable' : 'accountPeerHint'),
                         ),
                   ),
                 )

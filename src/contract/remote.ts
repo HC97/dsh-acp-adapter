@@ -13,7 +13,7 @@
  * @module @zaimokuza/dsh-acp-adapter/contract/remote
  */
 
-export type AcpAccountProvider = 'codex' | 'devin' | 'antigravity' | 'claude' | 'opencode'
+export type AcpAccountProvider = 'codex' | 'antigravity' | 'acp'
 
 export type { AcpStorageView } from './storage.ts'
 export type { AcpCreatedAgentSession } from './created-agent-session.ts'

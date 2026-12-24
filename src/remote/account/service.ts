@@ -7,10 +7,8 @@ import {
 } from '../../contract/account-usage.ts'
 import { profileLaunchIdentityHash } from '../../domain/session/launch-fingerprint.ts'
 import { loginRevision, standardAccountEnvironment, type AccountRead } from './login.ts'
-import { acpRouteId, type AcpAgentConfig } from '../../contract/agent-config.ts'
+import { acpRouteId, retiredAgentReason, type AcpAgentConfig } from '../../contract/agent-config.ts'
 import type { SubprocessSeamResolution } from '../../runtime/process/subprocess.ts'
-import { readClaudeAccount } from './claude.ts'
-import { readOpenCodeAccount } from './opencode.ts'
 import { readAccountCli } from './cli.ts'
 import { readAntigravityAccount } from './antigravity.ts'
 import { hasAccountFields } from './fields.ts'
@@ -21,7 +19,7 @@ const MEMORY_SNAPSHOT_REVISION = 'memory'
 
 interface AccountEntry {
   key: string
-  snapshot?: { revision: string; loginDigest: string | undefined; value: AcpAccountUsageView }
+  snapshot?: { revision: string; value: AcpAccountUsageView }
   // Failed automatic checks share only their cooldown, never account data.
   failure?: { revision: string; at: number }
   pending?: { allowPeer: boolean; promise: Promise<AcpAccountUsageView>; request: AccountRead }
@@ -77,21 +75,20 @@ export class AccountUsageService {
         profileLaunchIdentityHash(agent, profile),
         this.peerFor?.(agent)?.accountRevision,
       ])
+    const providerFor = (id: string, profile: AcpAgentConfig) =>
+      accountUsageProvider(id, profile, this.platform, process.env) ?? 'acp'
     for (const [other, entry] of this.entries) {
       const config = profiles.get(other)
-      if (
-        !config ||
-        key(other, config) !== entry.key ||
-        !accountUsageProvider(other, config, this.platform, process.env)
-      ) {
+      if (!config || key(other, config) !== entry.key || retiredAgentReason(other, config) !== undefined) {
         entry.stop.abort()
         this.entries.delete(other)
       }
     }
     const profile = profiles.get(id)
-    if (!profile || this.closed) return UNSUPPORTED
-    const provider = accountUsageProvider(id, profile, this.platform, process.env)
-    if (!provider) return UNSUPPORTED
+    if (!profile || this.closed || retiredAgentReason(id, profile) !== undefined) return UNSUPPORTED
+    const provider = providerFor(id, profile)
+    // Generic ACP can query only an existing idle connection on an authorized click.
+    if (provider === 'acp' && !allowPeer) return UNSUPPORTED
     if (!this.subprocess.ok || this.subprocess.seam.localExecution !== true)
       return { ...UNSUPPORTED, provider, reason: 'local-only' }
     const empty = { ...EMPTY, status: 'available' as const, provider }
@@ -102,18 +99,17 @@ export class AccountUsageService {
         !entry.stop.signal.aborted &&
         active &&
         key(id, active, this.generations?.()) === entry.key &&
-        accountUsageProvider(id, active, this.platform, process.env) === provider
+        providerFor(id, active) === provider
       )
     }
-    const memoryCached = provider === 'antigravity'
+    const memoryCached = provider !== 'codex'
     // A preview never starts, joins or waits for a live account query.
     if (peek) {
       if (!entry.snapshot) return empty
       const revision = memoryCached ? MEMORY_SNAPSHOT_REVISION : await loginRevision(provider, profile)
       return current() ? (preview(entry, revision) ?? empty) : UNSUPPORTED
     }
-    if (automatic && ((provider !== 'devin' && provider !== 'codex') || !standardAccountEnvironment(profile.env)))
-      return empty
+    if (automatic && (provider !== 'codex' || !standardAccountEnvironment(profile.env))) return empty
     if (entry.pending) {
       const pending = entry.pending
       // Mount and manual refresh both request CLI data. Only a click opts in to
@@ -142,7 +138,7 @@ export class AccountUsageService {
         return this.read(id, true, false, false, authorize, allowPeer)
       return value
     }
-    if (!refresh && provider !== 'devin' && provider !== 'codex') {
+    if (!refresh && provider !== 'codex') {
       if (memoryCached && entry.snapshot) {
         const cached = preview(entry, MEMORY_SNAPSHOT_REVISION)
         if (cached) return cached
@@ -180,7 +176,7 @@ export class AccountUsageService {
       }
       authorize?.()
       request.checkFileStore = !memoryCached && revision !== undefined
-      const value = await this.query(profile, provider, entry.stop.signal, request)
+      const value = provider === 'acp' ? UNSUPPORTED : await this.query(profile, provider, entry.stop.signal, request)
       // A live peer can fill a gap on an explicit read. Keep account sources separate,
       // never merge CLI plan/balance data with another connection's meters.
       if (
@@ -234,29 +230,11 @@ export class AccountUsageService {
         accountPreviewExpiresAt(value) > Date.now()
       ) {
         delete entry.failure
-        entry.snapshot = { revision: latest, loginDigest: request.loginDigest, value }
+        entry.snapshot = { revision: latest, value }
         return value
       }
       if (latest && !memoryCached && (automatic || request.explicit))
         entry.failure = { revision: latest, at: Date.now() }
-      const prior = preview(entry, latest)
-      // Only a classified transport failure can leave the old snapshot visible.
-      // In particular a missing meter, rejected token, new plan or unclassified
-      // JSON-RPC failure must replace the entire result, even on the same CLI.
-      const loginDigest = request.loginDigest
-      if (
-        prior &&
-        latest &&
-        request.temporaryFailure &&
-        loginDigest &&
-        entry.snapshot?.loginDigest === loginDigest &&
-        value.plan &&
-        value.plan === prior.plan
-      ) {
-        const stale = { ...prior, status: 'partial' as const, reason: 'quota-failed' as const, stale: true as const }
-        entry.snapshot = { revision: latest, loginDigest, value: stale }
-        return stale
-      }
       delete entry.snapshot
       // Explicit requests can display the current CLI's diagnostics or plan
       // alone. Automatic reads require proven ownership of usable data.
@@ -281,30 +259,19 @@ export class AccountUsageService {
 
   private async query(
     profile: AcpAgentConfig,
-    provider: AcpAccountProvider,
+    provider: Exclude<AcpAccountProvider, 'acp'>,
     lifetime: AbortSignal,
     request: AccountRead,
   ): Promise<AcpAccountUsageView> {
     if (!this.subprocess.ok) return UNSUPPORTED
-    const signal = AbortSignal.any([
-      lifetime,
-      AbortSignal.timeout(provider === 'antigravity' || provider === 'opencode' ? 25_000 : 10_000),
-    ])
+    const signal = AbortSignal.any([lifetime, AbortSignal.timeout(provider === 'antigravity' ? 25_000 : 10_000)])
     try {
       const seam = this.subprocess.seam
-      const query = async () => {
-        switch (provider) {
-          case 'antigravity':
-            return readAntigravityAccount(seam, profile, signal, this.platform)
-          case 'claude':
-            return readClaudeAccount(seam, profile, signal, this.platform)
-          case 'opencode':
-            return readOpenCodeAccount(seam, profile, signal, this.platform)
-          default:
-            return readAccountCli(seam, profile, provider, signal, request)
-        }
-      }
-      const fields = await query()
+      const value =
+        provider === 'antigravity'
+          ? readAntigravityAccount(seam, profile, signal, this.platform)
+          : readAccountCli(seam, profile, provider, signal, request)
+      const fields = await value
       lifetime.throwIfAborted()
       if (fields.signInRequired) return { ...EMPTY, provider, status: 'signin-required', checkedAt: Date.now() }
       // One elapsed interval cannot invalidate unrelated periods, seats or the balance.

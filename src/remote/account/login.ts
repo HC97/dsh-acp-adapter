@@ -15,24 +15,7 @@ export interface AccountRead {
   confirmLogin?(): Promise<void>
   checkFileStore?: boolean
   fileBacked?: boolean
-  loginDigest?: string
-  temporaryFailure?: boolean
   passive?: boolean
-}
-
-export function devinLoginFile(env: AcpAgentConfig['env']): string | undefined {
-  if (
-    Object.keys(env).some((key) =>
-      /^(?:HOME|XDG_DATA_HOME|USERPROFILE|LOCALAPPDATA|APPDATA|(?:DEVIN|WINDSURF|CODEIUM)_.*(?:KEY|TOKEN|SERVER|AUTH|URL|CREDENTIALS))$/i.test(
-        key,
-      ),
-    )
-  )
-    return
-  const root =
-    process.platform === 'win32' ? process.env.APPDATA : process.env.XDG_DATA_HOME || join(homedir(), '.local', 'share')
-  if (!root || !isAbsolute(root) || /^(?:\\\\|\/\/)/.test(root)) return
-  return join(root, 'devin', 'credentials.toml')
 }
 
 export function standardAccountEnvironment(env: AcpAgentConfig['env']): boolean {
@@ -73,10 +56,6 @@ export async function loginRevision(
   provider: AcpAccountProvider,
   profile: AcpAgentConfig,
 ): Promise<string | undefined> {
-  if (provider === 'devin') {
-    const file = devinLoginFile(profile.env)
-    return file ? revision(file) : undefined
-  }
   if (provider !== 'codex') return
   const home = codexHome(profile.env)
   if (!home) return

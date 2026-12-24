@@ -4,7 +4,7 @@ import { request } from 'node:http'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { AcpAgentConfig } from '../../../src/contract/agent-config.ts'
 import { accountUsageProvider } from '../../../src/contract/account-usage.ts'
-import { agyUsageFields, codexFields, devinPlan } from '../../../src/remote/account/fields.ts'
+import { agyUsageFields, codexFields } from '../../../src/remote/account/fields.ts'
 import { MACOS_ACCOUNT_SANDBOX } from '../../../src/remote/account/antigravity.ts'
 import { AccountUsageService } from '../../../src/remote/account/service.ts'
 import type {
@@ -106,7 +106,7 @@ describe('Agent account reads', () => {
     ).toBe('codex')
     expect(accountUsageProvider('custom', { ...codex, env: { model_provider: 'enterprise' } }, 'win32')).toBeUndefined()
     const { runtime: _runtime, ...manual } = devin
-    expect(accountUsageProvider('manual', manual)).toBe('devin')
+    expect(accountUsageProvider('manual', manual)).toBeUndefined()
     expect(accountUsageProvider('manual', { ...manual, command: 'codex-acp', args: [] })).toBe('codex')
     expect(accountUsageProvider('kimi', manual)).toBeUndefined()
     expect(
@@ -119,7 +119,7 @@ describe('Agent account reads', () => {
     expect(accountUsageProvider('custom', { ...agy, args: ['acp', '--login'] }, 'darwin')).toBeUndefined()
     const remote = new AccountUsageService(
       { ok: true, seam: { spawn: vi.fn(), resolveExecutable: vi.fn() } },
-      () => new Map([['custom', devin]]),
+      () => new Map([['custom', codex]]),
     )
     expect(await remote.read('custom', true)).toMatchObject({
       status: 'unsupported',
@@ -464,59 +464,10 @@ describe('Agent account reads', () => {
     })
   })
 
-  it('restricts Devin to auth status and never infers a balance or quota from unstructured text', async () => {
-    const spawn = vi.fn((_spec: AcpSubprocessSpawnSpec) =>
-      cliOutput('Email: private@example.test\nPlan: Pro\nDaily: 10%\nWeekly: 25%\nBalance: 5'),
-    )
-    const reader = service(new Map([['devin', devin]]), { spawn })
-    expect(await reader.read('devin', true)).toEqual({
-      status: 'ready',
-      provider: 'devin',
-      plan: 'Pro',
-      checkedAt: expect.any(Number),
-      credits: null,
-      windows: [],
-    })
-    expect(spawn.mock.calls.map(([spec]) => spec.argv)).toEqual([
-      ['devin', 'auth', 'status', '--process-model', 'in-process'],
-    ])
-    await reader.close()
-  })
-
-  it('coalesces reads and drops previous evidence on refresh, profile replacement or removal', async () => {
-    const profiles = new Map([['id', devin]])
-    const first = pipes(),
-      next = pipes(),
-      changed = pipes()
-    const spawn = vi.fn().mockReturnValueOnce(first).mockReturnValueOnce(next).mockReturnValueOnce(changed)
-    const reader = service(profiles, { spawn })
-    const one = reader.read('id', false),
-      two = reader.read('id', true)
-    first.stdout.end('Email: hidden@example.test\nTier: 1\nPlan: Enterprise\n')
-    const initial = await one
-    expect(initial).toEqual(await two)
-    expect(initial.plan).toBe('Enterprise')
-    // A plan alone cannot establish which account or team supplied it.
-    expect((await reader.read('id', false, true)).status).toBe('available')
-    expect(spawn).toHaveBeenCalledTimes(1)
-    const refresh = reader.read('id', true)
-    next.stdout.end('Logged in (cached)')
-    expect(await refresh).toMatchObject({ status: 'unavailable', plan: null })
-    profiles.set('id', { ...devin, env: { XDG_DATA_HOME: '/another' } })
-    const again = reader.read('id', false)
-    await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(3))
-    profiles.delete('id')
-    changed.stdout.end('Plan: old')
-    expect((await again).status).toBe('unsupported')
-    expect(spawn).toHaveBeenCalledTimes(3)
-    expect(devinPlan('Email: hidden\nPlan: https://id/token\nTier: 3').plan).toBeNull()
-    expect(devinPlan('Plan:\r\nInternal Team\r\n').plan).toBeNull()
-  })
-
   it('stops a pending account pipe on unload and never serves a late result', async () => {
     const p = pipes()
     const started = Promise.withResolvers<void>()
-    const reader = service(new Map([['id', devin]]), {
+    const reader = service(new Map([['id', { ...devin, command: 'codex-acp', args: [], runtime: 'codex' }]]), {
       spawn: () => {
         started.resolve()
         return p
@@ -526,18 +477,6 @@ describe('Agent account reads', () => {
     await started.promise
     await reader.close()
     expect((await pending).status).toBe('unsupported')
-    expect(p.waitForExit).toHaveBeenCalled()
-  })
-
-  it('allows unloading after Devin stdout ends but before its process reports an outcome', async () => {
-    const p = { ...pipes(), done: new Promise<never>(() => {}) }
-    const reader = service(new Map([['id', devin]]), { spawn: () => p })
-    const reading = reader.read('id', true)
-    const end = new Promise<void>((resolve) => p.stdout.once('end', resolve))
-    p.stdout.end('Plan: Enterprise')
-    await end
-    await reader.close()
-    expect((await reading).status).toBe('unsupported')
     expect(p.waitForExit).toHaveBeenCalled()
   })
 
@@ -766,6 +705,7 @@ it('keeps automatic queries out of Claude, OpenCode, Antigravity and CodeBuddy, 
     resolveExecutable = vi.fn(),
     spawnTerminal = vi.fn()
   const profiles = new Map<string, AcpAgentConfig>([
+    ['devin', devin],
     ['claude', { name: 'Claude', command: 'claude-agent-acp', args: [], env: {} }],
     ['go', { name: 'OpenCode', command: 'opencode', args: ['acp'], env: {} }],
     ['agy', agy],
@@ -774,8 +714,9 @@ it('keeps automatic queries out of Claude, OpenCode, Antigravity and CodeBuddy, 
   const reader = service(profiles, { spawn, resolveExecutable, spawnTerminal })
   try {
     for (const id of profiles.keys()) {
+      if (id !== 'agy') expect((await reader.read(id, true)).status).toBe('unsupported')
       expect(await reader.read(id, false, false, true)).toMatchObject({
-        status: id === 'codebuddy' ? 'unsupported' : 'available',
+        status: id === 'agy' ? 'available' : 'unsupported',
         checkedAt: null,
         plan: null,
         windows: [],
@@ -789,6 +730,31 @@ it('keeps automatic queries out of Claude, OpenCode, Antigravity and CodeBuddy, 
   }
 })
 
+it('reads generic quota only from a current ACP peer on an explicit authorized request', async () => {
+  const spawn = vi.fn()
+  let current = true
+  const readPeerAccount = vi.fn(async () => ({
+    authentication: 'authenticated' as const,
+    windows: [{ minutes: 60, remainingPercent: 75, resetsAt: null }],
+    isCurrent: () => current,
+  }))
+  const reader = new AccountUsageService(
+    { ok: true, seam: { localExecution: true, spawn, resolveExecutable: vi.fn() } },
+    () => new Map([['custom', devin]]),
+    'darwin',
+    undefined,
+    () => ({ accountRevision: 0, readPeerAccount }),
+  )
+  onTestFinished(() => reader.close())
+  const query = () => reader.read('custom', true, false, false, () => {}, true)
+  await reader.read('custom', true)
+  await reader.read('custom', true, true, false, () => {}, true)
+  expect(readPeerAccount).not.toHaveBeenCalled()
+  expect(await query()).toMatchObject({ source: 'acp', provider: 'acp', windows: [{ remainingPercent: 75 }] })
+  current = false
+  expect((await query()).status).toBe('unsupported')
+  expect(spawn).not.toHaveBeenCalled()
+})
 it('uses only a manual, still-authorized connection for missing CLI data and discards a changed account', async () => {
   let epoch = 0
   let ownerActive = true

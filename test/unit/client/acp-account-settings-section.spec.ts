@@ -235,7 +235,7 @@ describe('AcpAccountSettingsSection', () => {
       return expand(ExternalAgentsQuotaSection({ deps, t }))
     }
 
-    // Mount triggers one initial query per queryable agent (agy, codex), skipping guide-only (codebuddy) and retired (kimi).
+    // Mount triggers one initial query per queryable agent (agy, codex), skipping generic connections and inactive profiles.
     render()
     flushEffects()
     await vi.advanceTimersByTimeAsync(0)
@@ -275,6 +275,7 @@ describe('AcpAccountSettingsSection', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(calls.slice(callsAfterMount)).toEqual([
       { id: 'agy', refresh: true, peek: undefined },
+      { id: 'codebuddy', refresh: true, peek: undefined },
       { id: 'codex', refresh: true, peek: undefined },
     ])
 

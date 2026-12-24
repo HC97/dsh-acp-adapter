@@ -3,7 +3,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { windowsOpenCodeExecutable } from '../../../src/runtime/process/windows-npm-launch.ts'
-import { accountUsageLinks } from '../../../src/contract/account-usage.ts'
 
 const roots: string[] = []
 afterEach(async () => {
@@ -83,11 +82,4 @@ it('keeps a remote command in its own execution environment', async () => {
   expect(await windowsOpenCodeExecutable(f.shim, {}, remote, undefined, 'win32')).toBe(f.shim)
   expect(await windowsOpenCodeExecutable(f.shim, {}, f.seam, undefined, 'linux')).toBe(f.shim)
   expect(f.seam.resolveExecutable).not.toHaveBeenCalled()
-})
-
-it('recognizes the Windows profile for billing', () => {
-  const config = { name: 'OpenCode', command: 'C:\\OpenCode CLI\\opencode.cmd', args: ['acp'], env: {} }
-  expect(accountUsageLinks('custom', config, 'opencode/model')).toMatchObject([
-    { url: 'https://opencode.ai/docs/console/billing/' },
-  ])
 })

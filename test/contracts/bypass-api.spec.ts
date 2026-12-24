@@ -93,7 +93,7 @@ const PINNED_REMOTE_METHODS: readonly string[] = [
 ]
 
 describe(' 旁路 API 消除门', () => {
-  it('limits transport primitives to the MCP bridge, agy callbacks and the fixed Devin account client', () => {
+  it('limits transport primitives to the MCP bridge and agy callbacks', () => {
     const violations: string[] = []
     for (const abs of walkTsFiles(SRC_DIR)) {
       const rel = path.relative(SRC_DIR, abs).split(path.sep).join('/')
@@ -109,8 +109,6 @@ describe(' 旁路 API 消除门', () => {
       'remote/account/antigravity.ts: createServer',
       'remote/account/antigravity.ts: .listen(',
       'remote/account/antigravity.ts: node:http(s)/node:net import',
-      'remote/account/devin.ts: fetch(',
-      'remote/account/devin.ts: undici import',
       'runtime/process/agy-hook-client.ts: node:http(s)/node:net import',
       'runtime/process/agy-hook-workspace.ts: createServer',
       'runtime/process/agy-hook-workspace.ts: .listen(',

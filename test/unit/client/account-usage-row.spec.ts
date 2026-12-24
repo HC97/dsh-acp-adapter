@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { accountTitle, accountNotice, accountUsageSummary } from '../../../src/client/ui/AccountUsageRow.ts'
+import { accountNotice, accountUsageSummary } from '../../../src/client/ui/AccountUsageRow.ts'
 import { en, zh } from '../../../src/client/ui/locales.ts'
 import type { AcpAccountUsageView } from '../../../src/contract/account-usage.ts'
 import type { AcpTranslate } from '../../../src/client/ui/AcpSection.ts'
@@ -111,45 +111,15 @@ it.each([
   ['zh', zh],
 ] as const)('labels each entry by capability and distinguishes partial, unknown and zero quota in %s', (_, copy) => {
   const t: AcpTranslate = (key) => copy[key]
-  expect(accountTitle(undefined, t)).toBe(copy.accountGuideTitle)
-  expect(accountTitle('opencode', t)).toBe(copy.accountGoTitle)
-  for (const provider of ['codex', 'antigravity', 'claude', 'devin'] as const)
-    expect(accountTitle(provider, t)).toBe(copy.accountTitle)
   const view: AcpAccountUsageView = {
     status: 'ready',
-    provider: 'devin',
+    provider: 'codex',
     checkedAt: 10,
     plan: 'Pro',
     credits: null,
     windows: [],
   }
-  for (const plan of ['Pro', 'pro', 'Devin Pro']) expect(accountNotice({ ...view, plan }, t)).toBe(copy.accountDevinPro)
-  for (const plan of ['Max', 'Enterprise', 'Team Pro', 'Pro Plus'])
-    expect(accountNotice({ ...view, plan }, t)).toBe(copy.accountDevinPlan)
   expect(accountNotice({ ...view, status: 'unsupported', reason: 'local-only' }, t)).toBe(copy.accountLocalOnly)
-  const quota = {
-    ...view,
-    credits: '-0.002300',
-    windows: [
-      { key: 'primary', minutes: 1440, remainingPercent: 0, resetsAt: null },
-      { key: 'secondary', minutes: 10080, remainingPercent: 79, resetsAt: null },
-    ],
-  }
-  expect(accountUsageSummary(quota, t, _).credits).toBe('-0.0023')
-  expect(accountUsageSummary({ ...quota, credits: '0.000000' }, t, _).credits).toBe('0.00')
-  expect(accountNotice(quota, t)).toBeNull()
-  expect(accountNotice({ ...quota, windows: quota.windows.slice(0, 1) }, t)).toBe(copy.accountDevinPartial)
-  expect(
-    accountUsageSummary(
-      {
-        ...view,
-        provider: 'opencode',
-        windows: [{ key: 'monthly', minutes: null, remainingPercent: 0, resetsAt: null }],
-      },
-      t,
-      _,
-    ).windows[0]?.label,
-  ).toBe(copy.accountMonthly)
   const codex = { ...view, provider: 'codex' } as const
   expect(accountNotice({ ...codex, status: 'partial', reason: 'quota-failed' }, t)).toBe(copy.accountQuotaFailed)
   expect(accountNotice({ ...codex, status: 'unavailable', reason: 'codex-api-key' }, t)).toBe(copy.accountCodexApiKey)
