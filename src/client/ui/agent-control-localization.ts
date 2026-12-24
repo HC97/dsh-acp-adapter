@@ -130,14 +130,15 @@ function applyCopy(
 /** Recognize speed/fast-mode config options routed to the right-side model menu. */
 export function isSpeedControlOption(option: { readonly id: string; readonly category?: string | null }): boolean {
   const id = normalizeAcpConfigOptionKey(stripConfigPrefix(option.id))
-  if (SPEED_OPTION_IDS.has(id)) return true
-  return normalizeAcpConfigOptionKey(option.category ?? '') === 'speed'
+  const category = normalizeAcpConfigOptionKey(option.category ?? '')
+  return category === 'speed' || ((!category || category === 'model_config') && SPEED_OPTION_IDS.has(id))
 }
 
 /** Recognize collaboration/execution mode config options flattened into the left mode menu. */
 export function isCollaborationModeOption(option: { readonly id: string; readonly category?: string | null }): boolean {
   const id = normalizeAcpConfigOptionKey(stripConfigPrefix(option.id))
-  return COLLAB_OPTION_IDS.has(id)
+  const category = normalizeAcpConfigOptionKey(option.category ?? '')
+  return (!category || category === 'model_config' || category === 'collaboration_mode') && COLLAB_OPTION_IDS.has(id)
 }
 
 /** Recognize a plan mode / plan execution value without touching protocol ids. */

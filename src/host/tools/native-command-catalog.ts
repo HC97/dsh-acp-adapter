@@ -368,13 +368,8 @@ export function normalizeAcpNativeCommandDirectory(
         origin = resolveOrigin(bare, raw.origin)
       }
     } else {
-      if (raw.kind === 'skill' || name.startsWith('$')) {
-        const bare = name.startsWith('$') ? name.slice(1) : name
-        kind = 'skill'
-        origin = resolveOrigin(bare, raw.origin)
-      } else {
-        kind = 'command'
-      }
+      kind = raw.kind === 'skill' ? 'skill' : 'command'
+      origin = raw.origin
     }
 
     const lowerKey = name.toLowerCase()

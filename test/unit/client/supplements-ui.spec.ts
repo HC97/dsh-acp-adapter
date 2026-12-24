@@ -351,11 +351,10 @@ describe('ACP host supplements controller and UI', () => {
     expect(allText(expand(footerItems[0]!.label))).toContain(zh.addCustom)
   })
 
-  it('scopes AcpSection Check All Agents strictly to configured supported Agents (codex & antigravity)', () => {
+  it('checks the full configured list on explicit user action, including generic profiles', () => {
     const t = (key: keyof typeof zh, params?: Record<string, string | number>) =>
       zh[key].replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name] ?? ''))
 
-    // Case 1: 1 supported Agent (codex) + 1 custom Agent -> batch Check All button is hidden
     const singleSupportedSnapshot: AcpPanelSnapshot = {
       settings: {
         status: 'ready',
@@ -384,9 +383,9 @@ describe('ACP host supplements controller and UI', () => {
         useStore: (select) => select(singleSupportedSnapshot),
       }),
     )
-    expect(allText(singleTree)).not.toContain(zh.refreshAll)
+    expect(allText(singleTree)).toContain(zh.refreshAll)
+    expect(singlePanel.refreshHealth).not.toHaveBeenCalledWith(true)
 
-    // Case 2: 2 supported Agents (codex + antigravity) + 1 custom Agent -> Check All probes ONLY codex & antigravity
     const bothSupportedSnapshot: AcpPanelSnapshot = {
       ...singleSupportedSnapshot,
       settings: {
@@ -417,11 +416,8 @@ describe('ACP host supplements controller and UI', () => {
     )!
     expect(checkAllBtn).toBeDefined()
     ;(checkAllBtn.props.onClick as () => void)()
-    expect(bothPanel.refreshHealth).not.toHaveBeenCalledWith(true)
-    expect(bothPanel.refreshAgentHealth).toHaveBeenCalledTimes(2)
-    expect(bothPanel.refreshAgentHealth).toHaveBeenCalledWith('antigravity')
-    expect(bothPanel.refreshAgentHealth).toHaveBeenCalledWith('codex')
-    expect(bothPanel.refreshAgentHealth).not.toHaveBeenCalledWith('custom')
+    expect(bothPanel.refreshHealth).toHaveBeenCalledWith(true)
+    expect(bothPanel.refreshAgentHealth).not.toHaveBeenCalled()
   })
 
   it('renders live host-linked capability statuses without extra switches and wires cleanOnArchive in Plugin Maintenance', async () => {

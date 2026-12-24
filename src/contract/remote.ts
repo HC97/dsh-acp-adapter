@@ -645,6 +645,8 @@ export interface AcpAgentSessionSnapshotView {
   readonly firstPromptCommitted?: true
   readonly sessionId: string
   readonly profileId: string
+  /** Host-resolved preset. Only this signal permits preset-specific copy. */
+  readonly agentRuntime?: 'antigravity' | 'codex' | undefined
   readonly modeWritable?: boolean
   readonly pendingModeId?: string | null
   /** Present for an established main session that delegated its model to the Agent. */

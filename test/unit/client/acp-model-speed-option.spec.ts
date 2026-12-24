@@ -99,6 +99,7 @@ function codexSpeedSnapshot(
   return {
     sessionId: 's1',
     profileId: 'codex',
+    agentRuntime: 'codex',
     freshness: preselection ? 'stale' : 'live',
     editable: true,
     ...(preselection ? { preselection: true as const, preselectionRevision: 3 } : {}),

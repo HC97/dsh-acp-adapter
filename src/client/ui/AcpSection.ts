@@ -6,7 +6,6 @@ import { AgentCatalogMenu } from './AgentCatalogMenu.ts'
 import type { ReactNode } from 'react'
 import type { PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { IconRefreshOutlineMedium } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import { isSupportedAcpAgent } from '../../contract/agent-config.ts'
 import { sortedAgentIds } from '../data/logic.ts'
 import { localizedDiagnostic } from '../data/diagnostics.ts'
 
@@ -151,10 +150,9 @@ function Loaded({
       ),
     )
   const refreshing = snapshot.health.status === 'loading'
-  const supportedIds = ids.filter((id) => agents[id] !== undefined && isSupportedAcpAgent(id, agents[id]))
   const checkingAnyAgent =
     health.checkingAgentIds.length > 0 || (health.status === 'ready' && health.rows.some((row) => row.checking))
-  const checkAll = supportedIds.length > 1
+  const checkAll = ids.length > 1
   const retryHealth = snapshot.health.status === 'unreachable' || snapshot.health.hostVersion !== undefined
 
   // Keep the keyed editor mounted if another window removes or renames this profile.
@@ -248,15 +246,7 @@ function Loaded({
                 className: css.addButton,
                 disabled: refreshing || checkingAnyAgent || (checkAll && readOnly),
                 onClick: () => {
-                  if (!checkAll) {
-                    panel.refreshHealth(false)
-                    return
-                  }
-                  if (supportedIds.length === ids.length) {
-                    panel.refreshHealth(true)
-                    return
-                  }
-                  for (const id of supportedIds) panel.refreshAgentHealth(id)
+                  panel.refreshHealth(checkAll)
                 },
               },
               h(IconRefreshOutlineMedium, { size: 14 }),

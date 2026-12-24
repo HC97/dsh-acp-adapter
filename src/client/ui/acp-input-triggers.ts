@@ -156,17 +156,6 @@ interface ResolvedSessionAcpRoute {
   readonly profile: AcpStubAgentConfig | undefined
 }
 
-function defaultAgentDisplayName(profileId: string): string {
-  switch (profileId) {
-    case 'antigravity':
-      return 'Google Antigravity'
-    case 'codex':
-      return 'Codex'
-    default:
-      return profileId
-  }
-}
-
 function formatExternalCommandDescription(cmd: AcpNativeCommandEntry): string | undefined {
   const desc = cmd.description.trim()
   const hint = cmd.inputHint?.trim()
@@ -184,8 +173,8 @@ export function isExternalSkillCommand(
 ): boolean {
   if (cmd.kind === 'skill') return true
   if (cmd.kind === 'command') return false
-  if (cmd.name.startsWith('$')) return true
   const runtime = effectiveRuntimeOf(profileId, profile)
+  if (runtime === 'codex') return cmd.name.startsWith('$')
   if (runtime === 'antigravity') {
     return !AGY_BUILTIN_SLASH_COMMANDS.has(cmd.name.trim().toLowerCase())
   }
@@ -326,7 +315,7 @@ export function buildAcpCommandCandidates(input: {
   readonly translate: AcpInputTriggersDeps['translate']
   readonly launcherOnly?: boolean
 }): readonly TriggerCandidateLike[] {
-  const agentName = input.profile?.name?.trim() || defaultAgentDisplayName(input.profileId)
+  const agentName = input.profile?.name?.trim() || input.profileId
   const commandsSection = input.translate('slashSectionAgentCommands', { agent: agentName })
   const hostSection = input.translate('slashSectionHostTools')
 
@@ -386,7 +375,7 @@ export function buildAcpSkillCandidates(input: {
   readonly query: string
   readonly translate: AcpInputTriggersDeps['translate']
 }): readonly TriggerCandidateLike[] {
-  const agentName = input.profile?.name?.trim() || defaultAgentDisplayName(input.profileId)
+  const agentName = input.profile?.name?.trim() || input.profileId
   const agentSkillsSection = input.translate('slashSectionAgentSkills', { agent: agentName })
   const hostSkillsSection = input.translate('slashSectionHostSkills')
 
@@ -395,7 +384,8 @@ export function buildAcpSkillCandidates(input: {
     if (!isExternalSkillCommand(cmd, input.profileId, input.profile)) continue
     if (isHiddenClientFallbackSkill(cmd, input.profileId, input.profile)) continue
     const description = formatExternalCommandDescription(cmd)
-    const label = formatExternalSkillLabel(cmd.name)
+    const label =
+      effectiveRuntimeOf(input.profileId, input.profile) === 'codex' ? formatExternalSkillLabel(cmd.name) : undefined
     externalSkills.push({
       name: cmd.name,
       ...(label === undefined ? {} : { label }),
@@ -637,7 +627,7 @@ export function installAcpInputTriggers(ctx: ClientContext, deps: AcpInputTrigge
       const value = pick.candidate.value
       if (typeof value === 'string' && value.startsWith(ACP_EXTERNAL_COMMAND_VALUE_PREFIX)) {
         const commandName = value.slice(ACP_EXTERNAL_COMMAND_VALUE_PREFIX.length)
-        return { text: externalSkillPickText(commandName) }
+        return { text: '/' + commandName + ' ' }
       }
       if (resolveRouteSync(pick.session.sessionId) !== undefined && ACP_HIDDEN_DSH_COMMANDS.has(pick.candidate.name)) {
         return { text: `/${pick.candidate.name} ` }
@@ -695,9 +685,7 @@ export function installAcpInputTriggers(ctx: ClientContext, deps: AcpInputTrigge
       if (route === undefined) return base
       const external = deps.commandStore
         .get(session.sessionId, route.provider)
-        .directory?.commands.filter(
-          (c) => !c.name.startsWith('$') && !isExternalSkillCommand(c, route.profileId, route.profile),
-        )
+        .directory?.commands.filter((c) => !isExternalSkillCommand(c, route.profileId, route.profile))
         .map((c) => c.name)
       const filteredBase = base?.filter((name) => !ACP_HIDDEN_DSH_COMMANDS.has(name))
       if (!external?.length) return filteredBase
@@ -766,7 +754,13 @@ export function installAcpInputTriggers(ctx: ClientContext, deps: AcpInputTrigge
       const value = pick.candidate.value
       if (typeof value === 'string' && value.startsWith(ACP_EXTERNAL_SKILL_VALUE_PREFIX)) {
         const skillName = value.slice(ACP_EXTERNAL_SKILL_VALUE_PREFIX.length)
-        return { text: externalSkillPickText(skillName) }
+        const route = resolveRouteSync(pick.session.sessionId)
+        return {
+          text:
+            route && effectiveRuntimeOf(route.profileId, route.profile) === 'codex'
+              ? externalSkillPickText(skillName)
+              : '/' + skillName + ' ',
+        }
       }
       return orig.onPick(pick)
     },

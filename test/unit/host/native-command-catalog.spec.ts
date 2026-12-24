@@ -15,6 +15,20 @@ function writeSkill(rootDir: string, folderName: string, content: string): void 
 
 describe('normalizeAcpNativeCommandDirectory', () => {
   const tempDirs: string[] = []
+  it('does not infer a skill from the syntax of an ordinary ACP command', () => {
+    const menu = normalizeAcpNativeCommandDirectory({
+      profileId: 'codex',
+      profile: { name: 'Other', command: 'other', args: [], env: {} },
+      directory: {
+        connectionId: 'fixture',
+        commands: ['unit', '$unit'].map((name) => ({ name, description: 'Command' })),
+      },
+    })
+    expect(menu?.commands.map(({ name, kind }) => [name, kind])).toEqual([
+      ['unit', 'command'],
+      ['$unit', 'command'],
+    ])
+  })
 
   const makeTempDir = (prefix: string): string => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))

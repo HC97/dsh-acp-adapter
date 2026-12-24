@@ -150,6 +150,7 @@ describe('AgentSessionMenu unified single-trigger and first-level flattening', (
   const codexSnapshot = (collabValue: 'default' | 'plan'): AcpAgentSessionSnapshotView => ({
     sessionId: 's1',
     profileId: 'codex',
+    agentRuntime: 'codex',
     freshness: 'live',
     editable: true,
     modes: null,
@@ -279,6 +280,7 @@ describe('AgentSessionMenu unified single-trigger and first-level flattening', (
     const liveCodexSnapshot: AcpAgentSessionSnapshotView = {
       sessionId: 's-codex',
       profileId: 'codex',
+      agentRuntime: 'codex',
       freshness: 'live',
       editable: true,
       modes: null,

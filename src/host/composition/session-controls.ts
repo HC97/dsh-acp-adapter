@@ -386,6 +386,7 @@ export class SessionControls<Runtime extends SessionControlRuntime> {
     return {
       sessionId,
       profileId: this.profileId,
+      agentRuntime: this.access.preset?.(),
       freshness: 'stale',
       editable: false,
       configOptions,
@@ -845,6 +846,7 @@ export class SessionControls<Runtime extends SessionControlRuntime> {
     return {
       sessionId,
       profileId: this.profileId,
+      agentRuntime: this.access.preset?.(),
       freshness: 'live',
       editable: runtime.isBusy !== true,
       configOptions: options,

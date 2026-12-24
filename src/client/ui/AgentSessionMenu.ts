@@ -16,7 +16,7 @@ import {
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { bypassChoice } from './agent-session-controls.ts'
 import type { AgentControlChoice, AgentControlGroup, AgentControlTranslate } from './agent-session-controls.ts'
-import { isCollaborationModeOption, isPlanChoiceValue } from './agent-control-localization.ts'
+import { isPlanChoiceValue } from './agent-control-localization.ts'
 import { adapterPackage } from './portal-scope.ts'
 import css from './AcpAgentControl.module.css'
 
@@ -55,6 +55,7 @@ function normalizedChoiceKey(choice: AgentControlChoice | undefined): string | u
 /** Known ACP ids only select artwork. They never grant a permission or add a setting. */
 function controlIcon(group: AgentControlGroup | undefined, choice: AgentControlChoice | undefined, size: number) {
   if (bypassChoice(group, choice)) return h(IconWarningTriangleOutlineMedium, { size })
+  if (!group?.preset) return h(IconSlidersTwoOutlineMedium, { size })
   const key = normalizedChoiceKey(choice)
   switch (key) {
     case 'accept-edits':
@@ -82,7 +83,7 @@ function controlIcon(group: AgentControlGroup | undefined, choice: AgentControlC
     case 'plan-mode':
       return h(IconPlanOutlineMedium, { size })
     default:
-      if (group && isCollaborationModeOption(group) && key === 'default') return h(IconCodeOutlineMedium, { size })
+      if (group && group.collaboration && key === 'default') return h(IconCodeOutlineMedium, { size })
       return h(IconSlidersTwoOutlineMedium, { size })
   }
 }
@@ -116,9 +117,9 @@ export function AgentSessionMenu({
   const main = primaryGroup?.choices.find((choice) => choice.current)
   const warn = bypassChoice(primaryGroup, main)
   const secondaryGroups = groups.filter((item) => item.id !== primaryGroup?.id)
-  const collabGroup = secondaryGroups.find(isCollaborationModeOption)
+  const collabGroup = secondaryGroups.find((group) => group.collaboration)
   const collabChoice = collabGroup?.choices.find((choice) => choice.current)
-  const primaryIsPlan = isPlanChoice(main)
+  const primaryIsPlan = primaryGroup?.preset && isPlanChoice(main)
   const collabIsPlan = isPlanChoice(collabChoice)
   const planActive = !unconfirmed && (primaryIsPlan || collabIsPlan)
   const triggerText =
@@ -155,7 +156,7 @@ export function AgentSessionMenu({
           ? choice.current
             ? h(IconCheckOutlineMedium, { size: 14 })
             : null
-          : group.kind === 'mode' || bypassChoice(group, choice) || isCollaborationModeOption(group)
+          : group.kind === 'mode' || bypassChoice(group, choice) || group.collaboration
             ? controlIcon(group, choice, 14)
             : undefined,
         label: h(

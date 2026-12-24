@@ -22,7 +22,8 @@ import {
 const t = (key: string, params?: Record<string, unknown>): string => `${key}:${JSON.stringify(params ?? {})}`
 const snapshot = (overrides: Partial<AcpAgentSessionSnapshotView> = {}): AcpAgentSessionSnapshotView => ({
   sessionId: 's',
-  profileId: 'claude',
+  profileId: 'fixture',
+  agentRuntime: 'codex',
   freshness: 'live',
   editable: true,
   configOptions: null,
@@ -34,6 +35,41 @@ const snapshot = (overrides: Partial<AcpAgentSessionSnapshotView> = {}): AcpAgen
 })
 
 describe('ACP Agent control presentation', () => {
+  it.each(['speed', 'unrelated', undefined])(
+    'preserves every generic control, raw copy and wire value for category %s',
+    (category) => {
+      const options = ['speed', 'fast_mode'].map((id) => ({
+        id,
+        name: id,
+        type: 'select' as const,
+        ...(category && { category }),
+        currentValue: 'standard',
+        options: [
+          { value: 'standard', name: 'Blue' },
+          { value: 'fast', name: 'Orange' },
+        ],
+      }))
+      for (const configOptions of [options, [...options].reverse()]) {
+        const input = snapshot({
+          profileId: 'codex',
+          agentRuntime: undefined,
+          modes: [{ id: 'auto', name: 'Choose a speaker', description: 'Always ask before editing' }],
+          currentModeId: 'auto',
+          configOptions,
+        })
+        const groups = agentControlMenuGroups(input, t)
+        expect(agentSpeedControlGroup(input, t)).toBeUndefined()
+        expect(groups.map((g) => g.id)).toEqual(['mode', ...configOptions.map((o) => 'config:' + o.id)])
+        expect(groups[0]?.choices[0]).toMatchObject({
+          label: 'Choose a speaker',
+          description: 'Always ask before editing',
+        })
+        for (const group of groups.slice(1)) expect(group.choices.map((c) => c.label)).toEqual(['Blue', 'Orange'])
+        expect(agentControlLabel(input, t)).toContain('Choose a speaker')
+      }
+    },
+  )
+
   it.each(['permission_mode', 'approval-mode', 'permissionMode', 'approvalMode'])(
     'preserves bypass warnings for uncategorized %s choices',
     (id) => {
@@ -103,9 +139,9 @@ describe('ACP Agent control presentation', () => {
 
   it.each([
     ['codex', ['collaboration_mode', 'fast-mode'], ['config:collaboration_mode']],
-    ['claude', ['fast'], []],
+    ['generic', ['fast'], ['config:fast']],
     ['codebuddy', ['sandbox', 'multitask'], ['config:sandbox', 'config:multitask']],
-    ['devin', ['speed'], []],
+    ['demo', ['speed'], ['config:speed']],
     ['opencode', [], []],
     ['antigravity', [], []],
   ] as const)(
@@ -114,6 +150,7 @@ describe('ACP Agent control presentation', () => {
       const groups = agentControlMenuGroups(
         snapshot({
           profileId,
+          agentRuntime: profileId === 'codex' ? 'codex' : undefined,
           modes: [],
           configOptions: ids.map((id) => ({ type: 'boolean', id, name: id, currentValue: false })),
         }),
@@ -367,10 +404,10 @@ describe('ACP Agent control presentation', () => {
       contextUsage: null,
       note: null,
     }
-    expect(agentControlLabel(value, (key) => key)).toBe('agentControlTitle · modeLabelPlan')
+    expect(agentControlLabel(value, (key) => key)).toBe('agentControlTitle · Plan')
     expect(
       agentControlLabel({ ...value, modes: [{ id: 'code', name: 'Code' }], currentModeId: 'code' }, (key) => key),
-    ).toBe('agentControlTitle · modeLabelPlan')
+    ).toBe('agentControlTitle · Plan')
   })
 
   it('omits context usage and session cost from the left control footer (moved to bottom AcpContextMeter)', () => {

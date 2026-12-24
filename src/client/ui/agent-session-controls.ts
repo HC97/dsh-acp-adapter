@@ -44,6 +44,9 @@ export interface AgentControlChoice {
   readonly disabled: boolean
 }
 export interface AgentControlGroup {
+  readonly preset?: boolean
+  readonly permission?: boolean
+  readonly collaboration?: boolean
   readonly kind: 'mode' | 'config'
   readonly id: string
   readonly name: string
@@ -65,12 +68,12 @@ function isPermissionOptionId(id: string): boolean {
 }
 
 function permissionGroup(group: AgentControlGroup) {
-  return isPermissionOptionId(group.id)
+  return group.permission === true && isPermissionOptionId(group.id)
 }
 
 /** Permission selectors can omit the mode category. Never infer a warning from an unrelated option. */
 export function bypassChoice(group: AgentControlGroup | undefined, choice: AgentControlChoice | undefined) {
-  if (!group || (group.kind !== 'mode' && !permissionGroup(group))) return false
+  if (!group?.preset || (group.kind !== 'mode' && !permissionGroup(group))) return false
   const write = choice?.write
   const value = write?.kind === 'mode' ? write.id : write?.value
   if (typeof value !== 'string') return false
@@ -134,23 +137,34 @@ function optionDisabledChecker(snapshot: AcpAgentSessionSnapshotView) {
   }
 }
 
+// The model picker has room for one speed control. If there are multiple
+// candidates keep every one in the settings menu with its own name and ID.
+function modelMenuSpeed(snapshot: AcpAgentSessionSnapshotView, model?: string) {
+  const switching = isSwitchingModel(snapshot, model)
+  const options = snapshot.configOptions?.filter((option) => {
+    const category = normalizeAcpConfigOptionKey(option.category ?? '')
+    if (option.id === snapshot.managedModel?.optionId || (switching && category === 'model_config')) return false
+    return category === 'speed' || (!!snapshot.agentRuntime && isSpeedControlOption(option))
+  })
+  return options?.length === 1 ? options[0] : undefined
+}
+
 /** Extract and localize the Agent's reasoning speed control for the right-side model menu. */
 export function agentSpeedControlGroup(
   snapshot: AcpAgentSessionSnapshotView,
   t: Translate,
   model?: string,
 ): AgentControlGroup | undefined {
-  const switching = isSwitchingModel(snapshot, model)
   const { disabled, disabledFor } = optionDisabledChecker(snapshot)
-  for (const option of snapshot.configOptions ?? []) {
-    if (switching && normalizeAcpConfigOptionKey(option.category ?? '') === 'model_config') continue
-    const kind = acpConfigOptionKind(option)
-    if (option.id === snapshot.managedModel?.optionId || kind === 'model' || kind === 'reasoning') continue
-    if (!isSpeedControlOption(option)) continue
+  const option = modelMenuSpeed(snapshot, model)
+  if (option) {
     const choices: AgentControlChoice[] =
       option.type === 'boolean'
         ? [false, true].map((value) => {
-            const localized = localizeSpeedChoice(value, t(value ? 'agentControlOn' : 'agentControlOff'), undefined, t)
+            const label = t(value ? 'agentControlOn' : 'agentControlOff')
+            const localized = snapshot.agentRuntime
+              ? localizeSpeedChoice(value, label, undefined, t)
+              : { label, description: undefined }
             return {
               id: `config:${option.id}:${value}`,
               label: localized.label,
@@ -162,7 +176,9 @@ export function agentSpeedControlGroup(
           })
         : option.options.flatMap((entry) =>
             ('value' in entry ? [entry] : entry.options).map((value) => {
-              const localized = localizeSpeedChoice(value.value, value.name, value.description, t)
+              const localized = snapshot.agentRuntime
+                ? localizeSpeedChoice(value.value, value.name, value.description, t)
+                : { label: value.name, description: value.description }
               return {
                 id: `config:${option.id}:${value.value}`,
                 label: localized.label,
@@ -177,7 +193,7 @@ export function agentSpeedControlGroup(
     return {
       kind: 'config',
       id: `config:${option.id}`,
-      name: localizeSpeedGroupTitle(t),
+      name: snapshot.agentRuntime ? localizeSpeedGroupTitle(t) : option.name,
       current: choices.find((choice) => choice.current)?.label ?? String(option.currentValue),
       ...(option.description == null ? {} : { description: option.description }),
       choices,
@@ -196,10 +212,14 @@ export function agentControlMenuGroups(
   // DSH may already show the next model while the bound Agent still reports the previous one.
   const switching = isSwitchingModel(snapshot, model)
   const { disabled, disabledFor } = optionDisabledChecker(snapshot)
+  const preset = !!snapshot.agentRuntime
+  const speed = modelMenuSpeed(snapshot, model)
   // configOptions is canonical; legacy modes are only a fallback.
   if (!acpSelectOption(snapshot.configOptions, 'mode') && (snapshot.modes?.length ?? 0) > 0) {
     const modeChoices: AgentControlChoice[] = (snapshot.modes ?? []).map((mode) => {
-      const localized = localizeModeChoice(mode.id, mode.name, mode.description, t)
+      const localized = preset
+        ? localizeModeChoice(mode.id, mode.name, mode.description, t)
+        : { label: mode.name, description: mode.description }
       return {
         id: `mode:${mode.id}`,
         label: localized.label,
@@ -210,6 +230,7 @@ export function agentControlMenuGroups(
       }
     })
     groups.push({
+      preset,
       kind: 'mode',
       id: 'mode',
       name: t('agentControlMode'),
@@ -220,15 +241,11 @@ export function agentControlMenuGroups(
   for (const option of snapshot.configOptions ?? []) {
     if (switching && normalizeAcpConfigOptionKey(option.category ?? '') === 'model_config') continue
     const kind = acpConfigOptionKind(option)
-    if (
-      option.id === snapshot.managedModel?.optionId ||
-      kind === 'model' ||
-      kind === 'reasoning' ||
-      isSpeedControlOption(option)
-    )
+    if (option.id === snapshot.managedModel?.optionId || kind === 'model' || kind === 'reasoning' || option === speed)
       continue
-    const isModeOrPermission = kind === 'mode' || isPermissionOptionId(option.id)
-    const isCollab = !isModeOrPermission && isCollaborationModeOption(option)
+    const permission = preset && !option.category && isPermissionOptionId(option.id)
+    const isModeOrPermission = preset && (kind === 'mode' || permission)
+    const isCollab = preset && !isModeOrPermission && isCollaborationModeOption(option)
     const choices: AgentControlChoice[] =
       option.type === 'boolean'
         ? [false, true].map((value) => {
@@ -274,6 +291,9 @@ export function agentControlMenuGroups(
         ? localizeModeGroupTitle(option.name, t)
         : option.name
     groups.push({
+      preset,
+      permission,
+      collaboration: isCollab,
       kind: kind === 'mode' ? 'mode' : 'config',
       id: `config:${option.id}`,
       name: groupName,
@@ -292,7 +312,7 @@ export function agentControlLabel(snapshot: AcpAgentSessionSnapshotView, t: Tran
       ? undefined
       : choices.find((choice) => choice.id === snapshot.pendingModeId)) ?? choices.find((choice) => choice.current)
   const modeText =
-    selected !== undefined
+    snapshot.agentRuntime && selected !== undefined
       ? localizeModeChoice(selected.id, selected.name, undefined, t).label
       : teamModeLabel(snapshot, t('agentControlDefault'))
   return `${t('agentControlTitle')} · ${modeText}`

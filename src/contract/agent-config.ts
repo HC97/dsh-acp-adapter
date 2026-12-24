@@ -113,10 +113,6 @@ export function presetRuntime(config?: LaunchIdentity) {
   return config?.runtime === 'codex' || config?.runtime === 'antigravity' ? config.runtime : undefined
 }
 
-export function isSupportedAcpAgent(id: string, config?: LaunchIdentity): boolean {
-  return effectiveRuntimeOf(id, config) !== undefined
-}
-
 const RUNTIME_REGISTRY_IDS: Readonly<Record<AcpAgentId, string>> = {
   codex: 'codex-acp',
   antigravity: 'antigravity-acp',

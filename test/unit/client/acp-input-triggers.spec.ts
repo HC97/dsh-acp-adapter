@@ -440,6 +440,30 @@ describe('installAcpInputTriggers', () => {
     })
     expect((await p.getSkillSource().candidates(session, baseReq())).map((r) => r.name)).toEqual(['$native'])
   })
+  it('keeps a dollar-prefixed command in the generic command list including slash insertion', async () => {
+    const h = await createTriggerHarness({
+      provider: 'acp-codex',
+      settings: { agents: { codex: { name: 'Other', command: 'generic', args: [], env: {} } } },
+    })
+    h.commandStore.publish('s-1', 'acp-codex', {
+      connectionId: 'local:demo',
+      commands: [{ name: '$unit', description: 'Example' }],
+    })
+    const source = h.getCommandSource()
+    const candidate = (await source.candidates(session, baseReq())).find((c) => c.name === '$unit')!
+    expect(candidate).toBeDefined()
+    expect(
+      source.onPick({
+        session,
+        candidate,
+        position: 'leading',
+        via: 'menu',
+        action: 'pick',
+        span: { start: 0, end: 1, draftRev: 1 },
+      }),
+    ).toEqual({ text: '/$unit ' })
+    expect((await h.getSkillSource().candidates(session, baseReq())).map((c) => c.name)).not.toContain('$unit')
+  })
   it('separates + launcher vs / menu on Antigravity and surfaces unprefixed AGY skills under Google Antigravity 技能', async () => {
     const h = await createTriggerHarness({ provider: 'acp-antigravity' })
     h.commandStore.publish('s-1', 'acp-antigravity', {
