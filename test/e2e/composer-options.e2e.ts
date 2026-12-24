@@ -130,7 +130,13 @@ it('tracks model-specific speed through selection, acknowledgement, reload, rese
     expect(await page.getByRole('menuitemradio', { name: /^Ultrafast/ }).count()).toBe(0)
     await choice('Fast').press('Enter')
     await expectLabel('Smart · Fast')
-    await host.ctx.sessionController.selectModel({ sessionId, provider, model: flash })
+    // Smart mode survives a model switch. Wait for the Host to render the new
+    // selection before inspecting the model-specific speed control.
+    const selectModel = async (id: string, label: string) => {
+      await host.ctx.sessionController.selectModel({ sessionId, provider, model: id })
+      await expect.poll(() => model.getAttribute('aria-label')).toContain('Select model, current ' + label)
+    }
+    await selectModel(flash, 'DeepSeek V4 Flash')
     await expectLabel('Smart')
     // A model without a secondary control must not bring back a hidden label and wrap the send button.
     const desktop = required(page.viewportSize())
@@ -143,7 +149,7 @@ it('tracks model-specific speed through selection, acknowledgement, reload, rese
     await page.getByRole('menuitem').first().waitFor()
     expect(await speed.count()).toBe(0)
     await page.keyboard.press('Escape')
-    await host.ctx.sessionController.selectModel({ sessionId, provider, model: luna })
+    await selectModel(luna, 'GPT-5.6 Luna')
     await expectLabel('Smart · Standard')
     await send('E2E_SPEED_INITIAL')
     await page.getByText('Selected speed standard', { exact: true }).first().waitFor()
