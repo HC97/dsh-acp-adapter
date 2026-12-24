@@ -15,7 +15,7 @@ import { antigravityCliLoginHint, catalogEntryOf } from './catalog.ts'
 
 import {
   ACP_AGENT_ID_PATTERN,
-  effectiveRuntimeOf,
+  presetRuntime,
   catalogIdOf,
   validExecutableCommand,
 } from '../../contract/agent-config.ts'
@@ -130,10 +130,7 @@ export function draftFromAgent(id: string, config: AcpAgentConfig): AgentDraft {
   return {
     id,
     name: config.name,
-    ...(config.catalogId === undefined &&
-    (effectiveRuntimeOf(id, config) !== undefined || catalogEntryOf(id) === undefined)
-      ? {}
-      : { catalogId: catalogIdOf(id, config) }),
+    ...(config.catalogId === undefined ? {} : { catalogId: config.catalogId }),
     command: config.command,
     argsText: formatArgsText(config.args),
     envText: formatEnvText(visibleEnv),
@@ -281,13 +278,11 @@ export function validateAgentDraft(
     const key: DraftErrorKey = parsedEnv.failure.reason === 'key' ? 'errorEnvKey' : 'errorEnvDuplicate'
     validation.env = { key, params: { line: parsedEnv.failure.line } }
   }
-  // singleton：草稿的生效 runtime（显式 runtime 优先、内置 id 回退）与任一
-  // 其他存量 profile 的生效 runtime 相撞即拒绝，错误点名已有 profile。
-  const draftRuntime = effectiveRuntimeOf(id, draft)
+  const draftRuntime = presetRuntime(draft)
   if (draftRuntime !== undefined) {
     for (const [existingId, existing] of Object.entries(agents)) {
       if (existingId === editingId) continue
-      if (effectiveRuntimeOf(existingId, existing) !== draftRuntime) continue
+      if (presetRuntime(existing) !== draftRuntime) continue
       validation.runtime = {
         key: 'errorRuntimeTaken',
         params: { runtime: draftRuntime, id: existingId, name: existing.name },

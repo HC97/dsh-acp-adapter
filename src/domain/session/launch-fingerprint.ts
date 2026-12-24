@@ -23,7 +23,7 @@
 import { createHash } from 'node:crypto'
 import { basename } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { effectiveRuntimeOf, isLocalDevinProfile, type AcpStubAgentConfig } from './agent-config.ts'
+import { isLocalDevinProfile, type AcpStubAgentConfig } from './agent-config.ts'
 import { windowsPathForComparison } from '../../contract/windows-path.ts'
 import { executableOverrideEnvFor } from '../../agents/compatibility.ts'
 import { ACP_NATIVE_XDG_ENV_KEYS } from '../policy/sandbox.ts'
@@ -135,7 +135,12 @@ export function acpLaunchFingerprint(input: AcpLaunchFingerprintInput): AcpLaunc
     !transports.has(executableName(input.config.command))
   const explicit = windows ? windowsEnvironment(input.config.env) : input.config.env
   const env = { ...(windows ? windowsEnvironment(inherited) : inherited), ...explicit }
-  const runtime = effectiveRuntimeOf(input.profileId, input.config)
+  // Frozen on-disk identity only. Changing adapter capabilities must not redirect saved sessions.
+  const runtime =
+    input.config.runtime ??
+    (input.profileId === 'devin' || input.profileId === 'claude' || input.profileId === 'codex'
+      ? input.profileId
+      : undefined)
   const stateKeys = [...NATIVE_STATE_ENV_KEYS]
   if (windows) {
     // Local native CLIs use the Windows user home. Devin also stores native account and
@@ -143,7 +148,7 @@ export function acpLaunchFingerprint(input: AcpLaunchFingerprintInput): AcpLaunc
     const devin = runtime === 'devin' || isLocalDevinProfile(input.config)
     stateKeys.push('USERPROFILE', ...WINDOWS_DATA_KEYS.filter((key) => devin || Object.hasOwn(explicit, key)))
   }
-  const overrideEnv = executableOverrideEnvFor(runtime)
+  const overrideEnv = executableOverrideEnvFor(runtime === 'kimi' ? undefined : runtime)
   // Credential/environment references are intentionally not modeled by the
   // adapter. Native Agent Access inherits the process snapshot; old bindings
   // may still carry the nullable field for migration compatibility.

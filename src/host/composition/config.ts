@@ -1,12 +1,7 @@
 /** Validated Agent configuration shared by Loader and the ACP settings editor. */
 import z from '@deepseek-ai/schemastery'
 import type { Volatile } from '@deepseek-ai/cordis'
-import {
-  ACP_AGENT_IDS,
-  ACP_AGENT_ID_PATTERN,
-  acpRouteId,
-  effectiveRuntimeOf,
-} from '../../domain/session/agent-config.ts'
+import { ACP_AGENT_IDS, ACP_AGENT_ID_PATTERN, acpRouteId, presetRuntime } from '../../domain/session/agent-config.ts'
 import type { AcpAgentConfig, AcpAgentId, AcpConfiguredRuntime } from '../../domain/session/agent-config.ts'
 import { validExecutableCommand } from '../../contract/agent-config.ts'
 import { ACP_SUPPLEMENT_KEYS, type AcpSupplementsConfig } from '../../contract/supplements.ts'
@@ -86,20 +81,11 @@ function agentConfigOf(id: string, raw: unknown): AcpAgentConfig {
   }
 }
 
-/**
- * （ 内置 runtime 唯一性）内置 runtime singleton 的跨条目校验：每个内置 runtime
- * （devin/codex/claude/codebuddy/antigravity）至多一个 profile。生效绑定 = 显式 `runtime`
- * 字段优先，缺席时按 agent id 回退（与 effectiveRuntimeOf 同口径）。重复的
- * 内置 runtime 会让安装检查、模型目录与会话恢复无法稳定指向唯一配置，
- * 因此必须拒绝。
- * 无 runtime 身份的 generic profile 不受限（多实例靠稳定 profile id 区分）。
- * 错误点名已有 profile（id + 显示名），不自动覆盖/删除——绕过 UI 直写
- * settings 同样被本闸拒绝。
- */
+// Mirror the editor. Only an explicit supported preset occupies a singleton slot.
 function assertSingletonRuntimes(agents: Record<string, AcpAgentConfig>): void {
   const bound = new Map<AcpAgentId, string>()
   for (const [id, config] of Object.entries(agents)) {
-    const runtime = effectiveRuntimeOf(id, config)
+    const runtime = presetRuntime(config)
     if (runtime === undefined) continue
     const existing = bound.get(runtime)
     if (existing !== undefined) {

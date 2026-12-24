@@ -257,70 +257,23 @@ describe('纯函数：路由 id', () => {
 })
 
 describe('runtime 身份与配置兼容', () => {
-  it('effectiveRuntimeOf：runtime 字段优先命中，缺省时按 agent id 回退，普通 profile 无专有 runtime', () => {
-    // id 回退（无 runtime 字段）
-    expect(effectiveRuntimeOf('devin')).toBe('devin')
-    expect(effectiveRuntimeOf('codex', fooAgent)).toBe('codex')
-    // runtime 显式绑定（id 不是 runtime id 也命中）
-    expect(effectiveRuntimeOf('my-devin', { runtime: 'devin' })).toBe('devin')
-    // runtime 优先于 id 回退（id 恰好是另一 runtime id 时以 runtime 为准）
-    expect(effectiveRuntimeOf('devin', { runtime: 'claude' })).toBe('claude')
-    // 普通 profile：无 runtime 且 id 不匹配 → undefined（无任何 path/env ref）
-    expect(effectiveRuntimeOf('foo', fooAgent)).toBeUndefined()
-    expect(effectiveRuntimeOf('ghost')).toBeUndefined()
-  })
-
-  it('CodeBuddy profile id remains generic unless runtime is explicitly bound', () => {
-    const resolved = acpSettingsSchema({
+  it('routes manual profiles by ID without deriving executable behavior from that ID', () => {
+    for (const id of ['devin', 'claude', 'codex', 'opencode', 'codebuddy', 'antigravity', 'generic']) {
+      expect(effectiveRuntimeOf(id, fooAgent)).toBeUndefined()
+    }
+    const { agents } = acpSettingsSchema({
       agents: {
-        codebuddy: {
-          name: 'Existing custom profile',
-          command: 'custom-codebuddy-wrapper',
-          args: [],
-          env: {},
-          catalogId: 'codebuddy-code',
-        },
-        'codebuddy-cli': {
-          name: 'CodeBuddy CLI',
-          command: 'codebuddy-code',
-          args: ['--acp'],
-          env: {},
-          runtime: 'codebuddy',
-          catalogId: 'codebuddy-code',
-        },
+        primary: { ...fooAgent, runtime: 'codex' },
+        manual: { ...fooAgent, command: 'codex-acp', args: [] },
+        other: { ...fooAgent, command: 'codex-acp', args: [] },
+        third: { ...fooAgent, runtime: 'claude' },
+        another: { ...fooAgent, runtime: 'claude' },
       },
     })
-
-    expect(effectiveRuntimeOf('codebuddy', resolved.agents['codebuddy'])).toBeUndefined()
-    expect(effectiveRuntimeOf('codebuddy-cli', resolved.agents['codebuddy-cli'])).toBe('codebuddy')
-  })
-
-  it('Codex 与 Claude 共存时按各自的 runtime 绑定独立路由', () => {
-    // 手写配置经 schema 入 settings（catalog 预填的等价形状；runtime 显式绑定）
-    const resolved = acpSettingsSchema({
-      agents: {
-        codex: { name: 'Codex', command: 'codex-acp', args: [], env: {}, loginHint: 'codex login', runtime: 'codex' },
-        'claude-acp': {
-          name: 'Claude Agent',
-          command: 'claude-agent-acp',
-          args: [],
-          env: {},
-          loginHint: 'claude',
-          runtime: 'claude',
-        },
-      },
-    })
-    expect(effectiveRuntimeOf('codex', resolved.agents['codex'])).toBe('codex')
-    expect(effectiveRuntimeOf('claude-acp', resolved.agents['claude-acp'])).toBe('claude')
-    expect(acpRegistrationFacts(resolved.agents).map((entry) => entry.provider)).toEqual([
-      'acp-claude-acp',
-      'acp-codex',
-    ])
-    // 用户改 id 后 runtime 绑定不漂移
-    expect(effectiveRuntimeOf('my-codex', { runtime: 'codex' })).toBe('codex')
-    expect(acpProbeConfigKey(resolved.agents['codex'] as AcpAgentConfig)).not.toBe(
-      acpProbeConfigKey(resolved.agents['claude-acp'] as AcpAgentConfig),
-    )
+    expect(effectiveRuntimeOf('primary', agents.primary)).toBe('codex')
+    expect(effectiveRuntimeOf('other', agents.other)).toBe('codex')
+    expect(effectiveRuntimeOf('third', agents.third)).toBeUndefined()
+    expect(acpRegistrationFacts(agents)).toHaveLength(5)
   })
 
   it('loads retired markers through the native Loader schema without accepting unknown runtime values', () => {
@@ -474,35 +427,9 @@ describe('acpSettingsSchema', () => {
     expect(Config({ agents: {}, searchableModelPicker: true }).agents.get()).toEqual({})
   })
 
-  it(' singleton：同一内置 runtime 的第二个 profile 被拒绝，错误点名已有 profile', () => {
-    // 显式 runtime 相撞（绕过 UI 直写 settings 同样被拒）
-    expect(() =>
-      acpSettingsSchema({
-        agents: {
-          devin: { name: 'Devin', command: 'devin', args: ['acp'], runtime: 'devin' },
-          'my-devin': { name: 'Devin Alt', command: 'devin-alt', runtime: 'devin' },
-        },
-      }),
-    ).toThrow(/agents\.my-devin duplicates the built-in runtime "devin" already bound by agents\.devin \("Devin"\)/)
-    // 显式 runtime 与 id 回退相撞（后者无 runtime 字段、id 恰为内置 runtime id）
-    expect(() =>
-      acpSettingsSchema({
-        agents: {
-          devin: { name: 'Devin', command: 'devin', args: ['acp'] },
-          'devin-next': { name: 'Devin Next', command: 'devin-next', runtime: 'devin' },
-        },
-      }),
-    ).toThrow(/already bound by agents\.devin/)
-    // 两个 id 回退相撞不可能（id 本身唯一），但 id 回退 + 同名显式绑定必撞
-    expect(() =>
-      acpSettingsSchema({
-        agents: {
-          claude: { name: 'Claude', command: 'claude-agent-acp', runtime: 'claude' },
-          'claude-deepseek': { name: 'Claude DS', command: 'claude-agent-acp', runtime: 'claude' },
-        },
-      }),
-    ).toThrow(
-      /agents\.claude-deepseek duplicates the built-in runtime "claude" already bound by agents\.claude \("Claude"\)/,
+  it.each(['codex', 'antigravity'])('reserves only explicitly bound %s presets', (runtime) => {
+    expect(() => acpSettingsSchema({ agents: { a: { ...fooAgent, runtime }, b: { ...fooAgent, runtime } } })).toThrow(
+      /duplicates the built-in runtime/,
     )
   })
 

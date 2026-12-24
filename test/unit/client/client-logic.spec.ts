@@ -218,10 +218,7 @@ describe('settings identifiers and catalog defaults', () => {
       argsText: '--custom',
       envText: 'FAST_AGENT_MODEL=my-model',
     })
-    expect(validateAgentDraft(edited, { 'fast-agent': custom }, 'fast-agent').config).toEqual({
-      ...custom,
-      catalogId: 'fast-agent',
-    })
+    expect(validateAgentDraft(edited, { 'fast-agent': custom }, 'fast-agent').config).toEqual(custom)
   })
 
   it('round-trips a retired stored binding without silently turning it into generic ACP', () => {
@@ -363,29 +360,16 @@ describe('validateAgentDraft', () => {
     expect(validateAgentDraft(validDraft(), { devin: devinConfig }, undefined).id).toEqual({ key: 'errorIdTaken' })
   })
 
-  it(' singleton：草稿生效 runtime 撞存量 profile → runtime 错误点名已有 profile，config 缺席', () => {
-    // 显式 runtime 相撞（草稿带模板播种的 runtime）
-    const seeded = { ...validDraft({ id: 'devin2' }), runtime: 'devin' as const }
-    const conflict = validateAgentDraft(
-      seeded,
-      { devin: { ...devinConfig, runtime: 'devin', catalogId: 'devin' } },
-      undefined,
-    )
-    expect(conflict.runtime).toEqual({
-      key: 'errorRuntimeTaken',
-      params: { runtime: 'devin', id: 'devin', name: 'Devin' },
-    })
-    expect(conflict.config).toBeUndefined()
-    // id 回退相撞：草稿无 runtime 但 id 恰为内置 id，存量条目也无 runtime 按 id 回退
-    const claudeConfig: AcpAgentConfig = { name: 'C', command: 'claude', args: [], env: {} }
-    const fallback = validateAgentDraft(validDraft(), { claude: claudeConfig }, undefined)
-    // validDraft 的 id=devin 与存量 claude 不撞 → 无 runtime 错误
-    expect(fallback.runtime).toBeUndefined()
-    const fallbackHit = validateAgentDraft(validDraft({ id: 'claude' }), { claude: claudeConfig }, undefined)
-    expect(fallbackHit.runtime).toEqual({
-      key: 'errorRuntimeTaken',
-      params: { runtime: 'claude', id: 'claude', name: 'C' },
-    })
+  it('reserves only explicit presets and allows multiple manual commands', () => {
+    const seeded = { ...validDraft({ id: 'second' }), runtime: 'codex' as const }
+    const existing = { work: { ...fooConfig, runtime: 'codex' as const } }
+    expect(validateAgentDraft(seeded, existing, undefined).runtime?.key).toBe('errorRuntimeTaken')
+    const manual = validDraft({ id: 'other', command: 'codex-acp' })
+    expect(validateAgentDraft(manual, existing, undefined).config).toBeDefined()
+    expect(
+      validateAgentDraft({ ...seeded, runtime: 'claude' }, { other: { ...fooConfig, runtime: 'claude' } }, undefined)
+        .config,
+    ).toBeDefined()
   })
 
   it(' singleton 豁免：编辑自身不撞；generic profile（无 runtime 且非内置 id）永不受约束', () => {
@@ -398,7 +382,7 @@ describe('validateAgentDraft', () => {
     expect(validateAgentDraft(generic, { bar: fooConfig }, undefined).config).not.toBeUndefined()
   })
 
-  it('effectiveRuntimeOf：显式 runtime 优先，内置 id 回退，generic 归 undefined（与 host 共用规则）', () => {
+  it('requires an explicit preset or a direct supported command', () => {
     expect(effectiveRuntimeOf('foo', { runtime: 'codex' })).toBe('codex')
     expect(effectiveRuntimeOf('kimi', {})).toBeUndefined()
     expect(effectiveRuntimeOf('custom', { runtime: 'kimi' })).toBeUndefined()
@@ -503,7 +487,7 @@ describe('草稿种子：emptyDraft / draftFromCatalogEntry / draftFromAgent', (
 
   it('derives display-only login guidance without changing saved custom hints or runtime identity', () => {
     expect(agentLoginHint('custom-codex', { catalogId: 'codex-acp' })).toBe('codex login')
-    expect(agentLoginHint('claude', {})).toBe('claude')
+    expect(agentLoginHint('claude', {})).toBeUndefined()
     expect(agentLoginHint('custom', { runtime: 'codebuddy', loginHint: 'company-login' })).toBe('company-login')
     expect(agentLoginHint('unknown', {})).toBeUndefined()
     const config = { ...fooConfig, loginHint: 'company-login' }

@@ -209,16 +209,11 @@ export function blockedAcpSkillReason(
   return undefined
 }
 
-/** External CLI agents that natively discover workspace instruction files (AGENTS.md / CLAUDE.md / .gemini). */
+/** Only direct or explicitly bound supported CLIs are known to load workspace instructions. */
 export function hasNativeWorkspaceInstructions(
   profileId: string,
-  config?: Pick<AcpStubAgentConfig, 'runtime' | 'catalogId' | 'command'>,
+  config?: Partial<Pick<AcpStubAgentConfig, 'runtime' | 'catalogId' | 'command' | 'args'>>,
 ): boolean {
   const runtime = effectiveRuntimeOf(profileId, config)
-  if (runtime === 'antigravity' || runtime === 'codex' || runtime === 'claude') return true
-  return (
-    profileId === 'opencode' ||
-    config?.catalogId === 'opencode' ||
-    /(?:^|[\\/])opencode(?:\.exe|\.cmd)?$/i.test(config?.command ?? '')
-  )
+  return runtime === 'antigravity' || runtime === 'codex'
 }

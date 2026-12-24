@@ -2837,7 +2837,7 @@ export class AcpProfileAdapter extends LlmAdapter {
           remoteCancellationHook,
           true,
         )
-        const profileKind = effectiveRuntimeOf(self.profileId, profile) ?? self.profileId
+        const profileKind = effectiveRuntimeOf(self.profileId, profile) ?? 'generic'
         let wake: (() => void) | undefined
         let done = false
         let failure: unknown

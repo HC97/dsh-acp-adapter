@@ -350,8 +350,8 @@ describe('ACP three-layer supplement policy', () => {
   it('identifies native workspace instruction loaders and .agents/skills entries accurately', () => {
     expect(hasNativeWorkspaceInstructions('antigravity', { runtime: 'antigravity', command: 'agy' })).toBe(true)
     expect(hasNativeWorkspaceInstructions('codex', { runtime: 'codex', command: 'codex-acp' })).toBe(true)
-    expect(hasNativeWorkspaceInstructions('claude', { runtime: 'claude', command: 'claude-agent-acp' })).toBe(true)
-    expect(hasNativeWorkspaceInstructions('my-oc', { command: '/usr/local/bin/opencode' })).toBe(true)
+    expect(hasNativeWorkspaceInstructions('claude', { runtime: 'claude', command: 'claude-agent-acp' })).toBe(false)
+    expect(hasNativeWorkspaceInstructions('my-oc', { command: '/usr/local/bin/opencode' })).toBe(false)
     expect(hasNativeWorkspaceInstructions('test', { command: 'custom-acp' })).toBe(false)
 
     expect(hasNativeAgentsSkills('antigravity', { runtime: 'antigravity', command: 'agy' })).toBe(true)

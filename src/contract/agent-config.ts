@@ -53,9 +53,7 @@ export interface AcpStubAgentConfig {
   env: Record<string, string>
   /** Login guidance shown when a probe fails with auth_required. */
   loginHint?: string
-  /** Explicit specialized runtime; the original supported built-in profile IDs remain a fallback.
-   * Catalog metadata never grants runtime behavior. Unknown profiles use generic ACP.
-   */
+  /** Optional preset binding. Catalog metadata never grants runtime behavior. */
   runtime?: AcpConfiguredRuntime
   /** Registry identity for display metadata only; never grants runtime behavior. */
   catalogId?: string
@@ -112,16 +110,20 @@ export const ACP_AGENT_IDS: readonly AcpAgentId[] = ['devin', 'codex', 'claude',
 /** 当前版本完成端到端适配与实测的内置 runtime（添加目录与批量检查范围）。 */
 export const SUPPORTED_ACP_AGENT_IDS: readonly AcpAgentId[] = ['codex', 'antigravity']
 
-export function isSupportedAcpAgent(
-  id: string,
-  config?: { readonly runtime?: AcpConfiguredRuntime | undefined },
-): boolean {
-  const runtime = effectiveRuntimeOf(id, config)
-  return runtime !== undefined && SUPPORTED_ACP_AGENT_IDS.includes(runtime)
+type LaunchIdentity = {
+  readonly runtime?: AcpConfiguredRuntime | undefined
+  readonly command?: string | undefined
+  readonly args?: readonly string[] | undefined
 }
 
-/** Profile-ID fallback predates explicit runtime bindings and is limited to the original supported IDs. */
-const LEGACY_RUNTIME_IDS: readonly AcpAgentId[] = ['devin', 'codex', 'claude']
+/** Only explicitly selected presets own a singleton slot. Manual commands can have several profiles. */
+export function presetRuntime(config?: LaunchIdentity) {
+  return config?.runtime === 'codex' || config?.runtime === 'antigravity' ? config.runtime : undefined
+}
+
+export function isSupportedAcpAgent(id: string, config?: LaunchIdentity): boolean {
+  return effectiveRuntimeOf(id, config) !== undefined
+}
 
 const RUNTIME_REGISTRY_IDS: Readonly<Record<AcpAgentId, string>> = {
   devin: 'devin',
@@ -131,16 +133,13 @@ const RUNTIME_REGISTRY_IDS: Readonly<Record<AcpAgentId, string>> = {
   antigravity: 'antigravity-acp',
 }
 
-/** Explicit binding wins; only the original built-in profile IDs retain legacy fallback. */
-export function effectiveRuntimeOf(
-  id: string,
-  config?: { readonly runtime?: AcpConfiguredRuntime | undefined },
-): AcpAgentId | undefined {
-  if (retiredAgentReason(id, config) !== undefined) return undefined
-  return (
-    (config?.runtime as AcpAgentId | undefined) ??
-    (LEGACY_RUNTIME_IDS.includes(id as AcpAgentId) ? (id as AcpAgentId) : undefined)
-  )
+/** A user-chosen ID and display metadata do not identify a protocol implementation. */
+export function effectiveRuntimeOf(id: string, config?: LaunchIdentity): AcpAgentId | undefined {
+  if (config?.runtime !== undefined) return presetRuntime(config)
+  if (!config?.command || retiredAgentReason(id, config)) return undefined
+  if (isDirectAntigravityLaunch(id, { command: config.command, args: config.args })) return 'antigravity'
+  if (/[\\/]/.test(config.command) && !absoluteLaunchPath(config.command)) return undefined
+  return /(?:^|[\\/])codex-acp(?:\.(?:exe|cmd))?$/i.test(config.command) && !config.args?.length ? 'codex' : undefined
 }
 
 /** Retained settings are never silently rebound to generic ACP or launched. */
@@ -188,7 +187,7 @@ export function isDirectAntigravityLaunch(
     (/[\\/]/.test(config.command) && !absoluteLaunchPath(config.command, platform))
   )
     return false
-  const runtime = effectiveRuntimeOf(id, config)
+  const runtime = config.runtime
   const file = config.command.split(/[\\/]/).at(-1)?.toLowerCase()
   const args = Array.isArray(config.args) ? config.args : []
   return (
