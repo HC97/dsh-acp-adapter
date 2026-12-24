@@ -160,6 +160,15 @@ describe('CI coverage and isolation', () => {
     expect(config).toContain('retry: 0')
   })
 
+  it('runs the non-optional published Host matrix against one CI artifact', () => {
+    const steps = workflow.jobs['published-compatibility'].steps
+    const row = steps.find((s: { run?: string }) => s.run?.includes('node scripts/test-dsh-matrix.mjs'))
+    expect(row.if).toBe("runner.os == 'macOS'")
+    expect(row.run).toContain('pnpm exec playwright-core install --only-shell chromium')
+    expect(row.run).toContain('node scripts/test-dsh-matrix.mjs "${{ steps.artifact.outputs.tarball }}"')
+    expect(row).not.toHaveProperty('continue-on-error')
+  })
+
   it('caches only dependency content and browser binaries, keyed by lock and toolchain', () => {
     for (const job of [
       workflow.jobs['published-compatibility'],

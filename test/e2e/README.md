@@ -32,6 +32,18 @@ pnpm test:e2e test/e2e/acp-elicitation-detail.e2e.ts
 - 只改测试且插件产物仍有效时，直接运行最后一条。`pnpm test:e2e` 已包含 E2E 类型检查、[宿主校验](../../scripts/verify-dsh-reference.ts)和[依赖校验](../../scripts/verify-dev-dependencies.ts)。宿主测试进程可用 `DSH_E2E_NODE` 指定另一份兼容原生模块 ABI 的 Node。
 - 比较两个候选包时，每次将 `DSH_E2E_ADAPTER_DIRECTORY` 指向解包后含 `package.json` 和 `lib/` 的目录，保持测试与宿主相同。[测试宿主](scaffold.ts)默认加载当前工作树。共享产物的使用顺序见 [AGENTS.md](../../AGENTS.md)。
 
+## 已发布宿主兼容性矩阵
+
+在上一级目录生成一次候选包后，在插件仓库中执行下列命令。请将 `candidate.tgz` 换成实际文件名。
+
+```sh
+export PLAYWRIGHT_BROWSERS_PATH="$PWD/.local/adapter-chromium"
+pnpm exec playwright-core install --only-shell chromium
+pnpm test:hosts ../candidate.tgz
+```
+
+矩阵按 `engines.dsh` 中列出的每个版本分别安装 npm CLI，核对 app-boot 和包摘要，不使用兼容性豁免。每行使用独立的临时配置，经真实插件管理器安装，检查 Web 和网关，用模拟 ACP 进程检查工具、浏览器显示、冷恢复与重放，再卸载并核对原始配置。任一行失败都会阻止发布。源码 E2E 仍使用开发依赖指定的精确标签。
+
 ## 选择场景
 
 按功能或测试标题查找文件。直接传文件路径可以限定范围，`-t` 可进一步筛选标题。新增用例放在本目录下，命名为 `*.e2e.ts`，由[分片脚本](../../scripts/e2e-shards.ts)自动发现。

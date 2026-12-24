@@ -119,7 +119,7 @@ The install uses a temporary DSH_HOME and pnpm store; registry access is require
 function installedPluginManifest(dshHome: string) {
   const path = join(dshHome, 'profiles', profileName, 'node_modules', ...packageName.split('/'), 'package.json')
   if (!existsSync(path)) fail(`installed package manifest not found at ${path}`)
-  return JSON.parse(readFileSync(path, 'utf8')) as { name?: unknown; version?: unknown }
+  return JSON.parse(readFileSync(path, 'utf8')) as { name?: unknown; version?: unknown; engines?: { dsh?: unknown } }
 }
 
 async function updateSpecVersion(spec: string) {
@@ -445,15 +445,14 @@ function hostCli(hostRoot: string) {
     : join(hostRoot, 'apps', 'cli', 'lib', 'bin.js')
 }
 
-async function main() {
-  const args = parseArgs(process.argv.slice(2))
+export async function checkInstall(args: InstallGateArgs, exercise?: (directory: string) => void) {
   if (args.help) {
     console.log(usage())
     return
   }
   if (!existsSync(hostCli(args.hostRoot))) fail(`host root is not a built DSH tree: ${args.hostRoot}`)
   const tempRoot = mkdtempSync(join(os.tmpdir(), 'dsh-acp-install-'))
-  const dshHome = join(tempRoot, 'dsh-home')
+  const dshHome = join(tempRoot, 'home')
   const evidence = join(tempRoot, 'result.json')
   let keep = false
   try {
@@ -502,10 +501,12 @@ async function main() {
       ],
       { env, timeout: args.spec !== undefined && isGitSpec(args.spec) ? 10 * 60_000 : 120_000 },
     )
-    const initialManifest = args.spec === undefined ? undefined : installedPluginManifest(dshHome)
+    const initialManifest = installedPluginManifest(dshHome)
     if (
-      initialManifest !== undefined &&
-      (initialManifest.name !== packageName || typeof initialManifest.version !== 'string')
+      initialManifest.name !== packageName ||
+      typeof initialManifest.version !== 'string' ||
+      (args.spec === undefined &&
+        (initialManifest.version !== packageJson.version || initialManifest.engines?.dsh !== packageJson.engines.dsh))
     )
       fail('initial spec did not install the expected package manifest')
     if (args.updateSpec !== undefined) {
@@ -549,6 +550,7 @@ async function main() {
     }
     let boot: { skipped: true } | { status: number; output: string } = { skipped: true }
     if (!args.skipBoot) boot = await bootAndCheck(args.hostRoot, dshHome)
+    exercise?.(tempRoot)
     if (args.updateSpec !== undefined) writeFileSync(join(dshHome, 'profiles', profileName, 'cordis.patch.yml'), '[]\n')
     run(process.execPath, [hostCli(args.hostRoot), 'plugin', '--profile', profileName, 'remove', packageName], {
       env,
@@ -597,4 +599,4 @@ async function main() {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) await main()
+if (process.argv[1] === fileURLToPath(import.meta.url)) await checkInstall(parseArgs(process.argv.slice(2)))

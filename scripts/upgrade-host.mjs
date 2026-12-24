@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, symlinkSync } from 'node:fs'
+import { mkdirSync, readFileSync, realpathSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
@@ -86,7 +86,10 @@ export function upgradeEnvironment(directory, phase) {
 export function runHostPhase(script, phase, directory, hostProject) {
   const run = spawnSync(process.execPath, [script, '--worker', phase, directory, hostProject], {
     cwd: join(directory, 'workspace'),
-    env: upgradeEnvironment(directory, phase),
+    env: {
+      ...upgradeEnvironment(directory, phase),
+      PLAYWRIGHT_BROWSERS_PATH: process.env.PLAYWRIGHT_BROWSERS_PATH,
+    },
     encoding: 'utf8',
     timeout: 90_000,
     maxBuffer: 8 * 1024 * 1024,
@@ -101,9 +104,13 @@ export function runHostPhase(script, phase, directory, hostProject) {
 
 export async function startHost(directory, hostProject) {
   assert.equal(process.env.DSH_HOME, join(directory, 'home'))
-  const host = createRequire(join(hostProject, 'package.json'))
+  const cli = realpathSync(join(hostRoot(hostProject), 'package.json'))
+  const host = createRequire(cli)
   const { runProfile } = await import(pathToFileURL(host.resolve('@deepseek-ai/dsh/profile-boot')).href)
-  const { loadLayeredEnv } = await import(pathToFileURL(host.resolve('@deepseek-ai/dsh-app-boot')).href)
+  const { loadLayeredEnv, getDshRuntimeVersion } = await import(
+    pathToFileURL(host.resolve('@deepseek-ai/dsh-app-boot')).href
+  )
+  assert.equal(getDshRuntimeVersion(), json(cli).version, 'app-boot must belong to the selected CLI')
   return runProfile({
     environment: loadLayeredEnv('dsh'),
     profile: 'web',

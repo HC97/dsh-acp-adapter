@@ -114,9 +114,13 @@ jobs:
         id: artifact
         shell: bash
         run: echo "tarball=$(npm pack --ignore-scripts --silent)" >> "$GITHUB_OUTPUT"
-      - name: Published host install and boot
+      - name: Install and exercise the tarball on all supported DSH releases
         if: runner.os == 'macOS'
-        run: node scripts/install-gate.ts --tgz "${{ steps.artifact.outputs.tarball }}"
+        env:
+          PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/adapter-chromium
+        run: |
+          pnpm exec playwright-core install --only-shell chromium
+          node scripts/test-dsh-matrix.mjs "${{ steps.artifact.outputs.tarball }}"
       - name: Record the Linux package digest before upload
         if: runner.os == 'Linux'
         id: linux-package

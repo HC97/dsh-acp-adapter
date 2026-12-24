@@ -112,7 +112,9 @@ describe('public documentation contract', () => {
       const anchor = language === 'zh' ? '连接-agent' : 'connect-an-agent'
       const packageSpec = `${pkg.name}@${pkg.version}`
       for (const guide of [read(metadata.meta.detail), read(readme)]) expect(guide).toContain(packageSpec)
-      expect(read(metadata.meta.detail)).toContain(pkg.engines.dsh)
+      for (const host of pkg.engines.dsh.split('||')) {
+        for (const guide of [read(metadata.meta.detail), read(readme)]) expect(guide).toContain('`' + host.trim() + '`')
+      }
       expect(documentationLinks(metadata.meta.detail).filter((link) => link.includes(`/${readme}#`))).toEqual([
         `https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter/blob/v${pkg.version}/${readme}#${anchor}`,
       ])

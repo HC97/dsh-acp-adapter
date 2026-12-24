@@ -27,7 +27,7 @@ Choose Devin, Codex, Claude Agent, OpenCode, Antigravity or CodeBuddy in the **D
 | 0.3.0-rc.4    | `@zaimokuza/dsh-acp-adapter@0.3.0-rc.4.13`   |
 | 0.3.0-alpha.1 | `@zaimokuza/dsh-acp-adapter@0.3.0-alpha.1.1` |
 
-**Local candidate** `@zaimokuza/dsh-acp-adapter@0.3.0-rc.4.16` targets DSH `0.3.0-rc.4`. From the directory containing the tarball, run the following command to install it in the Web profile.
+**Local candidate** `@zaimokuza/dsh-acp-adapter@0.3.0-rc.4.16` targets DSH `0.3.0-rc.3` or `0.3.0-rc.4`. From the directory containing the tarball, run the following command to install it in the Web profile.
 
 ```sh
 dsh plugin --profile web add ./zaimokuza-dsh-acp-adapter-0.3.0-rc.4.16.tgz --save-exact

@@ -103,7 +103,7 @@ describe('npm release contract', () => {
       "node scripts/sync-release-registry.ts --reuse ${{ steps.registry-checkpoint.outputs.result == 'true' && '--require-frozen' || '' }}",
       'pnpm install --frozen-lockfile',
       'npm pack --pack-destination dist/npm',
-      'node scripts/install-gate.ts --tgz "dist/npm/${{ steps.release.outputs.tarball }}"',
+      'node scripts/test-dsh-matrix.mjs "dist/npm/${{ steps.release.outputs.tarball }}"',
     ]
     let previous = -1
     for (const command of order) {

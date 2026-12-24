@@ -23,6 +23,34 @@ const options = (model: string, id = 'model') => [
     options: modelIds.map((value) => ({ name: value.toUpperCase(), value })),
   },
 ]
+// Exercise only the loopback bridge supplied by the isolated Host matrix.
+let bridge: string | undefined
+async function checkSupplements() {
+  if (!bridge) throw new Error('Missing matrix bridge')
+  const url = new URL(bridge)
+  if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1') throw new Error('Expected a local MCP endpoint')
+  const { Client, StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client')
+  const client = new Client({ name: 'matrix-fixture', version: '1' })
+  try {
+    await client.connect(new StreamableHTTPClientTransport(url))
+    const names = (await client.listTools()).tools.map((t) => t.name)
+    if (names.includes('bash') || names.includes('pwsh') || !names.includes('skill') || !names.includes('todo_write'))
+      throw new Error('Unexpected external tool catalog')
+    const office = await client.callTool({ name: 'skill', arguments: { name: 'office' } })
+    if (
+      !office.isError ||
+      !JSON.stringify(office.content).includes('The DSH office skill is unavailable on ACP routes.')
+    )
+      throw new Error('Expected the explicit Office policy denial')
+    const todo = await client.callTool({
+      name: 'todo_write',
+      arguments: { todos: [{ content: 'Check adapter', status: 'pending' }] },
+    })
+    if (todo.isError) throw new Error('Host todo failed')
+  } finally {
+    await client.close()
+  }
+}
 const lifetime = new AbortController()
 const input = createInterface({ input: process.stdin })
 input.on('close', () => lifetime.abort())
@@ -44,6 +72,7 @@ input.on('line', async (line) => {
       },
       agentCapabilities: {
         loadSession: fault !== 'no-cold-restore',
+        ...(fault === 'host-matrix' ? { mcpCapabilities: { http: true } } : {}),
         ...(splitImageSupport ? { promptCapabilities: { image: true } } : {}),
       },
     })
@@ -55,6 +84,8 @@ input.on('line', async (line) => {
     log({})
     return fail('No cold restore')
   }
+  if (fault === 'host-matrix' && (method === 'session/new' || method === 'session/load'))
+    bridge = params.mcpServers?.find((s: { name: string }) => s.name === 'dsh_host')?.url
   if (method === 'session/new') {
     const model = modelIds[0]!
     save(session, { model, history: [] })
@@ -109,11 +140,19 @@ input.on('line', async (line) => {
     case 'session/prompt': {
       const text = (params.prompt as { text?: string }[]).map((block) => block.text ?? '').join('\n')
       const markers: string[] = text.match(/SWITCH_TEST_[A-Z]+/g) ?? []
+      if (fault === 'host-matrix') {
+        try {
+          await checkSupplements()
+        } catch (error) {
+          return fail(error instanceof Error ? error.message : 'Tool probe failed')
+        }
+      }
       const images = (params.prompt as { type: string; data?: string }[]).filter((block) => block.type === 'image')
       log({
         model: state.model,
         markers,
         history: state.history,
+        ...(fault === 'host-matrix' ? { supplementsChecked: true } : {}),
         ...(images.length ? { images: images.map((block) => block.data) } : {}),
       })
       state.history.push(...markers)

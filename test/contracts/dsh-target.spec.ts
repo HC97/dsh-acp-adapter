@@ -39,3 +39,16 @@ describe('DSH build and runtime compatibility', () => {
     },
   )
 })
+
+it('publishes a matrix that admits both supported RCs and rejects their neighbours without exemptions', async () => {
+  const { readFileSync } = await import('node:fs')
+  const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
+  expect(DSH_HOSTS).toEqual(['0.3.0-rc.3', '0.3.0-rc.4'])
+  for (const version of DSH_HOSTS) expect(evaluatePluginCompatibility(pkg, {}, version)).toBeUndefined()
+  for (const version of ['0.3.0-rc.2', '0.3.0-rc.5', '0.3.0']) {
+    expect(evaluatePluginCompatibility(pkg, {}, version)).toMatchObject({
+      exempted: false,
+      requirements: { 'engines.dsh': pair },
+    })
+  }
+})

@@ -27,7 +27,7 @@
 | 0.3.0-rc.4    | `@zaimokuza/dsh-acp-adapter@0.3.0-rc.4.13`   |
 | 0.3.0-alpha.1 | `@zaimokuza/dsh-acp-adapter@0.3.0-alpha.1.1` |
 
-**本地候选包**　`@zaimokuza/dsh-acp-adapter@0.3.0-rc.4.16` 适用于 DSH `0.3.0-rc.4`。在安装包所在目录运行以下命令即可安装到 Web 配置。
+**本地候选包**　`@zaimokuza/dsh-acp-adapter@0.3.0-rc.4.16` 适用于 DSH `0.3.0-rc.3` 和 `0.3.0-rc.4`。在安装包所在目录运行以下命令即可安装到 Web 配置。
 
 ```sh
 dsh plugin --profile web add ./zaimokuza-dsh-acp-adapter-0.3.0-rc.4.16.tgz --save-exact
