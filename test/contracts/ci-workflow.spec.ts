@@ -48,7 +48,7 @@ describe('CI coverage and isolation', () => {
   it('checks all pull requests and runs push CI on main and feature', () => {
     expect(workflow.on.push).toEqual({ branches: ['main', 'feature'] })
     expect(workflow.on).toHaveProperty('pull_request', null)
-    expect(workflow.on.workflow_dispatch.inputs.macos_intel).toMatchObject({ type: 'boolean', default: false })
+    expect(workflow.on).toHaveProperty('workflow_dispatch', null)
     expect(workflow.concurrency).toEqual({
       group: 'ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}',
       'cancel-in-progress': true,
@@ -60,13 +60,7 @@ describe('CI coverage and isolation', () => {
       'macos-15',
       'windows-2022',
     ])
-    const runner = workflow.jobs['published-compatibility']['runs-on']
-    expect(runner).toContain("matrix.os == 'macos-15'")
-    expect(runner).toContain("github.ref == 'refs/heads/main'")
-    expect(runner).toContain("github.head_ref == 'feature'")
-    expect(runner).toContain('github.event.pull_request.head.repo.full_name == github.repository')
-    expect(runner).toContain("'macos-15-intel' || matrix.os")
-    expect(runner).not.toContain('run_attempt')
+    expect(workflow.jobs['published-compatibility']['runs-on']).toBe('${{ matrix.os }}')
     expect(JSON.stringify(workflow)).not.toContain('secrets.')
     expect(loadWorkflow('publish').concurrency['cancel-in-progress']).toBe(false)
   })
