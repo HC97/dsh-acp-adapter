@@ -5,7 +5,6 @@ import { describe, expect, it, vi } from 'vitest'
 import os from 'node:os'
 import fs from 'node:fs'
 import path from 'node:path'
-import { RequestError } from '@agentclientprotocol/sdk'
 import type * as acp from '@agentclientprotocol/sdk'
 import { createAssistantMessage, createUserMessage, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { AssistantStreamAccumulator } from '@deepseek-ai/dsh-llm/assistant-stream'
@@ -886,7 +885,7 @@ describe('M3a binding-first ACP provider', () => {
     }
   })
 
-  it.each(['disconnect', 'locked', 'sign-in'] as const)(
+  it.each(['disconnect', 'sign-in'] as const)(
     'retries the same idle binding on the next send after cold restore fails with %s',
     async (mode) => {
       const { sidecar, root } = sidecarAt()
@@ -914,13 +913,7 @@ describe('M3a binding-first ACP provider', () => {
               lookup.push(bound.agentSessionId)
               if (available) return 'resumed'
               if (mode === 'disconnect') throw new AcpDisconnectedError({})
-              if (mode === 'sign-in') throw new AcpClientError('auth_required', 'Sign in to the Agent')
-              throw new AcpClientError('protocol-error', 'Failed to open the session', {
-                cause: new RequestError(-32015, 'Session is already open', {
-                  'cognition.ai/errorKind': 'session_locked',
-                  'cognition.ai/retryable': true,
-                }),
-              })
+              throw new AcpClientError('auth_required', 'Sign in to the Agent')
             },
             prompt: async (input) => {
               calls.push(input)
@@ -947,7 +940,6 @@ describe('M3a binding-first ACP provider', () => {
           message: expect.stringContaining(
             {
               'sign-in': 'The Agent requires sign-in.',
-              locked: 'Another Agent client has the original session open.',
               disconnect: 'The connection to the original Agent session was interrupted.',
             }[mode],
           ),

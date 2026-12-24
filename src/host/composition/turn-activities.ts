@@ -1,13 +1,7 @@
 import { isSessionEvent } from '../../protocol/v1/session-events.ts'
 import { sessionEvents } from './session-events.ts'
 import { identifiedPlanActivity } from './identified-plans.ts'
-import { codeBuddyBashFailed, isCodeBuddyConnection } from '../../agents/codebuddy.ts'
-import {
-  EXTERNAL_DELEGATION_PENDING_LIMIT,
-  ExternalDelegationNormalizer,
-  type ExternalDelegationLiveFact,
-  type ExternalDelegationObservation,
-} from '../../domain/subagent/external-delegation.ts'
+import { ExternalDelegationNormalizer } from '../../domain/subagent/external-delegation.ts'
 import { ACP_ACTIVITY_RAW_MAX, type AcpSidecar } from '../../persistence/sidecar.ts'
 import type { AcpSessionNotification } from '../../protocol/v1/types.ts'
 import { hostProgramCalls } from '../tools/program-call-receipts.ts'
@@ -16,12 +10,10 @@ import type { AcpProgramCalls } from '../../contract/program-calls.ts'
 import { acpModelConfigOption } from '../../contract/model-selection.ts'
 import type { ManagedModelTurnObservation } from './managed-model-feedback.ts'
 import type { HostTerminalOutcomes } from './terminal-outcomes.ts'
-import type { AcpStubAgentConfig } from '../../domain/session/agent-config.ts'
 import { AcpToolCallReducer, type AcpToolCallPatch, type AcpToolCallSnapshot } from './tool-call-reducer.ts'
 import {
   activitiesForNotification,
   activityStatus,
-  withExternalDelegations,
   isTerminalActivityStatus,
   type NormalizedActivity,
 } from './notification-activities.ts'
@@ -30,12 +22,8 @@ import type { AcpProfileRuntime } from './profile-runtime.ts'
 import type { ReplySegments } from './reply-segments.ts'
 import type * as acp from '@agentclientprotocol/sdk'
 
-type Observation = { anchor: string; seq: number }
-
 interface TurnActivityHost {
   sessionId: string
-  profile: AcpStubAgentConfig
-  profileKind: string
   profileId: string
   runtime: Pick<AcpProfileRuntime, 'acpSessionId' | 'agentInfo' | 'configOptions' | 'toolControlOutcome'>
   storage: Pick<AcpSidecar, 'upsertActivity' | 'applyPlanActivity' | 'applySessionActivity'>
@@ -45,17 +33,14 @@ interface TurnActivityHost {
   session: Pick<SessionLike, 'publishPlan'> | undefined
   reply: ReplySegments
   scheduleContent(task: () => void | Promise<void>): void
-  emitAgentContent(content: acp.ContentBlock, observation: Observation, messageId?: string | null): Promise<void>
+  emitAgentContent(content: acp.ContentBlock, messageId?: string | null): Promise<void>
   owner(): { anchor: string; offset: number }
-  observe(): Observation
 }
 
 /** Reduce sparse ACP notifications into DSH rows in the same order as the streamed answer. */
 export function turnActivities(host: TurnActivityHost) {
   const {
     sessionId,
-    profile,
-    profileKind,
     runtime,
     storage,
     terminalOutcomes,
@@ -69,45 +54,8 @@ export function turnActivities(host: TurnActivityHost) {
   let activityWriteTail = Promise.resolve()
   const currentActivities = new Map<string, NormalizedActivity>()
   const visiblePlanAnchors = new Map<string, string>()
-  const externalDelegations: ExternalDelegationObservation[] = []
-  const delegationNormalizer = new ExternalDelegationNormalizer(profileKind)
-  const externalFactsByTool = new Map<string, Map<string, ExternalDelegationLiveFact>>()
-  const toolActivityBases = new Map<string, NormalizedActivity>()
-  let externalFactCount = 0
-  const rememberExternalFact = (fact: ExternalDelegationLiveFact): void => {
-    const toolCallId = fact.sourceToolCallId
-    if (toolCallId === undefined) return
-    let facts = externalFactsByTool.get(toolCallId)
-    if (facts === undefined) {
-      if (externalFactCount >= EXTERNAL_DELEGATION_PENDING_LIMIT) return
-      facts = new Map()
-      externalFactsByTool.set(toolCallId, facts)
-    }
-    if (!facts.has(fact.vendorDelegationKey)) {
-      if (externalFactCount >= EXTERNAL_DELEGATION_PENDING_LIMIT) return
-      externalFactCount += 1
-    }
-    facts.set(fact.vendorDelegationKey, fact)
-  }
-  const factsForTool = (toolCallId: string): readonly ExternalDelegationLiveFact[] => [
-    ...(externalFactsByTool.get(toolCallId)?.values() ?? []),
-  ]
-  const factFromObservation = (
-    observation: ExternalDelegationObservation,
-    observedAt: number,
-  ): ExternalDelegationLiveFact | undefined => {
-    if (observation.sourceToolCallId === undefined) return undefined
-    return {
-      profileKind: observation.profileKind,
-      vendorDelegationKey: observation.vendorDelegationKey,
-      ...(observation.vendorChildId === undefined ? {} : { vendorChildId: observation.vendorChildId }),
-      sourceToolCallId: observation.sourceToolCallId,
-      label: observation.label,
-      status: observation.status,
-      observedStartedAt: observation.timing.observedStartedAt,
-      observedAt,
-    }
-  }
+  const initialAnchor = host.owner().anchor
+  const delegationNormalizer = new ExternalDelegationNormalizer()
   const toolChildren = new Map<string, Map<string, NormalizedActivity>>()
   // Tool ids are session-scoped, while sparse patch state belongs to this
   // one prompt projection.  Never carry a partially observed call into a
@@ -185,15 +133,21 @@ export function turnActivities(host: TurnActivityHost) {
         scheduleActivity({ ...activity, status: 'unfinished' })
     }
   }
-  const toolStartObservations = new Map<string, { anchor: string; seq: number }>()
   const toolContentBoundaries = new Map<string, boolean>()
   const onUpdate = (notification: AcpSessionNotification): void => {
     const update = notification.update
     if (update.sessionUpdate === 'notice') return
     if (isSessionEvent(update.sessionUpdate)) {
       const root = runtime.acpSessionId
-      if (!root || !storage.applySessionActivity) return
-      const row = sessionEvents(runtime, root).observe(host.profileId, sessionId, notification, 'pending')
+      if (!root) return
+      const row = sessionEvents(runtime, root).observe(
+        host.profileId,
+        sessionId,
+        notification,
+        'pending',
+        delegationNormalizer,
+      )
+      if (!storage.applySessionActivity) return
       if (row)
         scheduleContent(() => {
           const { anchor, offset } = host.owner()
@@ -217,16 +171,7 @@ export function turnActivities(host: TurnActivityHost) {
       (update.sessionUpdate === 'usage_update' || update.sessionUpdate === 'config_option_update')
     )
       managedTurn?.observe(notification, acpModelConfigOption(runtime.configOptions)?.currentValue)
-    const observedAt = Date.now()
-    if (runtime.acpSessionId !== undefined && notification.sessionId !== runtime.acpSessionId) {
-      // Only Claude AIR accumulates transcript chunks against a previously announced child id.
-      if (profileKind === 'claude' && update.sessionUpdate === 'agent_message_chunk')
-        delegationNormalizer.acceptNotification(notification, observedAt)
-      return
-    }
-    const delegation = delegationNormalizer.acceptNotification(notification, observedAt)
-    if (delegation !== undefined) externalDelegations.push(delegation)
-    const completedFact = delegation === undefined ? undefined : factFromObservation(delegation, observedAt)
+    if (runtime.acpSessionId !== undefined && notification.sessionId !== runtime.acpSessionId) return
     if (update.sessionUpdate === 'plan_update' || update.sessionUpdate === 'plan_removed') {
       scheduleContent(() => {
         const { anchor, offset } = host.owner()
@@ -263,8 +208,6 @@ export function turnActivities(host: TurnActivityHost) {
       })
       return
     }
-    const responseObservation = host.observe()
-    if (completedFact !== undefined) rememberExternalFact(completedFact)
     const isToolUpdate = update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update'
     const toolId =
       isToolUpdate && typeof update.toolCallId === 'string'
@@ -282,10 +225,7 @@ export function turnActivities(host: TurnActivityHost) {
         ...(update.status === undefined
           ? {}
           : {
-              status:
-                isCodeBuddyConnection(profile, runtime.agentInfo?.name) && codeBuddyBashFailed(update)
-                  ? 'failed'
-                  : update.status,
+              status: update.status,
             }),
         ...(update.rawInput === undefined ? {} : { rawInput: update.rawInput }),
         ...(update.rawOutput === undefined ? {} : { rawOutput: update.rawOutput }),
@@ -298,13 +238,6 @@ export function turnActivities(host: TurnActivityHost) {
       const terminal = isTerminalActivityStatus(activityStatus(toolCall.status))
       const previousTerminal = toolContentBoundaries.get(toolId)
       if (previousTerminal === undefined || (previousTerminal && !terminal)) {
-        // A first-seen terminal patch may be late; only an observed
-        // active lifecycle proves where the operation began.
-        if (!terminal)
-          toolStartObservations.set(toolId, {
-            anchor: activityOwners.get(`tool:${toolId}`)?.anchor ?? responseObservation.anchor,
-            seq: responseObservation.seq,
-          })
         // A tool's first observation (or a new active lifecycle after a
         // terminal one) marks its insertion point in the answer stream.
         // A late terminal notification only updates activity state; it
@@ -313,46 +246,10 @@ export function turnActivities(host: TurnActivityHost) {
       }
       toolContentBoundaries.set(toolId, terminal)
     }
-    if (toolCall !== undefined) {
-      const terminal = activityStatus(toolCall.status)
-      if (terminal === 'completed' || terminal === 'failed' || terminal === 'cancelled') {
-        for (const fact of delegationNormalizer.resolveToolCall(toolId, terminal, observedAt))
-          rememberExternalFact(fact)
-      } else {
-        for (const fact of delegationNormalizer.liveForToolCall(toolId)) rememberExternalFact(fact)
-      }
-    }
-    if (toolCall === undefined && completedFact?.sourceToolCallId !== undefined) {
-      const sourceToolCallId = completedFact.sourceToolCallId
-      scheduleContent(() => {
-        const base = toolActivityBases.get(sourceToolCallId)
-        const current = base === undefined ? undefined : currentActivities.get(base.activityId)
-        if (base === undefined || current === undefined) return
-        scheduleActivity(withExternalDelegations({ ...base, status: current.status }, factsForTool(sourceToolCallId)))
-      })
-    }
-    const externalFacts = toolCall === undefined ? [] : factsForTool(toolId)
-    const claudeMeta = notification.update._meta?.claudeCode
-    const claudeTool =
-      profileKind === 'claude' &&
-      runtime.agentInfo?.name === '@agentclientprotocol/claude-agent-acp' &&
-      typeof claudeMeta === 'object' &&
-      claudeMeta !== null &&
-      'toolName' in claudeMeta
-        ? claudeMeta.toolName
-        : undefined
-    const toolSource =
-      (claudeTool === 'Bash' || claudeTool === 'Edit' || claudeTool === 'Write') &&
-      toolCall?.kind === (claudeTool === 'Bash' ? 'execute' : 'edit') &&
-      (toolCall?.name == null || toolCall.name === claudeTool)
-        ? (`claude:${claudeTool}` as const)
-        : undefined
     const normalized = activitiesForNotification(
       notification,
       `${String(notification.sessionId)}:${String(activityFallbackSeq + 1)}`,
       toolCall,
-      externalFacts,
-      toolSource,
       isToolUpdate ? runtime.toolControlOutcome?.(toolId) : undefined,
     )
     if (toolCall !== undefined) {
@@ -373,7 +270,6 @@ export function turnActivities(host: TurnActivityHost) {
       const plan = normalized.find((activity) => activity.kind === 'plan')?.display?.plan
       if (plan !== undefined) session?.publishPlan?.(plan)
       for (const activity of normalized) {
-        if (activity.kind === 'tool' && toolCall !== undefined) toolActivityBases.set(toolId, activity)
         const parentOwner = isToolUpdate ? activityOwners.get(`tool:${toolId}`) : undefined
         if (!activityOwners.has(activity.activityId) && parentOwner !== undefined)
           activityOwners.set(activity.activityId, parentOwner)
@@ -389,35 +285,26 @@ export function turnActivities(host: TurnActivityHost) {
     })
     if (update.sessionUpdate === 'agent_message_chunk') {
       scheduleContent(async () => {
-        await emitAgentContent(update.content, responseObservation, update.messageId)
+        await emitAgentContent(update.content, update.messageId)
       })
     } else if (update.sessionUpdate === 'agent_thought_chunk') {
       const thought = update.content
       scheduleContent(() => reply.thought(thought, update.messageId))
     }
   }
-  const finishExternalDelegations = (): void => {
-    for (const fact of delegationNormalizer.finishPrompt(Date.now())) {
-      rememberExternalFact(fact)
-      const toolCallId = fact.sourceToolCallId
-      const base = toolCallId === undefined ? undefined : toolActivityBases.get(toolCallId)
-      const current = base === undefined ? undefined : currentActivities.get(base.activityId)
-      if (toolCallId === undefined || base === undefined || current === undefined) continue
-      scheduleActivity(withExternalDelegations({ ...base, status: current.status }, factsForTool(toolCallId)))
-    }
-  }
-
   return {
     onUpdate,
     scheduleActivity,
     stopWatchingTerminalOutcomes,
-    finishExternalDelegations,
     settleRunningActivities,
-    externalDelegations,
+    get externalDelegations() {
+      // Steering can change the parent while the ACP child keeps running.
+      // In that case only the individually anchored activity rows are unambiguous.
+      return initialAnchor === host.owner().anchor ? delegationNormalizer.completed(sessionId, initialAnchor) : []
+    },
     current: () => currentActivities.values(),
     hasVisiblePlan: (anchor: string) => [...visiblePlanAnchors.values()].includes(anchor),
     ownerOf: (id: string) => activityOwners.get(id)?.anchor,
-    toolStart: (id: string) => toolStartObservations.get(id),
     written: () => activityWriteTail,
   }
 }

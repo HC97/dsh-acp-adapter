@@ -155,7 +155,12 @@ export function createAccountQuotaController(readAccountUsage: AcpSectionWire['a
       return
     }
     if (!active || generations.get(target.id) !== generation) return
-    if (current && (current.provider === target.provider || !current.provider)) {
+    if (
+      current &&
+      (current.provider === target.provider ||
+        !current.provider ||
+        (force && current.source === 'acp' && current.provider === 'acp'))
+    ) {
       entries.set(target.id, { configKey: target.configKey, phase: 'done', view: current })
     } else {
       entries.set(target.id, { configKey: target.configKey, phase: 'failed' })

@@ -94,6 +94,7 @@ describe('Agent account reads', () => {
   it('accepts explicit local CLI launches and declines unsupported contexts', async () => {
     const codex = { ...devin, runtime: 'codex' as const, command: 'codex-acp', args: [] }
     expect(accountUsageProvider('custom', codex)).toBe('codex')
+    expect(accountUsageProvider('custom', { ...codex, runtime: 'claude' })).toBeUndefined()
     expect(
       accountUsageProvider('custom', { ...codex, env: { CODEX_HOME: '.project-login' } }, 'darwin'),
     ).toBeUndefined()

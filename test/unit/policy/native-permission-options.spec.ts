@@ -368,27 +368,6 @@ describe('complete ACP permission choices', () => {
     ])
   })
 
-  it('does not describe a Devin mode change as a one-time grant or infer an unknown scope', async () => {
-    const ask = vi.fn<AcpNativeUserQuestionService['ask']>(async () => ({ answers: [] }))
-    const handle = createAcpNativePermissionHandler({
-      permissionProfile: 'devin',
-      permissionQuestions: { ask },
-      getAgent: () => livePermissionAgent,
-    })
-    await expect(
-      handle(
-        request([
-          option('plan_bypass', '', 'allow_once'),
-          option('unrecognized', '', 'other' as acp.PermissionOption['kind']),
-        ]),
-      ),
-    ).resolves.toEqual({ outcome: { outcome: 'cancelled' } })
-    expect(ask.mock.calls[0]![0].questions[0]!.options).toEqual([
-      { label: 'Change permission mode' },
-      { label: 'Agent option' },
-    ])
-  })
-
   it('preserves long option scope and the full permission payload on the question', async () => {
     const target = `/workspace/${'deep/'.repeat(60)}specific-file.txt`
     const first = `Authorize ${'project directory '.repeat(15)}for this turn only`
@@ -534,46 +513,6 @@ describe('complete ACP permission choices', () => {
       expect(question.detail).toContain('first line\nsecond line\\x1b')
     },
   )
-
-  it.each(['en', 'zh'] as const)('localizes only Devin’s verified pending native write title (%s)', async (locale) => {
-    const path = '/workspace/access policy.json'
-    const title = `Wrote ${path}`
-    const rawInput = { file_path: path, content: 'example' }
-    const call: acp.ToolCallUpdate = { toolCallId: 'write:0#fixture', kind: 'edit', title, rawInput }
-    const action = locale === 'zh' ? '写入文件' : 'Write file'
-    const cases: Array<[string, acp.ToolCallUpdate, string]> = [
-      ['devin', call, action],
-      ['codebuddy', call, title],
-      ['devin', { ...call, title: 'Write a new access policy' }, 'Write a new access policy'],
-      ['devin', { ...call, title: 'Wrote /other' }, 'Wrote /other'],
-      ['devin', { ...call, name: 'replace' }, title],
-      ['devin', { ...call, rawInput: { ...rawInput, path: '/other' } }, title],
-      ['devin', { ...call, locations: [{ path: '/other' }] }, title],
-      ['devin', { ...call, content: [{ type: 'diff', path: '/other', newText: 'other' }] }, title],
-    ]
-    for (const [permissionProfile, toolCall, expected] of cases) {
-      const ask = vi.fn<AcpNativeUserQuestionService['ask']>(async () => ({ answers: [] }))
-      const append = vi.fn<(row: AcpPermissionAuditRecord) => Promise<void>>(async () => {})
-      await createAcpNativePermissionHandler({
-        permissionProfile,
-        locale,
-        getAgent: () => livePermissionAgent,
-        userQuestions: { ask },
-        audit: { append },
-      })({
-        ...request([option('once', 'Allow', 'allow_once')]),
-        toolCall,
-      })
-      const card = ask.mock.calls[0]![0].questions[0]!
-      expect(card.question.split('\n')[0]).toBe(expected)
-      expect(card.detail).toContain(path)
-      expect(card.detail).toContain(rawInput.content)
-      expect(append.mock.calls[0]![0].data).toMatchObject({
-        phase: 'asked',
-        toolCall: { title: toolCall.title, rawInputHash: summarizeRawInputForAudit(toolCall.rawInput).hash },
-      })
-    }
-  })
 
   it.each([
     ['client_create_file', 'target_file', 'code_content', 'en', 'Content'],

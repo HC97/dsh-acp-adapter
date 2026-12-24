@@ -55,7 +55,7 @@ export async function prepareAgentLaunch(
   let env = await acpLaunchEnvironment({ config })
   // Discovery can initialize this process before MCP tools become available;
   // the same connection needs the bypass when its first DSH session is opened.
-  if (runtime === 'codex' || runtime === 'devin') env = loopbackEnvironment(env, ['127.0.0.1'])
+  if (runtime === 'codex') env = loopbackEnvironment(env, ['127.0.0.1'])
   // Official Antigravity connects to its own local harness at these two hosts.
   // Sending that WebSocket through a system SOCKS proxy requires an optional
   // dependency the official server does not bundle, so session/new fails.

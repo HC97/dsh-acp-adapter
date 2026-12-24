@@ -295,7 +295,6 @@ export class AcpProfileAdapter extends LlmAdapter {
   private readonly admittedToolSchemas = new Map<string, readonly ToolSchema[] | undefined>()
   private readonly admittedToolSchemaOwners = new Map<string, object>()
   private readonly sessionControls: SessionControls<AcpProfileRuntime>
-  private claudeDraftDegradationReported = false
   private projectionAdmissionClosed = false
   private readonly pendingExternalProjections = new Set<Promise<void>>()
   /** Prompt response handlers can enqueue terminal writes after transport cancellation. */
@@ -2843,28 +2842,19 @@ export class AcpProfileAdapter extends LlmAdapter {
         let failure: unknown
         let cancelledRuntimeRetirement: Promise<void> | undefined
         const blockedReasons = new Set<string>()
-        // ACP has no final-vs-progress text marker. For the observed Devin
-        // preamble-only failure, retain ordering evidence rather than guessing
-        // from prose. A late terminal patch must not invalidate a reply sent
-        // after the tool was first observed.
-        let responseObservationSeq = 0
-        const deliveredHostConclusionByAnchor = new Map<string, number>()
         const pushChunk = (chunk: StreamChunk): void => {
           queue.push(chunk)
           wake?.()
           wake = undefined
         }
         const delivery = turnContent(contentOffset, pushChunk, sessionKey, self.attachments, self.sidecar)
-        const { reply, emitAgentContent, scheduleContent, writeUnsupportedChunkAudit, lastVisibleResponseByAnchor } =
-          delivery
+        const { reply, emitAgentContent, scheduleContent, writeUnsupportedChunkAudit } = delivery
         const managedTurn = managedDispatch
           ? new ManagedModelTurnObservation(managedDispatch.target, managedDispatch.binding.agentSessionId)
           : undefined
         const activities = turnActivities({
           sessionId: sessionKey,
           profileId: self.profileId,
-          profile,
-          profileKind,
           runtime,
           storage: durableSidecar,
           terminalOutcomes: self.terminalOutcomes.get(runtime),
@@ -2875,7 +2865,6 @@ export class AcpProfileAdapter extends LlmAdapter {
           scheduleContent,
           emitAgentContent,
           owner: () => ({ anchor: evidence.currentAnchor, offset: evidence.offset }),
-          observe: () => ({ anchor: evidence.currentAnchor, seq: ++responseObservationSeq }),
         })
         stopWatchingTerminalOutcomes = activities.stopWatchingTerminalOutcomes
         // Interrupt only the ACP execution. The native turn remains alive and
@@ -3055,12 +3044,6 @@ export class AcpProfileAdapter extends LlmAdapter {
         }
         // This callback is host-owned evidence from a completed native send_message.
         // Steering a newly admitted request disables the evidence for this prompt.
-        const noteDeliveredHostConclusion = (): void => {
-          // Callback signatures carry no anchor. Only the original admitted
-          // anchor, before steering disables eligibility, is provable here.
-          if (admissionProof?.anchorMessageId === evidence.currentAnchor)
-            deliveredHostConclusionByAnchor.set(evidence.currentAnchor, ++responseObservationSeq)
-        }
         // Some CLIs clear their connection state as soon as the process exits.
         const originalBinding = self.runtimeBindings.get(runtime)
         const canRestoreOriginal =
@@ -3087,13 +3070,11 @@ export class AcpProfileAdapter extends LlmAdapter {
           () => {
             if (evidence.original) {
               evidence.teammateReportConfirmed = true
-              noteDeliveredHostConclusion()
             }
           },
           () => {
             if (evidence.original) {
               evidence.turnConclusionConfirmed = true
-              noteDeliveredHostConclusion()
             }
           },
           () => {
@@ -3167,7 +3148,6 @@ export class AcpProfileAdapter extends LlmAdapter {
             !interruptedForInput
           try {
             await delivery.drain()
-            activities.finishExternalDelegations()
             if (historyNotice)
               activities.scheduleActivity({
                 activityId: 'history-continuation',
@@ -3267,7 +3247,7 @@ export class AcpProfileAdapter extends LlmAdapter {
             if (
               response.stopReason === 'refusal' ||
               response.stopReason === 'max_turn_requests' ||
-              (response.stopReason === 'end_turn' && (!delivery.visible || profileKind === 'devin'))
+              (response.stopReason === 'end_turn' && !delivery.visible)
             ) {
               try {
                 responseLocale = self.resolveQuestions?.(sessionKey)?.locale
@@ -3315,11 +3295,8 @@ export class AcpProfileAdapter extends LlmAdapter {
               hasIm,
               session,
               currentAnchor: evidence.currentAnchor,
-              profileKind,
               sessionKey,
               activities,
-              lastVisibleResponseByAnchor,
-              deliveredHostConclusionByAnchor,
               delegationBlock,
               promptSignal,
             })
@@ -3487,7 +3464,6 @@ export class AcpProfileAdapter extends LlmAdapter {
                 }
                 await delivery.drain().catch(() => undefined)
                 await writeUnsupportedChunkAudit()
-                activities.finishExternalDelegations()
                 activities.settleRunningActivities()
                 await activities.written()
                 retainHealthyRuntimeAfterNotDispatched = true
@@ -3537,7 +3513,6 @@ export class AcpProfileAdapter extends LlmAdapter {
           }
           await delivery.drain().catch(() => undefined)
           await writeUnsupportedChunkAudit()
-          activities.finishExternalDelegations()
           activities.settleRunningActivities()
           await activities.written()
           const authRejected = error instanceof AcpClientError && error.kind === 'auth_required'
@@ -4655,11 +4630,6 @@ export class AcpProfileAdapter extends LlmAdapter {
             effectiveAcpPermissionModeId(live ?? this.runtimeForSession(id)) ??
             this.sessionControls.fallbackPermissionModeId(id),
           persistRuntimeSnapshot: (id, live) => this.persistRuntimeSnapshot(id, live),
-          onCapabilityDegraded: (message) => {
-            if (this.claudeDraftDegradationReported) return
-            this.claudeDraftDegradationReported = true
-            this.log?.(message)
-          },
         },
       ),
     )

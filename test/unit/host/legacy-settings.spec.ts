@@ -89,11 +89,19 @@ it('publishes a rehydratable form while keeping host-only Agent validation', asy
   expect(Config({ ...value, searchableModelPicker: true }).agents.get()).toEqual(value.agents)
   expect(() =>
     Config['~standard'].validate({
-      agents: { codex: value.agents.codex, second: { ...value.agents.codex, runtime: 'codex' } },
+      agents: {
+        codex: { ...value.agents.codex, runtime: 'codex' },
+        second: { ...value.agents.codex, runtime: 'codex' },
+      },
     }),
   ).toThrow('singleton')
   expect(() =>
-    Config({ agents: { codex: value.agents.codex, second: { ...value.agents.codex, runtime: 'codex' } } }),
+    Config({
+      agents: {
+        codex: { ...value.agents.codex, runtime: 'codex' },
+        second: { ...value.agents.codex, runtime: 'codex' },
+      },
+    }),
   ).toThrow('singleton')
 })
 

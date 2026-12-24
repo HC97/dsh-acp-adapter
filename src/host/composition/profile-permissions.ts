@@ -21,7 +21,6 @@ import {
   type AcpNativeQuestionUnavailable,
   type AcpNativeUserQuestionService,
 } from '../../domain/policy/elicitation.ts'
-import { isClaudeQuestion, isOpenCodeQuestion } from '../../agents/compatibility.ts'
 
 /** Host-owned DSH user-question seam resolved for the current DSH session. */
 export interface AcpNativeQuestionBinding {
@@ -113,8 +112,6 @@ export function profilePermissionHandlers(
       return await createAcpNativeElicitationHandler({
         ...(activeModeId === undefined ? {} : { sessionModeId: activeModeId }),
         ...(humanQuestionAllowed && { humanQuestionAllowed }),
-        ...(isOpenCodeQuestion(agentTool?.agentName, params, agentTool?.toolCall) && { pairedQuestion: 'opencode' }),
-        ...(isClaudeQuestion(agentTool?.agentName, params, agentTool?.toolCall) && { pairedQuestion: 'claude' }),
         userQuestions: binding.userQuestions,
         ...(binding.permissionQuestions === undefined ? {} : { permissionQuestions: binding.permissionQuestions }),
         getAgent: binding.getAgent,

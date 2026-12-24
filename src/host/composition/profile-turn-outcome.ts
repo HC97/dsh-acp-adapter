@@ -43,11 +43,8 @@ export function profileTurnOutcome({
   hasIm,
   session,
   currentAnchor,
-  profileKind,
   sessionKey,
   activities,
-  lastVisibleResponseByAnchor,
-  deliveredHostConclusionByAnchor,
   delegationBlock,
   promptSignal,
 }: {
@@ -62,11 +59,8 @@ export function profileTurnOutcome({
   readonly hasIm: boolean
   readonly session: SessionLike | undefined
   readonly currentAnchor: string
-  readonly profileKind: string
   readonly sessionKey: string
-  readonly activities: Pick<ReturnType<typeof turnActivities>, 'current' | 'ownerOf' | 'toolStart' | 'hasVisiblePlan'>
-  readonly lastVisibleResponseByAnchor: ReadonlyMap<string, number>
-  readonly deliveredHostConclusionByAnchor: ReadonlyMap<string, number>
+  readonly activities: Pick<ReturnType<typeof turnActivities>, 'current' | 'ownerOf' | 'hasVisiblePlan'>
   readonly delegationBlock: string | undefined
   readonly promptSignal: AbortSignal
   readonly signal: AbortSignal | undefined
@@ -115,20 +109,6 @@ export function profileTurnOutcome({
     !promptSignal.aborted &&
     signal?.aborted !== true &&
     activities.hasVisiblePlan(currentAnchor)
-  const hasMissingDevinFollowUp =
-    visibleContentEmitted &&
-    stopReason === 'end_turn' &&
-    profileKind === 'devin' &&
-    failedTools.some((activity) => {
-      const owner = activities.ownerOf(activity.activityId)
-      if (owner !== currentAnchor || !activity.activityId.startsWith('tool:')) return false
-      const start = activities.toolStart(activity.activityId.slice('tool:'.length))
-      if (start === undefined || start.anchor !== owner) return false
-      return (
-        start.seq > (lastVisibleResponseByAnchor.get(owner) ?? 0) &&
-        start.seq > (deliveredHostConclusionByAnchor.get(owner) ?? 0)
-      )
-    })
   const isChinese = responseLocale !== undefined && /^zh(?:[-_]|$)/i.test(responseLocale)
   // This records a delivered Host tool result, not completion of the user's broader task.
   return responseFinish.kind === 'stop' &&
@@ -151,15 +131,5 @@ export function profileTurnOutcome({
                 : 'ACP agent completed without a visible response'),
         },
       }
-    : responseFinish.kind === 'stop' && !interruptedForInput && hasMissingDevinFollowUp
-      ? {
-          kind: 'error' as const,
-          failure: {
-            code: 'ACP_INCOMPLETE_TOOL_RESPONSE',
-            message: isChinese
-              ? '工具调用失败后，Devin 未返回后续回复。请查看失败步骤的详情。'
-              : 'A tool call failed, and Devin ended this turn without a follow-up response. See the failed step for details.',
-          },
-        }
-      : responseFinish
+    : responseFinish
 }

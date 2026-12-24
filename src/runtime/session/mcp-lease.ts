@@ -1,4 +1,3 @@
-import type { CorrelatedMcpIdentity } from '../../agents/mcp-tool.ts'
 import type * as acp from '@agentclientprotocol/sdk'
 import type { AcpPermissionFeedback } from '../../domain/policy/permissions.ts'
 import type { AcpPermissionCheck } from '../../domain/policy/permission-check.ts'
@@ -73,10 +72,7 @@ export interface AcpMcpLease {
   hasUncommittedFeedback?(): boolean
   hasRetainedFeedback?(): boolean
   waitForCallsSettled?(): Promise<void>
-  inspectPermission?(
-    request: acp.RequestPermissionRequest,
-    peerIdentity?: CorrelatedMcpIdentity,
-  ): Promise<PermissionInspection> | PermissionInspection
+  inspectPermission?(request: acp.RequestPermissionRequest): Promise<PermissionInspection> | PermissionInspection
   /** Only for verified DSH apply_patch calls with direct permission arguments. */
   invalidPatchFeedback?(call: acp.ToolCallUpdate): AcpPermissionFeedback | undefined
   /** Only after the live ACP connection confirms it cannot fork. */
@@ -84,7 +80,7 @@ export interface AcpMcpLease {
   /** Captured target/prompt lifetime while an approval decision is pending. */
   permissionSignal?(request: acp.RequestPermissionRequest): AbortSignal | undefined
   /** Revalidate the captured target after audit or a manual answer. */
-  validatePermissionDecision?(request: acp.RequestPermissionRequest, peerIdentity?: CorrelatedMcpIdentity): boolean
+  validatePermissionDecision?(request: acp.RequestPermissionRequest): boolean
   /** Capture the target, prompt, and Host admission of a Codex tool approval once. */
   elicitationSignal?(
     request: acp.CreateElicitationRequest,

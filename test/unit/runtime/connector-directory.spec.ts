@@ -15,7 +15,7 @@ function tool(name: string) {
   })
 }
 
-it.each(['codex', 'claude'])(
+it.each(['codex', 'generic'])(
   'scopes %s approval to the exact connector and its advertised generation',
   async (peer) => {
     // DSH qualifies imported tools before advertising them on its own ACP bridge.
@@ -37,7 +37,7 @@ it.each(['codex', 'claude'])(
         toolCallId: name,
         ...(peer === 'codex'
           ? { _meta: { is_mcp_tool_call: true }, rawInput: { server: 'dsh', tool: name, arguments: {} } }
-          : { _meta: { claudeCode: { toolName: `mcp__dsh__${name}` } } }),
+          : { name: 'mcp__dsh__' + name }),
       },
       options: [{ optionId: 'allow', name: 'Allow once', kind: 'allow_once' }],
     }))

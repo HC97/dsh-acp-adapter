@@ -92,16 +92,6 @@ export function antigravityToolIdentity(
     call.name === `${serverName}_${tool}` ||
     call.name === `mcp:${serverName}:${tool}` ||
     (routerMatches && !isOuterRouterNameConflicting(call.name, tool, serverName))
-  const claudeCode = plainToolRecord(metadata.claudeCode)
-  const claudeIdentityValid =
-    !Object.hasOwn(metadata, 'claudeCode') ||
-    (claudeCode !== undefined &&
-      Object.hasOwn(claudeCode, 'toolName') &&
-      qualifiedMcpTool(serverName, claudeCode.toolName) === tool)
-  const devinIdentityValid =
-    !Object.hasOwn(metadata, 'cognition.ai/toolName') ||
-    qualifiedMcpTool(serverName, metadata['cognition.ai/toolName']) === tool
-
   if (
     !nameMatches ||
     (Object.hasOwn(metadata, 'is_mcp_tool_call') && metadata.is_mcp_tool_call !== true) ||
@@ -111,8 +101,7 @@ export function antigravityToolIdentity(
     !metaMatches(metadata, 'toolName', tool) ||
     !metaMatches(mcp, 'serverName', server) ||
     !metaMatches(mcp, 'toolName', tool) ||
-    !claudeIdentityValid ||
-    !devinIdentityValid
+    (envelope !== undefined && !routerMatches)
   )
     return { source: 'antigravity-meta' }
   return { tool, source: 'antigravity-meta' }

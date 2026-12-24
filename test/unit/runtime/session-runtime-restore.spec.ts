@@ -2,7 +2,6 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
-import { sessionCompatibilityOptions } from '../../../src/agents/compatibility.ts'
 import {
   AcpSessionRefreshAbortedError,
   AcpSessionRefreshRetryError,
@@ -102,29 +101,16 @@ it('reuses a live session without restore capability but rejects restoring it af
 })
 
 it.each([
-  { runtime: 'codebuddy', command: 'wrapper', peer: undefined, refresh: true, verifyModel: false },
-  { runtime: 'codebuddy', command: 'wrapper', peer: undefined, refresh: true, verifyModel: true },
-  { runtime: undefined, command: 'wrapper', peer: undefined, refresh: false, verifyModel: false },
-  { runtime: undefined, command: 'wrapper', peer: 'codebuddy-code', refresh: true, verifyModel: false },
-  { runtime: 'codebuddy', command: 'wrapper', peer: 'OpenCode', refresh: false, verifyModel: false },
-  { runtime: undefined, command: '/opt/bin/codebuddy', peer: undefined, refresh: true, verifyModel: false },
-  {
-    runtime: undefined,
-    command: '/opt/bin/codebuddy',
-    peer: undefined,
-    refresh: false,
-    verifyModel: false,
-    unsent: true,
-  },
-  { runtime: undefined, command: '/opt/bin/codebuddy', peer: 'OpenCode', refresh: false, verifyModel: false },
-] as const)(
-  'handles Stop with expected refresh=$refresh (runtime=$runtime, command=$command, peer=$peer, verifyModel=$verifyModel)',
-  async (scenario) => {
-    const { runtime: declaredRuntime, command, peer, refresh, verifyModel } = scenario
-    const unsent = 'unsent' in scenario
-    const cwd = mkdtempSync(join(tmpdir(), 'acp-cancel-refresh-'))
-    const callsFile = join(cwd, 'rpc-methods.jsonl')
-    const source = `
+  { peer: 'fixture', refresh: false, verifyModel: false },
+  { peer: 'fixture', refresh: true, verifyModel: false },
+  { peer: 'fixture', refresh: true, verifyModel: true },
+  { peer: undefined, refresh: false, verifyModel: false, unsent: true },
+] as const)('observes a confirmed Stop before any requested reconnect ($refresh, $verifyModel)', async (scenario) => {
+  const { peer, refresh, verifyModel } = scenario
+  const unsent = 'unsent' in scenario
+  const cwd = mkdtempSync(join(tmpdir(), 'acp-cancel-refresh-'))
+  const callsFile = join(cwd, 'rpc-methods.jsonl')
+  const source = `
       const fs = require('node:fs');
       const readline = require('node:readline');
       const send = value => process.stdout.write(JSON.stringify(value) + '\\n');
@@ -148,66 +134,65 @@ it.each([
         else if (request.id !== undefined) send({ jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'unexpected RPC' } });
       });
     `
-    const argv = [process.execPath, '-e', source]
-    const runtime = new AcpSessionRuntime({
-      profileId: 'test',
-      ...sessionCompatibilityOptions(declaredRuntime, { command, args: ['--acp'] }),
-      config: { command: process.execPath, args: argv.slice(1), env: { CALLS_FILE: callsFile } },
-      cwd,
-      subprocess: (await sharedTestSubprocess()).seam,
-      prepareLaunch: async () => ({
-        argv,
-        env: { CALLS_FILE: callsFile },
-        spawnPlan: { argv, env: { CALLS_FILE: callsFile } },
-      }),
+  const argv = [process.execPath, '-e', source]
+  const runtime = new AcpSessionRuntime({
+    profileId: 'test',
+    refreshSessionAfterCancelledPrompt: () => refresh,
+    config: { command: process.execPath, args: argv.slice(1), env: { CALLS_FILE: callsFile } },
+    cwd,
+    subprocess: (await sharedTestSubprocess()).seam,
+    prepareLaunch: async () => ({
+      argv,
+      env: { CALLS_FILE: callsFile },
+      spawnPlan: { argv, env: { CALLS_FILE: callsFile } },
+    }),
+  })
+  try {
+    await runtime.start()
+    const stop = new AbortController()
+    const pending = runtime.prompt([], () => {}, stop.signal, undefined, undefined, undefined, {
+      ...(unsent ? { beforeDispatch: () => stop.abort() } : {}),
     })
-    try {
-      await runtime.start()
-      const stop = new AbortController()
-      const pending = runtime.prompt([], () => {}, stop.signal, undefined, undefined, undefined, {
-        ...(unsent ? { beforeDispatch: () => stop.abort() } : {}),
+    if (unsent) await expect(pending).rejects.toMatchObject({ code: 'ACP_PROMPT_NOT_DISPATCHED', cancelled: true })
+    else await expect(pending).resolves.toMatchObject({ stopReason: 'cancelled' })
+    await runtime.retireCancelledSession()
+    expect(runtime.acpSessionId).toBe(refresh ? undefined : 'saved')
+    if (refresh) {
+      // Retiring the process keeps this same logical session's controls
+      // available to passive UI reads until its next explicit restore.
+      expect(runtime.currentModeId).toBe('review')
+      expect(runtime.modes?.availableModes).toEqual([{ id: 'review', name: 'Review' }])
+      expect(runtime.configOptions?.find((option) => option.id === 'model')).toMatchObject({
+        currentValue: 'minimax-m2.7',
       })
-      if (unsent) await expect(pending).rejects.toMatchObject({ code: 'ACP_PROMPT_NOT_DISPATCHED', cancelled: true })
-      else await expect(pending).resolves.toMatchObject({ stopReason: 'cancelled' })
-      await runtime.retireCancelledSession()
-      expect(runtime.acpSessionId).toBe(refresh ? undefined : 'saved')
-      if (refresh) {
-        // Retiring the process keeps this same logical session's controls
-        // available to passive UI reads until its next explicit restore.
-        expect(runtime.currentModeId).toBe('review')
-        expect(runtime.modes?.availableModes).toEqual([{ id: 'review', name: 'Review' }])
-        expect(runtime.configOptions?.find((option) => option.id === 'model')).toMatchObject({
-          currentValue: 'minimax-m2.7',
-        })
-      }
-      const restored = await runtime.restore({
-        agentSessionId: 'saved',
-        ...(verifyModel ? { requireFreshConfig: true, protocolVersion: 1 } : {}),
-      })
-      expect(restored).toBe(refresh ? 'loaded' : 'reused')
-      expect(runtime.lastRestoreRefreshedCancelledSession).toBe(refresh)
-      if (refresh) {
-        expect(runtime.acpSessionId).toBe('saved')
-        expect(runtime.currentModeId).toBe('review')
-        if (verifyModel) expect(runtime.configOptions).toBeUndefined()
-        else expect(runtime.configOptions?.find((option) => option.id === 'model')?.currentValue).toBe('minimax-m2.7')
-      }
-      const calls = readFileSync(callsFile, 'utf8')
-        .trim()
-        .split('\n')
-        .map((line) => JSON.parse(line) as { pid: number; method: string; params?: { sessionId?: string } })
-      expect(new Set(calls.map((call) => call.pid)).size).toBe(refresh ? 2 : 1)
-      expect(calls.filter((call) => call.method === 'session/prompt')).toHaveLength(unsent ? 0 : 1)
-      expect(calls.some((call) => call.method === 'session/cancel')).toBe(false)
-      expect(calls.filter((call) => call.method === 'session/new')).toHaveLength(1)
-      expect(calls.filter((call) => call.method === 'session/load')).toHaveLength(refresh ? 1 : 0)
-      if (refresh) expect(calls.find((call) => call.method === 'session/load')?.params?.sessionId).toBe('saved')
-    } finally {
-      await runtime.close()
-      rmSync(cwd, { recursive: true, force: true })
     }
-  },
-)
+    const restored = await runtime.restore({
+      agentSessionId: 'saved',
+      ...(verifyModel ? { requireFreshConfig: true, protocolVersion: 1 } : {}),
+    })
+    expect(restored).toBe(refresh ? 'loaded' : 'reused')
+    expect(runtime.lastRestoreRefreshedCancelledSession).toBe(refresh)
+    if (refresh) {
+      expect(runtime.acpSessionId).toBe('saved')
+      expect(runtime.currentModeId).toBe('review')
+      if (verifyModel) expect(runtime.configOptions).toBeUndefined()
+      else expect(runtime.configOptions?.find((option) => option.id === 'model')?.currentValue).toBe('minimax-m2.7')
+    }
+    const calls = readFileSync(callsFile, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { pid: number; method: string; params?: { sessionId?: string } })
+    expect(new Set(calls.map((call) => call.pid)).size).toBe(refresh ? 2 : 1)
+    expect(calls.filter((call) => call.method === 'session/prompt')).toHaveLength(unsent ? 0 : 1)
+    expect(calls.some((call) => call.method === 'session/cancel')).toBe(false)
+    expect(calls.filter((call) => call.method === 'session/new')).toHaveLength(1)
+    expect(calls.filter((call) => call.method === 'session/load')).toHaveLength(refresh ? 1 : 0)
+    if (refresh) expect(calls.find((call) => call.method === 'session/load')?.params?.sessionId).toBe('saved')
+  } finally {
+    await runtime.close()
+    rmSync(cwd, { recursive: true, force: true })
+  }
+})
 
 it('does not refresh after an unknown prompt outcome', async () => {
   const cwd = mkdtempSync(join(tmpdir(), 'acp-cancel-refresh-unknown-'))

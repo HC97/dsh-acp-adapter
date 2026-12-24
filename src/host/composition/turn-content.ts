@@ -15,21 +15,14 @@ export function turnContent(
   attachments: AcpAttachmentStore | undefined,
   sidecar: Pick<AcpSidecar, 'append'> | undefined,
 ) {
-  const lastVisibleResponseByAnchor = new Map<string, number>()
-  const noteVisibleResponse = (observation: { anchor: string; seq: number }): void => {
-    lastVisibleResponseByAnchor.set(observation.anchor, observation.seq)
-  }
+  let visible = false
   const reply = new ReplySegments(contentOffset, pushChunk)
-  const emitAgentContent = async (
-    content: acp.ContentBlock,
-    observation: { anchor: string; seq: number },
-    messageId?: string | null,
-  ): Promise<void> => {
+  const emitAgentContent = async (content: acp.ContentBlock, messageId?: string | null): Promise<void> => {
     if (content.type === 'text') {
       // DSH treats whitespace-only assistant content as non-visible. Keep
       // the same terminal-response rule here so formatting whitespace
       // cannot mask ACP_NO_VISIBLE_RESPONSE.
-      if (content.text.trim().length > 0) noteVisibleResponse(observation)
+      if (content.text.trim().length > 0) visible = true
       reply.text(content.text, messageId)
       return
     }
@@ -43,7 +36,7 @@ export function turnContent(
         ])
         if (attachment === undefined) throw new Error('attachment store returned no image reference')
         reply.image(attachment)
-        noteVisibleResponse(observation)
+        visible = true
         return
       } catch {
         // Invalid/unsupported image bytes and storage failures remain
@@ -51,7 +44,7 @@ export function turnContent(
       }
     }
     reply.fallback(content)
-    noteVisibleResponse(observation)
+    visible = true
   }
   const writeUnsupportedChunkAudit = async (): Promise<void> => {
     const data = reply.degradation
@@ -104,10 +97,9 @@ export function turnContent(
     scheduleContent,
     emitAgentContent,
     writeUnsupportedChunkAudit,
-    lastVisibleResponseByAnchor,
     activityHead,
     get visible() {
-      return lastVisibleResponseByAnchor.size > 0
+      return visible
     },
     drain: () => contentDeliveryTail,
   }

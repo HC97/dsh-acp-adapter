@@ -312,10 +312,7 @@ export function parseGenericMcpToolCall(call: {
     }
   }
 
-  const metaQualified =
-    splitQualifiedMcpString(meta?.toolName ?? meta?.tool) ??
-    splitQualifiedMcpString(plainMcpRecord(meta?.claudeCode)?.toolName) ??
-    splitQualifiedMcpString(meta?.['cognition.ai/toolName'])
+  const metaQualified = splitQualifiedMcpString(meta?.toolName ?? meta?.tool)
   if (metaQualified !== undefined) {
     return {
       server: metaQualified.server,

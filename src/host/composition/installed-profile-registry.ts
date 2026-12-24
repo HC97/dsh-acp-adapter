@@ -1002,7 +1002,7 @@ export async function installInstalledProfileRegistry(
                       })
                     })
                   },
-            log: (message, fields) => log.warn(message, fields ?? { operation: 'claude-draft-subagent-capability' }),
+            log: (message, fields) => log.warn(message, fields ?? { operation: 'acp-session' }),
             terminalJobs: (sessionId) => resolveTerminalJobs(ctx, sessionId),
             createMcpLease: (sessionId, capabilities, wireProfile, schemas) =>
               createDshToolBridge(ctx, sessionId, capabilities, wireProfile, schemas, readToolAdmission, () =>

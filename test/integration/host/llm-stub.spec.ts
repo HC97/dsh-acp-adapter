@@ -183,7 +183,7 @@ describe('probe 模型目录与缓存', () => {
 
   it.each([
     ['Codex', 'acp-codex', 'codex'],
-    ['Devin', 'acp-devin', 'devin'],
+    ['Antigravity', 'acp-antigravity', 'antigravity'],
   ] as const)('%s 路由保留每个模型自己确认的推理目录和默认值', async (_label, route, runtime) => {
     const handle = mockAgent('happy', {
       MOCK_MODEL_THOUGHT_LEVELS: JSON.stringify({

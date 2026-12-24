@@ -80,32 +80,7 @@ export interface AcpClientErrorDetails {
   correlationId?: string | undefined
 }
 
-/** Claude AIR's negotiated draft lifecycle uses different events and fields
- * from ACP v1's standard subagent_update and session_message. */
-export type AcpSubagentSessionUpdate =
-  | {
-      readonly sessionUpdate: 'subagent_spawned'
-      readonly subagentSessionId: string
-      readonly name: string
-      readonly task: string
-      readonly capabilities: {
-        readonly cancel?: boolean
-        readonly close?: boolean
-        readonly _meta?: Record<string, unknown> | null
-      }
-      readonly _meta?: Record<string, unknown> | null
-    }
-  | {
-      readonly sessionUpdate: 'subagent_state_update'
-      readonly subagentSessionId: string
-      readonly state: 'completed' | 'failed' | 'cancelled' | 'disconnected'
-      readonly _meta?: Record<string, unknown> | null
-    }
-
-/** ACP notification plus the negotiated draft variants. */
-export type AcpSessionNotification = Omit<acp.SessionNotification, 'update'> & {
-  readonly update: acp.SessionNotification['update'] | AcpSubagentSessionUpdate
-}
+export type AcpSessionNotification = acp.SessionNotification
 
 /** `session/update` 通知监听器。 */
 export type SessionUpdateListener = (notification: AcpSessionNotification) => void
@@ -144,10 +119,6 @@ export interface AcpConnectionOptions extends AcpProcessOptions {
   /** Session runtimes consume cursor updates to identify exact historical fork positions. */
   enableSessionCursors?: boolean
   enableSessionEvents?: boolean
-  /** Enable the private Claude-only draft native-subagent SDK extension. */
-  enableClaudeDraftSubagents?: boolean
-  /** One-shot host diagnostic when an optional private SDK seam is unavailable. */
-  onCapabilityDegraded?: (message: string) => void
   /** Both handlers must be present before ACP fs capability is advertised. */
   fileSystemHandlers?: {
     readonly readTextFile: (

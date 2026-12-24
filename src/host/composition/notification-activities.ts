@@ -2,9 +2,8 @@
 
 import path from 'node:path'
 import type { AcpHostToolControlOutcome } from '../../contract/tool-control-outcome.ts'
-import { redactActivityValue, redactSecretText } from '../../domain/observability/redaction.ts'
+import { redactActivityValue } from '../../domain/observability/redaction.ts'
 import { activityPresentation, type AcpActivityPresentation } from '../../domain/policy/activity-presentation.ts'
-import type { ExternalDelegationLiveFact } from '../../domain/subagent/external-delegation.ts'
 import { ACP_ACTIVITY_RAW_MAX, type AcpActivityKind, type AcpActivityStatus } from '../../persistence/sidecar.ts'
 import type { AcpSessionNotification } from '../../protocol/v1/types.ts'
 import type { AcpToolCallSnapshot } from './tool-call-reducer.ts'
@@ -88,8 +87,6 @@ export function activitiesForNotification(
   notification: AcpSessionNotification,
   fallbackId: string,
   toolCall?: AcpToolCallSnapshot,
-  externalDelegations: readonly ExternalDelegationLiveFact[] = [],
-  toolSource?: 'claude:Bash' | 'claude:Edit' | 'claude:Write',
   hostControlOutcome?: AcpHostToolControlOutcome,
 ): readonly NormalizedActivity[] {
   const update = notification.update as unknown as Record<string, unknown>
@@ -108,7 +105,6 @@ export function activitiesForNotification(
     const applied =
       file &&
       status === 'completed' &&
-      !toolSource &&
       !toolCall.hostProgramCalls &&
       (detail.name == null || detail.name === file.name) &&
       (detail.kind == null || detail.kind === 'edit' || detail.kind === 'other') &&
@@ -128,22 +124,18 @@ export function activitiesForNotification(
         kind: 'tool',
         status,
         presentation: agentTitle ?? 'Agent tool activity',
-        rawDetail: toolActivityRawDetail(
-          {
-            ...(agentTitle === undefined ? { titleSource: 'adapter-fallback' } : {}),
-            toolKind: detail.kind,
-            toolName: detail.name,
-            ...(toolSource === undefined ? {} : { toolSource }),
-            ...(toolCall?.hostProgramCalls && { hostProgramCalls: toolCall.hostProgramCalls }),
-            ...(hostControlOutcome === undefined ? {} : { hostControlOutcome }),
-            rawInput: detail.rawInput,
-            rawOutput: detail.rawOutput,
-            locations: detail.locations,
-            content: detail.content,
-            ...(detail.providerStatus === undefined ? {} : { providerStatus: detail.providerStatus }),
-          },
-          externalDelegations,
-        ),
+        rawDetail: toolActivityRawDetail({
+          ...(agentTitle === undefined ? { titleSource: 'adapter-fallback' } : {}),
+          toolKind: detail.kind,
+          toolName: detail.name,
+          ...(toolCall?.hostProgramCalls && { hostProgramCalls: toolCall.hostProgramCalls }),
+          ...(hostControlOutcome === undefined ? {} : { hostControlOutcome }),
+          rawInput: detail.rawInput,
+          rawOutput: detail.rawOutput,
+          locations: detail.locations,
+          content: detail.content,
+          ...(detail.providerStatus === undefined ? {} : { providerStatus: detail.providerStatus }),
+        }),
       },
     ]
     if (Array.isArray(detail.content)) {
@@ -182,26 +174,6 @@ export function activitiesForNotification(
         rawDetail: activityRawDetail(update),
       },
     ]
-  if (type === 'subagent_spawned')
-    return [
-      {
-        activityId: `delegated:${typeof update.subagentSessionId === 'string' ? update.subagentSessionId : fallbackId}`,
-        kind: 'delegated',
-        status: 'running',
-        presentation: typeof update.name === 'string' && update.name.length > 0 ? update.name : 'Agent delegation',
-        rawDetail: activityRawDetail({ task: update.task, capabilities: update.capabilities }),
-      },
-    ]
-  if (type === 'subagent_state_update')
-    return [
-      {
-        activityId: `delegated:${typeof update.subagentSessionId === 'string' ? update.subagentSessionId : fallbackId}`,
-        kind: 'delegated',
-        status: update.state === 'completed' ? 'completed' : update.state === 'cancelled' ? 'cancelled' : 'failed',
-        presentation: 'Agent delegation',
-        rawDetail: activityRawDetail({ state: update.state }),
-      },
-    ]
   if (
     type === 'cursor_update' ||
     type === 'agent_message_chunk' ||
@@ -225,94 +197,18 @@ export function activitiesForNotification(
   ]
 }
 
-export function withExternalDelegations(
-  activity: NormalizedActivity,
-  delegations: readonly ExternalDelegationLiveFact[],
-): NormalizedActivity {
-  if (activity.kind !== 'tool' || delegations.length === 0) return activity
-  let detail: unknown = activity.rawDetail
-  try {
-    detail = JSON.parse(activity.rawDetail ?? 'null') as unknown
-  } catch {
-    /* Preserve the existing detail as a value if it was not valid JSON. */
-  }
-  const detailRecord = isPlainRecord(detail) ? detail : { toolDetail: detail }
-  return {
-    ...activity,
-    rawDetail: toolActivityRawDetail(detailRecord, delegations),
-  }
-}
-
-function toolActivityRawDetail(
-  detail: Record<string, unknown>,
-  delegations: readonly ExternalDelegationLiveFact[],
-): string {
-  if (delegations.length === 0) {
-    const raw = activityRawDetail(detail)
-    if (raw.length <= ACP_ACTIVITY_RAW_MAX || !detail.hostProgramCalls) return raw
-    // Clipping the serialized JSON would also discard every settled subcall.
-    const compact = {
-      toolName: detail.toolName === 'cua_run_code' ? 'cua_run_code' : 'run_code',
-      hostProgramCalls: detail.hostProgramCalls,
-      detailsOmitted: true,
-    }
-    const withInput = activityRawDetail({ ...compact, rawInput: detail.rawInput })
-    return withInput.length <= ACP_ACTIVITY_RAW_MAX ? withInput : activityRawDetail(compact)
-  }
-  const externalDelegationDetails = compactExternalDelegationDetails(delegations)
-  const rawDetail = activityRawDetail({ ...detail, externalDelegations: externalDelegationDetails })
-  if (rawDetail.length <= ACP_ACTIVITY_RAW_MAX) return rawDetail
-  const compact = (labelLimit: number, toolNameLimit: number, toolKindLimit: number): string =>
-    activityRawDetail({
-      ...(detail.titleSource === 'adapter-fallback' ? { titleSource: 'adapter-fallback' } : {}),
-      ...(typeof detail.toolKind === 'string'
-        ? { toolKind: boundedExternalPreview(detail.toolKind, toolKindLimit) }
-        : {}),
-      ...(typeof detail.toolName === 'string'
-        ? { toolName: boundedExternalPreview(detail.toolName, toolNameLimit) }
-        : {}),
-      externalDelegations: compactExternalDelegationDetails(delegations, labelLimit),
-      detailsOmitted: true,
-    })
-  for (const [labelLimit, toolNameLimit, toolKindLimit] of [
-    [24, 96, 32],
-    [8, 32, 16],
-  ] as const) {
-    const fallback = compact(labelLimit, toolNameLimit, toolKindLimit)
-    if (fallback.length <= ACP_ACTIVITY_RAW_MAX) return fallback
-  }
-  // All bounded Agent-controlled strings can be omitted if escaping still made
-  // the verbose fallback unexpectedly large; every child status remains.
-  return activityRawDetail({
-    ...(detail.titleSource === 'adapter-fallback' ? { titleSource: 'adapter-fallback' } : {}),
-    externalDelegations: compactExternalDelegationDetails(delegations, 0),
+function toolActivityRawDetail(detail: Record<string, unknown>): string {
+  const raw = activityRawDetail(detail)
+  if (raw.length <= ACP_ACTIVITY_RAW_MAX || !detail.hostProgramCalls) return raw
+  // Clipping the serialized JSON would also discard every settled subcall.
+  const compact = {
+    toolName: detail.toolName === 'cua_run_code' ? 'cua_run_code' : 'run_code',
+    hostProgramCalls: detail.hostProgramCalls,
     detailsOmitted: true,
-  })
+  }
+  const withInput = activityRawDetail({ ...compact, rawInput: detail.rawInput })
+  return withInput.length <= ACP_ACTIVITY_RAW_MAX ? withInput : activityRawDetail(compact)
 }
-
-/** The row owns the exact source tool id, so its persisted child facts need only
- * the small fields the read-only presentation consumes. Keep Agent labels as
- * verbatim metadata until this display boundary, then cap them for both the
- * 16 KiB activity envelope and the native tool name. */
-function compactExternalDelegationDetails(
-  delegations: readonly ExternalDelegationLiveFact[],
-  labelLimit = 96,
-): readonly { readonly label: string; readonly status: ExternalDelegationLiveFact['status'] }[] {
-  return delegations.map(({ label, status }) => ({
-    label: boundedExternalPreview(label, labelLimit),
-    status,
-  }))
-}
-
-function boundedExternalPreview(value: string, maxCodePoints: number): string {
-  const safe = redactSecretText(value).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
-  return Array.from(safe, (point) =>
-    point.length === 1 && point.charCodeAt(0) >= 0xd800 && point.charCodeAt(0) <= 0xdfff ? '�' : point,
-  )
-    .slice(0, maxCodePoints)
-    .join('')
-}
-
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }

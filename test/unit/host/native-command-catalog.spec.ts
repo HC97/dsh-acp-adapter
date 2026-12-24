@@ -52,7 +52,7 @@ describe('normalizeAcpNativeCommandDirectory', () => {
     writeSkill(base, 'null-header', '---\nnull\n---\nbody')
     const menu = normalizeAcpNativeCommandDirectory({
       profileId: 'codex',
-      profile: undefined,
+      profile: { name: 'Codex', command: 'codex-acp', runtime: 'codex', args: [], env: {} },
       cwd,
       homedir,
       env: {},

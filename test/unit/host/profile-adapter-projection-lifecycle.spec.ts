@@ -25,7 +25,7 @@ it('delivers finish before the parent projection barrier and drains its final Ac
   })
   const runtime: AcpProfileRuntime = {
     acpSessionId: 'root',
-    agentInfo: { name: 'claude-agent-acp', version: '1' },
+    agentInfo: { name: 'generic-agent-acp', version: '1' },
     agentCapabilities: {},
     protocolVersion: 1,
     start: async () => undefined,
@@ -33,21 +33,41 @@ it('delivers finish before the parent projection barrier and drains its final Ac
       update({
         sessionId: 'root',
         update: {
-          sessionUpdate: 'subagent_spawned',
-          subagentSessionId: 'child',
-          name: 'Research',
-          task: 'Inspect source',
-          capabilities: {},
+          sessionUpdate: 'subagent_update',
+          sessionId: 'child',
+          title: 'Research',
+          description: 'Researcher',
+          state: { state: 'running' },
         },
-      } as never)
-      update({
-        sessionId: 'child',
-        update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Child done' } },
-      } as never)
+      })
       update({
         sessionId: 'root',
-        update: { sessionUpdate: 'subagent_state_update', subagentSessionId: 'child', state: 'completed' },
-      } as never)
+        update: {
+          sessionUpdate: 'session_message',
+          messageId: 'task',
+          senderSessionId: 'root',
+          recipientSessionId: 'child',
+          content: [{ type: 'text', text: 'Inspect source' }],
+        },
+      })
+      update({
+        sessionId: 'root',
+        update: {
+          sessionUpdate: 'session_message',
+          messageId: 'm',
+          senderSessionId: 'child',
+          recipientSessionId: 'root',
+          content: [{ type: 'text', text: 'Child done' }],
+        },
+      })
+      update({
+        sessionId: 'root',
+        update: {
+          sessionUpdate: 'subagent_update',
+          sessionId: 'child',
+          state: { state: 'idle', stopReason: 'end_turn' },
+        },
+      })
       update({
         sessionId: 'root',
         update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Root done' } },
@@ -65,8 +85,8 @@ it('delivers finish before the parent projection barrier and drains its final Ac
     return await upsert(row)
   })
   const adapter = new AcpProfileAdapter({
-    profileId: 'claude',
-    readConfig: () => ({ name: 'Claude', command: 'fixture', args: [], env: {}, runtime: 'claude' }),
+    profileId: 'generic',
+    readConfig: () => ({ name: 'Generic', command: 'fixture', args: [], env: {} }),
     subprocess: { ok: true, seam: undefined as never },
     sessionOf: () => session,
     ledgerStore: {
@@ -89,7 +109,7 @@ it('delivers finish before the parent projection barrier and drains its final Ac
     const chunks = []
     for await (const chunk of adapter.stream(
       markAgentLoopRequest({
-        provider: 'acp-claude',
+        provider: 'acp-generic',
         model: 'fixture',
         sessionId: 'parent' as never,
         messages: [message],

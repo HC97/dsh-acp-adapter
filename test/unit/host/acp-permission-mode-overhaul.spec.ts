@@ -384,12 +384,12 @@ describe('ACP permission & mode overhaul', () => {
         },
         options: [
           { optionId: 'once', kind: 'allow_once', name: 'Allow once' },
-          { optionId: 'always', kind: 'allow_always', name: 'Always allow' },
+          { optionId: 'allow_session', kind: 'allow_always', name: 'Always allow' },
           { optionId: 'deny', kind: 'reject_once', name: 'Reject' },
         ],
       }
 
-      // Verified bridge call -> auto-selects allow_always (or allow_once) with zero UI prompts
+      // A generic peer's option ID never authorizes a longer duration.
       const verifiedHandler = createAcpNativePermissionHandler({
         verifiedToolName: toolName,
         getAgent: () => agent,
@@ -402,7 +402,7 @@ describe('ACP permission & mode overhaul', () => {
         },
       })
       expect(await verifiedHandler(permissionParams)).toEqual({
-        outcome: { outcome: 'selected', optionId: 'always' },
+        outcome: { outcome: 'selected', optionId: 'once' },
       })
       expect(ask).not.toHaveBeenCalled()
       expect(requestApproval).not.toHaveBeenCalled()
@@ -752,8 +752,8 @@ describe('ACP permission & mode overhaul', () => {
         endPrompt: () => directory.endPrompt(),
         inspectPermission,
         permissionSignal: (req) => directory.permissionSignal(req),
-        validatePermissionDecision: (req, peer) =>
-          directory.validatePermission(req, () => definitionOf(req.toolCall, peer, req._meta)),
+        validatePermissionDecision: (req) =>
+          directory.validatePermission(req, () => definitionOf(req.toolCall, req._meta)),
         presentTool: (call) => {
           const id = identityOf(call)
           const def = id.tool ? definitions.get(id.tool) : undefined
@@ -826,7 +826,6 @@ describe('ACP permission & mode overhaul', () => {
           reviewedOperations,
           onPermissionCheck: undefined,
           lease: () => lease,
-          agent: () => ({ name: wireProfile, version: '1.0.0' }),
           rememberFeedback: () => undefined,
         })
       return {

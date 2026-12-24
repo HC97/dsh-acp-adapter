@@ -19,11 +19,6 @@ import { permissionCopy, type PermissionCopy } from './permission-copy.ts'
 
 export type AcpNativeQuestionProfile = 'antigravity'
 
-/** A plan-exit choice can change the session's future permission mode despite its wire kind. */
-export function devinChangesPermissionMode(optionId: string): boolean {
-  return optionId === 'plan_bypass' || optionId === 'bypass' || optionId === 'plan_accept_edits'
-}
-
 const dshTeamPresentation = Symbol('dsh-team-permission-presentation')
 export interface DshTeamPermissionPresentation {
   readonly tool: 'subagent' | 'subagent_fork' | 'subagent_oar' | 'send_message'
@@ -252,7 +247,6 @@ export interface FilePermissionPresentation {
 export function filePermissionText(
   tool: acp.ToolCallUpdate,
   copy: PermissionCopy,
-  realDevin: boolean,
   surface: 'approval' | 'question',
 ): FilePermissionPresentation | undefined {
   const input = recordValue(tool.rawInput)
@@ -330,20 +324,8 @@ export function filePermissionText(
   if (surface === 'question') {
     details.push(permissionRequestDetail({ ...tool, rawInput: otherInput })!)
   }
-  // Devin describes a pending native write in the past tense. Only replace its
-  // exact known title when the request has a single, matching write target.
-  const pendingDevinWrite =
-    realDevin &&
-    tool.kind === 'edit' &&
-    (tool.name == null || tool.name === 'write') &&
-    pathKeys[0] === 'file_path' &&
-    typeof input.content === 'string' &&
-    Object.keys(input).every((key) => key === 'file_path' || key === 'content') &&
-    tool.title === `Wrote ${input.file_path}` &&
-    !tool.locations?.some((location) => location.path !== input.file_path) &&
-    !tool.content?.some((item) => item.type === 'diff' && item.path !== input.file_path)
   return {
-    title: pendingDevinWrite ? copy.writeFile : tool.title ? fileOperation(tool.title, copy) : operation,
+    title: tool.title ? fileOperation(tool.title, copy) : operation,
     shown,
     paths,
     ...(overwrite === undefined ? {} : { overwrite }),
@@ -547,7 +529,7 @@ export function permissionRequestDetail(tool: acp.RequestPermissionRequest['tool
 export function optionLabels(
   options: readonly acp.PermissionOption[],
   copy: PermissionCopy,
-  surface: 'permission' | 'devin' | 'interaction',
+  surface: 'permission' | 'interaction',
 ): readonly string[] {
   // Option names can specify different authority at their end. Keep the complete
   // choice; audit redaction and display truncation must not erase that scope.
@@ -564,17 +546,13 @@ export function optionLabels(
   ])
   const withScope = (name: string, index: number) => {
     if (surface === 'interaction') return name || copy.agentOption
-    const { kind, optionId } = options[index]!
-    const scope =
-      surface === 'devin' && kind === 'allow_once' && devinChangesPermissionMode(optionId)
-        ? copy.changePermissionMode
-        : scopes.get(kind)
+    const { kind } = options[index]!
+    const scope = scopes.get(kind)
     if (!scope) return name || copy.agentOption
     // A bare verb is already part of the localized scope. Keep any more specific wording.
     if (
-      scope !== copy.changePermissionMode &&
-      ((kind.startsWith('allow_') && ['Allow', '允许'].includes(name)) ||
-        (kind.startsWith('reject_') && ['Reject', 'Deny', '拒绝'].includes(name)))
+      (kind.startsWith('allow_') && ['Allow', '允许'].includes(name)) ||
+      (kind.startsWith('reject_') && ['Reject', 'Deny', '拒绝'].includes(name))
     )
       return scope
     return name && name !== scope ? `${name} · ${scope}` : scope
@@ -625,7 +603,6 @@ export interface BinaryApprovalLocaleViewOptions {
   readonly tool: acp.RequestPermissionRequest['toolCall']
   readonly copy: PermissionCopy
   readonly binary: BinaryApprovalChoicePair
-  readonly realDevin: boolean
   readonly profile?: AcpNativeQuestionProfile
   readonly verifiedToolName?: string
   readonly policyNotice?: string
@@ -644,10 +621,10 @@ function isShortSingleLineTitle(value: string, commandValue: string | undefined)
  * browser renders clear headlines, metadata rows, and multiline `<pre>` code/command/diff blocks.
  */
 export function buildBinaryApprovalLocaleView(options: BinaryApprovalLocaleViewOptions): AcpBinaryApprovalLocaleView {
-  const { tool, copy, binary, realDevin, profile, verifiedToolName, policyNotice } = options
+  const { tool, copy, binary, profile, verifiedToolName, policyNotice } = options
   const command = displayedCommand(tool, copy)
   const isVerifiedNonShellTool = isVerifiedNonShell(verifiedToolName)
-  const file = filePermissionText(tool, copy, realDevin, 'approval')
+  const file = filePermissionText(tool, copy, 'approval')
   const mcpCall = command === undefined && file === undefined ? parseGenericMcpToolCall(tool) : undefined
   const mcpHeader = formatMcpPermissionHeader(mcpCall, verifiedToolName, isVerifiedNonShellTool, copy)
   const structuredMcpTool = isVerifiedNonShellTool || mcpCall !== undefined
@@ -835,24 +812,16 @@ export function buildBinaryApprovalPresentation(options: {
   readonly tool: acp.RequestPermissionRequest['toolCall']
   readonly binary: BinaryApprovalChoicePair
   readonly copy: PermissionCopy
-  readonly realDevin: boolean
   readonly profile?: AcpNativeQuestionProfile
   readonly verifiedToolName?: string
   readonly humanPolicyReason?: (text: PermissionCopy) => string
 }): BinaryApprovalPresentation {
-  const { tool, binary, copy, realDevin, profile, verifiedToolName, humanPolicyReason } = options
+  const { tool, binary, copy, profile, verifiedToolName, humanPolicyReason } = options
   const commandLine = tool.kind === 'execute' ? commandOf(tool) : undefined
   const plainReason = (text: PermissionCopy) =>
     [
       ...(humanPolicyReason === undefined ? [] : [humanPolicyReason(text)]),
-      permissionFacts(
-        tool,
-        text,
-        'approval',
-        profile,
-        filePermissionText(tool, text, realDevin, 'approval'),
-        verifiedToolName,
-      ),
+      permissionFacts(tool, text, 'approval', profile, filePermissionText(tool, text, 'approval'), verifiedToolName),
       binaryChoiceLine(text.allowOnce, binary.allow),
       binary.reject === undefined ? text.rejectCancels : binaryChoiceLine(text.rejectOnce, binary.reject),
     ]
@@ -867,7 +836,6 @@ export function buildBinaryApprovalPresentation(options: {
       tool,
       copy: enCopy,
       binary,
-      realDevin,
       ...(profile === undefined ? {} : { profile }),
       ...(verifiedToolName === undefined ? {} : { verifiedToolName }),
       ...(humanPolicyReason === undefined ? {} : { policyNotice: humanPolicyReason(enCopy) }),
@@ -876,7 +844,6 @@ export function buildBinaryApprovalPresentation(options: {
       tool,
       copy: zhCopy,
       binary,
-      realDevin,
       ...(profile === undefined ? {} : { profile }),
       ...(verifiedToolName === undefined ? {} : { verifiedToolName }),
       ...(humanPolicyReason === undefined ? {} : { policyNotice: humanPolicyReason(zhCopy) }),
@@ -918,7 +885,6 @@ export function buildPermissionQuestionPayload(options: {
   readonly tool: acp.RequestPermissionRequest['toolCall']
   readonly permissionOptions: readonly acp.PermissionOption[]
   readonly copy: PermissionCopy
-  readonly realDevin: boolean
   readonly nativeInteractionQuestion: boolean
   readonly profile?: AcpNativeQuestionProfile
   readonly verifiedToolName?: string
@@ -929,14 +895,13 @@ export function buildPermissionQuestionPayload(options: {
     tool,
     permissionOptions,
     copy,
-    realDevin,
     nativeInteractionQuestion,
     profile,
     verifiedToolName,
     humanPolicyReason,
   } = options
   const render = (text: PermissionCopy): AcpQuestionText => {
-    const file = nativeInteractionQuestion ? undefined : filePermissionText(tool, text, realDevin, 'question')
+    const file = nativeInteractionQuestion ? undefined : filePermissionText(tool, text, 'question')
     const detail = nativeInteractionQuestion
       ? permissionQuestionDetail(tool, text)
       : (file?.detail ?? permissionRequestDetail(tool))
@@ -948,11 +913,9 @@ export function buildPermissionQuestionPayload(options: {
             .join('\n\n'),
       ...(nativeInteractionQuestion ? {} : { header: text.permission }),
       ...(detail === undefined ? {} : { detail }),
-      options: optionLabels(
-        permissionOptions,
-        text,
-        nativeInteractionQuestion ? 'interaction' : realDevin ? 'devin' : 'permission',
-      ).map((label) => ({ label })),
+      options: optionLabels(permissionOptions, text, nativeInteractionQuestion ? 'interaction' : 'permission').map(
+        (label) => ({ label }),
+      ),
     }
   }
   const question = render(copy)

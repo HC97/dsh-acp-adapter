@@ -14,7 +14,6 @@ import {
 } from '@deepseek-ai/dsh-tools'
 import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 import { antigravityToolIdentity } from '../../agents/antigravity.ts'
-import { codeBuddyConflictsWithTool, exactCodeBuddyDeferredArguments } from '../../agents/codebuddy.ts'
 import { codexConflictsWithTool, exactCodexMcpArguments } from '../../agents/codex.ts'
 import { toolDiscoveryInstructions } from '../../agents/compatibility.ts'
 import { acpWorktreeUnsupported } from '../../contract/fork-messages.ts'
@@ -66,7 +65,7 @@ export { createDshToolBridgeKey } from './bridge-catalog.ts'
  */
 export const DSH_HOST_MCP_SERVER_NAME = 'dsh_host'
 
-const NATIVE_MCP_HANDSHAKE_PROFILES: ReadonlySet<string> = new Set(['antigravity', 'codex', 'claude', 'opencode'])
+const NATIVE_MCP_HANDSHAKE_PROFILES: ReadonlySet<string> = new Set(['antigravity', 'codex'])
 
 /** Publish current root entries from the model request. A production lease borrows the Host step. */
 export async function createDshToolBridge(
@@ -173,7 +172,7 @@ export async function openToolLease(
     drainingPrompts,
   })
 
-  const serverName = wireProfile === 'devin' ? 'dsh' : DSH_HOST_MCP_SERVER_NAME
+  const serverName = DSH_HOST_MCP_SERVER_NAME
   const fileDiffReceipts = new FileDiffReceipts(serverName)
   // The connection owns caller identity. Keep native tool names intact so
   // upstream prompts, descriptions and plugin instructions share one contract.
@@ -867,7 +866,7 @@ export async function openToolLease(
     ...(omitPromptInstructions
       ? { omitPromptInstructions: true }
       : {
-          instructions: `Current DSH tools connection: MCP server ${serverName}. ${toolDiscoveryInstructions(wireProfile)} ${scopedInstructions} Keep this address and caller identity within this session.${hasTeams ? ' Agent names resolve within the caller’s subagent tree.' : ''} To yield, give a brief progress update and end your response to receive pending DSH messages.`,
+          instructions: `Current DSH tools connection: MCP server ${serverName}. ${toolDiscoveryInstructions()} ${scopedInstructions} Keep this address and caller identity within this session.${hasTeams ? ' Agent names resolve within the caller’s subagent tree.' : ''} To yield, give a brief progress update and end your response to receive pending DSH messages.`,
         }),
     servers: transport.servers,
     ...(diagnosticLeaseId === undefined ? {} : { diagnosticLeaseId }),
@@ -968,7 +967,6 @@ export async function openToolLease(
       const definition = definitions.get(name)
       if (
         !definition ||
-        codeBuddyConflictsWithTool(call, serverName, name, definitions) ||
         codexConflictsWithTool(call, serverName, name) ||
         (call._meta && Object.hasOwn(call._meta, 'mcp') && antigravityToolIdentity(call, serverName).tool !== name) ||
         !nativeToolProvider(ctx, agent, definition, '@deepseek-ai/dsh-experimental-tool-worktree')
@@ -984,7 +982,6 @@ export async function openToolLease(
     },
     invalidPatchFeedback(call) {
       // A matching qualified name must not override contradictory MCP metadata.
-      if (codeBuddyConflictsWithTool(call, serverName, 'apply_patch', definitions)) return
       if (
         call._meta &&
         Object.hasOwn(call._meta, 'mcp') &&
@@ -994,12 +991,7 @@ export async function openToolLease(
       // A permission envelope may carry additional approval context. Only unwrap
       // the exact wire shape that established this tool's identity, never a
       // presentation reconstructed from earlier streaming updates.
-      const wrapped =
-        wireProfile === 'codebuddy'
-          ? exactCodeBuddyDeferredArguments(call, serverName, 'apply_patch', definitions)
-          : wireProfile === 'codex'
-            ? exactCodexMcpArguments(call, serverName, 'apply_patch')
-            : undefined
+      const wrapped = wireProfile === 'codex' ? exactCodexMcpArguments(call, serverName, 'apply_patch') : undefined
       const error = dshPatchSyntaxError(ctx, agent, definitions.get('apply_patch'), wrapped ?? call.rawInput)
       if (!error) return
       return {
@@ -1010,8 +1002,8 @@ export async function openToolLease(
     permissionSignal(request) {
       return directory.permissionSignal(request)
     },
-    validatePermissionDecision(request, peerIdentity) {
-      return directory.validatePermission(request, () => definitionOf(request.toolCall, peerIdentity, request._meta))
+    validatePermissionDecision(request) {
+      return directory.validatePermission(request, () => definitionOf(request.toolCall, request._meta))
     },
     elicitationSignal(request, toolCall) {
       const existing = directory.permissionSignal(request)

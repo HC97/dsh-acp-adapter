@@ -191,9 +191,7 @@ const ALLOWED_CROSS_FILE_EDGES = new Set([
   'persistence/sidecar-values.ts->contract/json-values.ts',
   // Decode the peer’s own correlated MCP request or elicitation; the runtime still owns the prompt and lease.
   'runtime/session/session-runtime.ts->agents/codex.ts',
-  'runtime/session/prompt-permission.ts->agents/devin.ts',
   // Type-only evidence passed to the Host’s tool directory for initial inspection and revalidation.
-  'runtime/session/mcp-lease.ts->agents/mcp-tool.ts',
   'domain/policy/permissions.ts->agents/antigravity.ts',
   'protocol/v1/errors.ts->contract/redaction.ts',
   // The ledger and its durable decoder share the recorded shape; projected row identities

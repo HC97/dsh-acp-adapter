@@ -2,48 +2,29 @@
  * owners consume these narrow facts; these modules never own a second client. */
 import type { AcpAgentId, AcpStubAgentConfig } from '../contract/agent-config.ts'
 import { antigravityCompatibility } from './antigravity.ts'
-import { claudeCompatibility } from './claude.ts'
-import { isCodeBuddyPeer, codebuddySessionOptions } from './codebuddy.ts'
+import { isCodeBuddyPeer } from './codebuddy.ts'
 import { isAnonymousCodeBuddyLaunch } from '../contract/codebuddy-profile.ts'
 import { codexModelProbeOptions } from './codex.ts'
-import { devinModelProbeOptions, devinToolDiscoveryInstructions } from './devin.ts'
 import { isOpenCodePeer } from './opencode.ts'
 
-export { isClaudeQuestion } from './claude.ts'
-export { isOpenCodeQuestion } from './opencode.ts'
-
 export function executableOverrideEnvFor(runtime: AcpAgentId | undefined): string | undefined {
-  if (runtime === 'claude') return claudeCompatibility.executableOverrideEnv
   if (runtime === 'antigravity') return antigravityCompatibility.executableOverrideEnv
   return undefined
 }
 
-export function toolDiscoveryInstructions(runtime: string | undefined): string {
-  return runtime === 'devin'
-    ? devinToolDiscoveryInstructions
-    : 'Use supported discovery operations to fetch the needed definitions, including entries missing from a truncated catalog.'
+export function toolDiscoveryInstructions() {
+  return 'Use supported discovery operations to fetch the needed definitions, including entries missing from a truncated catalog.'
 }
 
-export function modelProbeOptions(
-  runtime: AcpAgentId | undefined,
-  profile?: Pick<AcpStubAgentConfig, 'command' | 'args' | 'runtime'>,
-): {
-  probeModelConfigOptions: boolean | 'if-anonymous'
+export function modelProbeOptions(runtime: AcpAgentId | undefined): {
+  probeModelConfigOptions: boolean
   probeModelConfigConcurrency: number
 } {
-  if (runtime === 'devin') return devinModelProbeOptions
   if (runtime === 'codex') return codexModelProbeOptions
-  if ((runtime === undefined || runtime === 'codebuddy') && isAnonymousCodeBuddyLaunch(profile))
-    return { probeModelConfigOptions: 'if-anonymous', probeModelConfigConcurrency: 1 }
   return {
     probeModelConfigOptions: runtime === 'antigravity' && antigravityCompatibility.probeModelConfigOptions,
     probeModelConfigConcurrency: 1,
   }
-}
-
-/** These are observed protocol identities, not catalog names or profile ids. */
-export function hasModelSpecificConfiguration(agentName: string | undefined): boolean {
-  return isCodeBuddyPeer(agentName)
 }
 
 /** Named peers report their model on creation and restoration. Only verified launches qualify anonymously. */
@@ -81,14 +62,4 @@ export function hasConfirmedPerTurnPromptUsage(agentName: string | undefined, ru
     agentName === 'Antigravity ACP Server' ||
     agentName === '@agentclientprotocol/codex-acp'
   )
-}
-
-export function sessionCompatibilityOptions(
-  runtime: AcpAgentId | undefined,
-  profile?: Pick<AcpStubAgentConfig, 'command' | 'args' | 'runtime'>,
-) {
-  return {
-    enableClaudeDraftSubagents: runtime === 'claude' && claudeCompatibility.enableDraftSubagents,
-    ...codebuddySessionOptions(runtime, profile),
-  }
 }

@@ -16,13 +16,6 @@ import {
 
 export { isLikelyMcpToolCall, parseGenericMcpToolCall, type GenericMcpToolCall }
 
-/** Peer-specific evidence bound to a tool call in the current prompt. A missing name
- * means the peer supplied conflicting or incomplete identity for that operation. */
-export interface CorrelatedMcpIdentity {
-  readonly source: 'devin-meta'
-  readonly qualifiedName?: string
-}
-
 export type KnownToolLookup = KnownMcpToolLookup
 
 /** Wire evidence is accepted only from ordinary ACP JSON objects. */
@@ -79,7 +72,7 @@ export function isOuterRouterNameConflicting(
 }
 
 export interface McpDispatcherEnvelopeOptions {
-  /** Allow an envelope with no argument field (e.g. non-CodeBuddy `_meta.is_mcp_tool_call === true` pre-notification). */
+  /** Allow an envelope with no argument field (e.g. Codex `_meta.is_mcp_tool_call === true` pre-notification). */
   readonly allowMissingArguments?: boolean
 }
 
@@ -269,7 +262,6 @@ export function serverQualifiedTitleTool(
   return undefined
 }
 
-const NATIVE_NON_MCP_INPUT_KEYS = ['CommandLine', 'TargetFile', 'AbsolutePath'] as const
 const BENIGN_AGENT_WRAPPER_KEYS: ReadonlySet<string> = new Set(['toolSummary'])
 
 function extractParameterSpec(
@@ -340,7 +332,7 @@ export function directMcpArgumentsCompatible(
   if (args === undefined) return false
   const spec = extractParameterSpec(definitionParameters, visibleParameters)
 
-  for (const nativeKey of NATIVE_NON_MCP_INPUT_KEYS) {
+  for (const nativeKey of NATIVE_NON_MCP_ENVELOPE_KEYS) {
     if (Object.hasOwn(args, nativeKey) && !spec.properties.has(nativeKey)) return false
   }
   for (const req of spec.required) {

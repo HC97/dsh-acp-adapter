@@ -1,5 +1,4 @@
-import { isSessionEvent, isChildEvent } from './session-events.ts'
-import { hasModelSpecificConfiguration } from '../../agents/compatibility.ts'
+import { isSessionEvent } from './session-events.ts'
 import { codexMessageForkMeta } from '../../agents/codex.ts'
 import type { AcpHistoryForkPoint } from '../../contract/fork-point.ts'
 /**
@@ -20,7 +19,6 @@ import type { AcpHistoryForkPoint } from '../../contract/fork-point.ts'
  * - 客户端能力固定最小化：只有 read/write 两个 FS handler 均已接线时才广告 fs；terminal
  *   只有完整 terminal host 接线时广告；MCP 与 form elicitation 在 host/client seam 完整接线时按协商事实广告（URL elicitation 未实现，永不广告）。
  *   `session/update` 在连接边界保留标准 v1 事件；仅宿主 runtime 明确开启
- *   Claude draft 扩展时，才额外接收/验证 native-subagent 草案事件。
  * - 全 RPC deadline：initialize/new/load/resume/list/set_config_option/
  * set_mode 各带预算常量（下方 `DEFAULT_*_TIMEOUT_MS`）， 增 close/delete
  *   清理类预算（`DEFAULT_SESSION_CLEANUP_TIMEOUT_MS` 10s），且全部接受
@@ -33,7 +31,6 @@ import type { AcpHistoryForkPoint } from '../../contract/fork-point.ts'
  *   梯子（cancel 后 prompt 正常 settle）不 poison——只有 promise 被放弃才 poison。
  * - 拆除梯子由进程半持有：stdin EOF → `eofGraceMs`（默认 500ms）→ seam 的
  *   provider terminate → 有界 waitForExit；不能证明托管范围退出时报告告警。
- * Devin 不响应 stdin EOF，EOF 仅作礼貌窗口。
  * - 错误分类（{@link AcpErrorKind}）：spawn-failure / auth_required / timeout /
  * protocol-error / crash。spawn-failure
  * 的判定来源：seam spawn 同步抛错 / 明确 OS 启动错误的 `done`
@@ -104,85 +101,10 @@ export class AcpSteeringRequestError extends Error {
   }
 }
 
-const CLAUDE_NATIVE_SUBAGENT_CAPABILITY = 'nativeSubagentSessions'
-
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/** Preserve standard ACP notifications plus the two negotiated Claude native
- * subagent variants. Known variants remain defensively consumed by their
- * discriminant-specific handlers; malformed payloads never cross this parser. */
-function parseSessionNotification(value: unknown): AcpSessionNotification {
-  if (
-    !record(value) ||
-    typeof value.sessionId !== 'string' ||
-    !record(value.update) ||
-    typeof value.update.sessionUpdate !== 'string'
-  ) {
-    throw new TypeError('ACP session/update notification is malformed')
-  }
-  const update = value.update
-  if (update.sessionUpdate === 'subagent_spawned') {
-    if (
-      typeof update.subagentSessionId !== 'string' ||
-      typeof update.name !== 'string' ||
-      typeof update.task !== 'string' ||
-      !record(update.capabilities)
-    ) {
-      throw new TypeError('ACP subagent_spawned notification is malformed')
-    }
-  } else if (update.sessionUpdate === 'subagent_state_update') {
-    if (
-      typeof update.subagentSessionId !== 'string' ||
-      !['completed', 'failed', 'cancelled', 'disconnected'].includes(String(update.state))
-    ) {
-      throw new TypeError('ACP subagent_state_update notification is malformed')
-    }
-  }
-  return value as AcpSessionNotification
-}
-
-interface SdkHandlerView {
-  handleMessage(message: unknown, context: unknown): unknown
-  describe(): string
-}
-
-/** The SDK installs a closed-union session router before public app
- * handlers. Preempt only the two negotiated Claude draft variants; every
- * standard ACP update continues through the SDK's own generated validator.
- * The dependency is exact-pinned and the structural contract is covered by a
- * subprocess protocol test so SDK drift fails during CI instead of silently
- * losing child sessions. */
-function prependDraftSubagentHandler(
-  app: acp.ClientApp,
-  deliver: (notification: AcpSessionNotification) => void,
-): boolean {
-  const internals = app as unknown as { readonly builder?: { readonly handlers?: SdkHandlerView[] } }
-  const handlers = internals.builder?.handlers
-  // This is a private SDK seam.  A missing seam must not make a standard ACP
-  // connection unusable; it disables the optional Claude draft surface.
-  if (!Array.isArray(handlers)) return false
-  handlers.unshift({
-    handleMessage(message: unknown): unknown {
-      if (
-        !record(message) ||
-        message.kind !== 'notification' ||
-        message.method !== 'session/update' ||
-        !record(message.params) ||
-        !record(message.params.update) ||
-        (message.params.update.sessionUpdate !== 'subagent_spawned' &&
-          message.params.update.sessionUpdate !== 'subagent_state_update')
-      ) {
-        return { handled: false, message }
-      }
-      deliver(parseSessionNotification(message.params))
-      return { handled: true }
-    },
-    describe: () => 'dsh-acp-claude-native-subagent-router',
-  })
-  return true
-}
 /**
  * 会话清理类 RPC 的默认预算（session/close、session/delete）：probe 收尾
  * 的礼貌窗口——清理失败不阻塞进程强杀与临时目录删除，预算给得比建立类更紧。
@@ -196,27 +118,11 @@ export function supportsFork(capabilities: acp.AgentCapabilities | undefined): b
 
 /** ACP `auth_required` 的 JSON-RPC code（SDK `RequestError.authRequired()`，jsonrpc.js）。 */
 const ACP_ERROR_CODE_AUTH_REQUIRED = -32000
-/** Devin CLI 3000.11.3's observed structured resource exhaustion response. */
-const DEVIN_RESOURCE_EXHAUSTED_CODE = -32011
 /** SDK 连接关闭时拒绝挂起请求的文案（实测）。 */
 const CONNECTION_CLOSED_MESSAGE = 'ACP connection closed'
 
 function isConnectionClosedError(error: unknown): boolean {
   return error instanceof Error && !(error instanceof acp.RequestError) && error.message === CONNECTION_CLOSED_MESSAGE
-}
-
-/** Devin explicitly identifies a lock held by another client with a retryable structured error. */
-export function isRetryableAcpSessionLock(error: unknown): boolean {
-  if (!(error instanceof acp.RequestError) || error.code !== -32015) return false
-  const data = error.data
-  return (
-    typeof data === 'object' &&
-    data !== null &&
-    'cognition.ai/errorKind' in data &&
-    data['cognition.ai/errorKind'] === 'session_locked' &&
-    'cognition.ai/retryable' in data &&
-    data['cognition.ai/retryable'] === true
-  )
 }
 
 /** Some real Agents wrap a definitive OAuth rejection in JSON-RPC -32603
@@ -232,16 +138,13 @@ function isAuthenticationRejection(error: acp.RequestError): boolean {
   )
 }
 
-/**
- * Devin's observed JSON-RPC vendor extension: code -32011 with its own
- * `data.errorKind === 'resource_exhausted'`. ACP/JSON-RPC do not standardize
- * this data member, so require both facts and keep every unknown shape in the
- * conservative protocol-error fallback. `retryable` is advisory metadata and
- * never causes automatic retry.
- */
+// An explicit resource limit in the implementation-defined JSON-RPC server
+// error range stops optional probe work. It never permits automatic replay.
 function isResourceExhaustion(error: acp.RequestError): boolean {
   return (
-    error.code === DEVIN_RESOURCE_EXHAUSTED_CODE &&
+    Number.isInteger(error.code) &&
+    error.code >= -32099 &&
+    error.code < -32000 &&
     record(error.data) &&
     Object.hasOwn(error.data, 'errorKind') &&
     error.data.errorKind === 'resource_exhausted'
@@ -252,7 +155,7 @@ function isResourceExhaustion(error: acp.RequestError): boolean {
  * probe 会话清理：按 initialize 广告的 sessionCapabilities
  * 决定发不发帧——广告了 close 先 `session/close`，广告了 delete 再
  * `session/delete`（次序固定：close 是「释放资源」，delete 是「移出列表」；
- * 历史实测的 Devin 3000.4.25 只广告 delete）。各自独立 try/catch：单步失败/超时只把该步
+ * 有些对端只广告 delete）。各自独立 try/catch：单步失败/超时只把该步
  * 记为 'failed' 并继续下一步，绝不抛出——清理失败不翻转 probe 成败，也不阻塞
  * 调用方 finally 的进程强杀与临时目录删除。每步 RPC 走 门卫与
  * `DEFAULT_SESSION_CLEANUP_TIMEOUT_MS` 预算（超预算 poison 的是这条将被拆除的
@@ -338,7 +241,7 @@ async function probeModelConfigurations(
   }
   let next = 0
   let controls = advertisesIndependentModelControls(initial)
-  // Legacy Devin exposes variants only, with inexpensive model writes. Do not
+  // Some catalogs expose variants only. Do not
   // create extra sessions until an actual independent control is discovered.
   while (next < values.length && !controls) controls = await capture(session.sessionId, values[next++]!)
   const workers = [session.sessionId]
@@ -426,8 +329,6 @@ export class AcpClientConnection {
   private readonly enablePlanUpdates: boolean
   private readonly enableSessionEvents: boolean
   private readonly enableSessionCursors: boolean
-  private readonly enableClaudeDraftSubagents: boolean
-  private readonly onCapabilityDegraded: AcpConnectionOptions['onCapabilityDegraded']
   private readonly onProcessWarn: NonNullable<AcpConnectionOptions['onProcessWarn']>
   private readonly onAccountChanged: (() => void) | undefined
   private readonly activeSessionIds = new Set<string>()
@@ -506,8 +407,6 @@ export class AcpClientConnection {
     this.enablePlanUpdates = options.enablePlanUpdates === true
     this.enableSessionEvents = options.enableSessionEvents === true
     this.enableSessionCursors = options.enableSessionCursors === true
-    this.enableClaudeDraftSubagents = options.enableClaudeDraftSubagents === true
-    this.onCapabilityDegraded = options.onCapabilityDegraded
     this.onProcessWarn = processWarningReporter(options.onProcessWarn)
     if (options.onSessionUpdate !== undefined) this.updateListeners.add(options.onSessionUpdate)
     // Validate the pinned SDK dispatch seam before acquiring a child process.
@@ -1126,7 +1025,7 @@ export class AcpClientConnection {
     const timeout = timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS
     const probeCwd = cwd ?? fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-acp-probe-'))
     const ownsCwd = cwd === undefined
-    // devin 实测在 session/new 响应前推送 config_option_update 快照；响应缺字段时以推送兜底
+    // 部分对端在 session/new 响应前推送 config_option_update 快照；响应缺字段时以推送兜底
     const pushedConfigOptions = new Map<string, acp.SessionConfigOption[]>()
     const pushedCommands = new Map<string, acp.AvailableCommand[]>()
     const commandWaiters = new Map<string, Set<() => void>>()
@@ -1205,9 +1104,7 @@ export class AcpClientConnection {
       }
       const initialConfigOptions = session.configOptions ?? pushedConfigOptions.get(session.sessionId)
       let modelConfigOptions: Record<string, readonly acp.SessionConfigOption[]> | undefined
-      // A named CodeBuddy peer exposes per-model controls even on manually configured profiles.
-      const probeByLaunch = probeModelConfigOptions === 'if-anonymous' && init.agentInfo == null
-      if (probeModelConfigOptions === true || probeByLaunch || hasModelSpecificConfiguration(init.agentInfo?.name)) {
+      if (probeModelConfigOptions === true) {
         const sessionCaps = init.agentCapabilities?.sessionCapabilities
         try {
           modelConfigOptions = await probeModelConfigurations(
@@ -1295,20 +1192,7 @@ export class AcpClientConnection {
                     },
                   }
                 : {}),
-              // Claude AIR has its own lifecycle. Never associate one child through both protocols.
-              ...(this.enableSessionEvents && !this.enableClaudeDraftSubagents && { subagents: {} }),
-              ...(this.enableClaudeDraftSubagents
-                ? {
-                    _meta: {
-                      jetbrains: {
-                        air: {
-                          version: 1,
-                          capabilities: [CLAUDE_NATIVE_SUBAGENT_CAPABILITY],
-                        },
-                      },
-                    },
-                  }
-                : {}),
+              ...(this.enableSessionEvents && { subagents: {} }),
             },
             clientInfo: this.clientInfo,
           }),
@@ -1335,16 +1219,6 @@ export class AcpClientConnection {
 
   private buildClientApp(): acp.ClientApp {
     const app = acp.client()
-    if (
-      this.enableClaudeDraftSubagents &&
-      !prependDraftSubagentHandler(app, (notification) => {
-        this.deliverSessionNotification(notification)
-      })
-    ) {
-      this.onCapabilityDegraded?.(
-        'Claude draft subagent notifications are unavailable with this ACP SDK; continuing with standard ACP capabilities',
-      )
-    }
     app.onNotification('auth/status_update', () => {
       if (this.agentCapabilities?.auth?.status != null) this.onAccountChanged?.()
     })
@@ -1469,7 +1343,6 @@ export class AcpClientConnection {
   private deliverSessionNotification(notification: AcpSessionNotification): void {
     const kind = notification.update.sessionUpdate
     if (!this.enableSessionEvents && (kind === 'notice' || isSessionEvent(kind))) return
-    if (this.enableClaudeDraftSubagents && isChildEvent(kind)) return
     for (const listener of this.updateListeners) {
       try {
         listener(notification)
@@ -1658,7 +1531,7 @@ export class AcpClientConnection {
       }
       return new AcpClientError(
         'protocol-error',
-        `ACP agent "${this.command}" rejected ${operation}${isRetryableAcpSessionLock(error) ? ': session_locked' : ''} (JSON-RPC code ${String(error.code)})`,
+        `ACP agent "${this.command}" rejected ${operation} (JSON-RPC code ${String(error.code)})`,
         { cause: error },
       )
     }

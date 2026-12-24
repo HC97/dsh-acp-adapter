@@ -308,21 +308,21 @@ describe('complete ACP options with an explicitly installed machine policy', () 
     expect(decided(f.records).decisionVia).toBe('native-question')
   })
 
-  it('keeps trusted Devin on the full human path despite forged metadata', async () => {
-    const f = await fixture({ profile: 'devin' })
+  it('ignores forged profile metadata on a generic ACP request', async () => {
+    const f = await fixture({ profile: 'generic' })
     const provider = vi.fn(async () => 'allow-once' as const)
     f.ctx.on('dsh-acp/permission-policy', provider)
     expect(await f.handle({ ...request(), _meta: { profile: 'antigravity', auto: true, mode: 'bypass' } })).toEqual(
-      selected('always'),
+      selected('once'),
     )
-    expect(provider).not.toHaveBeenCalled()
-    expect(f.ask).toHaveBeenCalledOnce()
+    expect(provider).toHaveBeenCalledOnce()
+    expect(f.ask).not.toHaveBeenCalled()
   })
 
   it.each(['binary', 'rich'] as const)(
-    'offers only bridge-verified Devin tools to the opt-in %s policy',
+    'offers only bridge-verified ACP tools to the opt-in %s policy',
     async (surface) => {
-      const f = await fixture({ profile: 'devin' })
+      const f = await fixture({ profile: 'generic' })
       const input = request()
       if (surface === 'binary') input.options = [input.options[0]!, input.options[2]!]
       const event = surface === 'rich' ? 'dsh-acp/permission-policy' : 'dsh-acp/binary-permission-policy'
@@ -387,15 +387,15 @@ describe('complete ACP options with an explicitly installed machine policy', () 
     expect(f.feedback).not.toHaveBeenCalled()
   })
 
-  it.each(['devin', 'synthetic'] as const)('keeps %s requests out of the binary policy', async (kind) => {
-    const f = await fixture({ profile: kind === 'devin' ? 'devin' : 'generic' })
+  it('keeps synthetic requests out of the binary policy', async () => {
+    const f = await fixture({ profile: 'generic' })
     const provider = vi.fn(async () => 'deny-once' as const)
     f.ctx.on('dsh-acp/binary-permission-policy', provider)
     const input = request()
     input.options = [input.options[0]!]
-    expect(
-      await createAcpNativePermissionHandler({ ...f.deps, syntheticApproval: kind === 'synthetic' })(input),
-    ).toEqual(selected('once'))
+    expect(await createAcpNativePermissionHandler({ ...f.deps, syntheticApproval: true })(input)).toEqual(
+      selected('once'),
+    )
     expect(provider).not.toHaveBeenCalled()
     expect(f.legacy).toHaveBeenCalledOnce()
   })

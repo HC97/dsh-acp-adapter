@@ -55,8 +55,6 @@ describe('ACP activity journal', () => {
       const reducer = turnActivities({
         sessionId,
         profileId: 'fixture',
-        profileKind: 'fixture',
-        profile: { name: 'Fixture', command: 'fixture', args: [], env: {} },
         runtime: { acpSessionId: nativeId },
         storage: sidecar,
         session: undefined,
@@ -69,7 +67,6 @@ describe('ACP activity journal', () => {
           void task()
         },
         owner: () => ({ anchor, offset: 0 }),
-        observe: () => ({ anchor, seq: 0 }),
       })
       return async (update: AcpSessionNotification['update']) => {
         reducer.onUpdate({ sessionId: nativeId, update })
@@ -766,8 +763,6 @@ it('projects compaction and child messages without delivering a root answer and 
   const reducer = turnActivities({
     sessionId,
     profileId: 'fixture',
-    profileKind: 'devin',
-    profile: { name: 'Fixture', command: 'fixture', args: [], env: {} },
     runtime,
     storage: sidecar,
     session: undefined,
@@ -782,7 +777,6 @@ it('projects compaction and child messages without delivering a root answer and 
       void task()
     },
     owner: () => ({ anchor, offset: 0 }),
-    observe: () => ({ anchor, seq: 0 }),
   })
   const send = async (update: AcpSessionNotification['update'], source = 'root') => {
     reducer.onUpdate({ sessionId: source, update })

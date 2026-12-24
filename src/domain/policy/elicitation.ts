@@ -433,7 +433,6 @@ export interface AcpNativeQuestionUnavailable {
 export interface AcpNativeElicitationDeps {
   readonly userQuestions?: AcpNativeUserQuestionService
   /** The correlated tool uses a separate optional string for each select’s custom answer. */
-  readonly pairedQuestion?: 'claude' | 'opencode'
   /** Available only for verified external permission forms, never arbitrary questions. */
   readonly permissionQuestions?: AcpPermissionQuestionService
   readonly getAgent: () => unknown
@@ -480,10 +479,7 @@ export function createAcpNativeElicitationHandler(
       params.message.trim().length > 4_096 ? `${params.message.trim().slice(0, 4_096)}…` : params.message.trim()
     const zh = deps.locale?.toLowerCase().startsWith('zh') === true
     const scopeTitles: Record<string, string> = zh ? codexScopeTitles.zh : codexScopeTitles.en
-    const claude = deps.pairedQuestion === 'claude'
-    const presented = deps.pairedQuestion
-      ? schema.fields.filter((field) => !field.name.endsWith('_custom'))
-      : schema.fields
+    const presented = schema.fields
     const fields = presented.map((field) => {
       const scope =
         params._meta?.codex_approval_kind === 'mcp_tool_call' &&
@@ -503,11 +499,7 @@ export function createAcpNativeElicitationHandler(
       return {
         ...field,
         scope,
-        question: scope
-          ? zh
-            ? '授权范围'
-            : 'Approval scope'
-          : field.title?.trim() || (claude && (field.description?.trim() || message)) || field.name,
+        question: scope ? (zh ? '授权范围' : 'Approval scope') : field.title?.trim() || field.name,
         options,
       }
     })
@@ -520,25 +512,10 @@ export function createAcpNativeElicitationHandler(
           : zh
             ? `允许 Agent 调用 DSH 工具“${deps.hostToolName}”吗？`
             : `Allow the Agent to use the DSH tool "${deps.hostToolName}"?`
-      // Older Claude bridges give typed text precedence over all checked items.
-      const customHint =
-        claude && field.type === 'array'
-          ? schema.fields.find((item) => item.name === `${field.name}_custom`)?.description
-          : undefined
       const questionText = field.question.trim()
       const detailParts: string[] = []
       const seenDetails = new Set<string>()
-      for (const part of [
-        index === 0 && !(claude && introduction === 'Please answer the following questions.')
-          ? introduction
-          : undefined,
-        field.description,
-        customHint === 'Type your own answer instead of choosing an option above (optional).'
-          ? zh
-            ? '当前版本的 Claude 会用自填答案替代所有勾选项。'
-            : 'This version of Claude uses your typed answer in place of all checked options.'
-          : undefined,
-      ]) {
+      for (const part of [index === 0 ? introduction : undefined, field.description]) {
         if (part === undefined || part.length === 0) continue
         const comparable = part.trim()
         if (comparable === questionText || seenDetails.has(comparable)) continue
@@ -551,7 +528,7 @@ export function createAcpNativeElicitationHandler(
         question: field.question,
         ...(detail.length === 0 ? {} : { detail }),
         // DSH questions cannot be declared optional; say that Skip is a valid answer.
-        ...(field.required || field.scope || claude ? {} : { header: zh ? '可选' : 'Optional' }),
+        ...(field.required || field.scope ? {} : { header: zh ? '可选' : 'Optional' }),
         ...(field.options.length === 0
           ? {}
           : {
@@ -624,13 +601,9 @@ export function createAcpNativeElicitationHandler(
           // Omit ordinary optional fields instead of fabricating an empty value.
           continue
         }
-        if (deps.pairedQuestion && custom !== undefined) {
-          values.push({ name: `${field.name}_custom`, value: custom })
-          if (item.selected.length === 0) continue
-        }
         // Enum answers must be explicit displayed choices; never interpret free
         // text as a permission scope or guess from a protocol identifier.
-        if (field.options.length > 0 && custom !== undefined && !deps.pairedQuestion) return { action: 'cancel' }
+        if (field.options.length > 0 && custom !== undefined) return { action: 'cancel' }
         if (field.type !== 'array' && item.selected.length > 1) return { action: 'cancel' }
         const selected: string[] = []
         for (const label of item.selected) {

@@ -159,7 +159,6 @@ async function patchApproval(wireProfile?: string, host?: LocalHost) {
         promptOptions: undefined,
         snapshots: new Map([['one', { toolCallId: 'one', rawInput: snapshot }]]),
         reviewedOperations: new WeakMap(),
-        agent: () => undefined,
         rememberFeedback: (note) => feedback.push(note),
         onPermissionCheck: async (check) => {
           checks.push(check.reason)
@@ -312,16 +311,10 @@ it.each(['setHosts', 'setRoot'] as const)(
   },
 )
 
-it.each(['codebuddy', 'codex'])('checks only the exact current %s MCP patch envelope', async (profile) => {
-  const { run, server, malformed, name } = await patchApproval(profile)
-  const call =
-    profile === 'codebuddy'
-      ? { tool: 'DeferExecuteTool', metadata: { 'codebuddy.ai/toolName': 'DeferExecuteTool' } }
-      : { tool: 'apply_patch', metadata: { is_mcp_tool_call: true } }
-  const wrap = (args: unknown, target = server) =>
-    profile === 'codebuddy'
-      ? { toolName: 'mcp__' + target + '__apply_patch', params: args }
-      : { server: target, tool: 'apply_patch', arguments: args }
+it('checks only the exact current Codex MCP patch envelope', async () => {
+  const { run, server, malformed, name } = await patchApproval('codex')
+  const call = { tool: 'apply_patch', metadata: { is_mcp_tool_call: true } }
+  const wrap = (args: unknown, target = server) => ({ server: target, tool: 'apply_patch', arguments: args })
   const raw = wrap(malformed)
   expect(await run(raw, call)).toMatchObject({
     result: { outcome: 'selected', optionId: 'decline-this' },
@@ -345,8 +338,7 @@ it.each(['codebuddy', 'codex'])('checks only the exact current %s MCP patch enve
       prompts: 1,
       feedback: [],
     })
-  if (profile === 'codebuddy') expect((await run(raw, { tool: call.tool })).checks).toEqual(['invalid-patch'])
-  if (profile === 'codex') expect((await run(raw, { tool: name })).prompts).toBe(1)
+  expect((await run(raw, { tool: name })).prompts).toBe(1)
   expect(await run(raw, { ...call, revoke: true })).toMatchObject({
     result: { outcome: 'cancelled' },
     prompts: 0,

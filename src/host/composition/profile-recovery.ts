@@ -7,7 +7,6 @@ import { LlmError } from '@deepseek-ai/dsh-llm'
 import { RequestError } from '@agentclientprotocol/sdk'
 import type { AcpBindingData, AcpRecoveryState, AcpBindingStore, AcpActivityStore } from '../../persistence/sidecar.ts'
 import { AcpClientError } from '../../protocol/v1/errors.ts'
-import { isRetryableAcpSessionLock } from '../../protocol/v1/connection.ts'
 import { isTemporaryDisconnect } from './original-session-setup.ts'
 import type { HostExecutionOwners } from './host-execution-owners.ts'
 
@@ -42,11 +41,10 @@ export function classifyRestoreFailure(error: unknown, sessionId: string) {
   return { kind: 'reconnect-required', cause: 'load-failed', code: 'ACP_RECONNECT_REQUIRED' } as const
 }
 
-export function retryableRestoreReason(error: unknown): 'disconnect' | 'auth' | 'locked' | undefined {
+export function retryableRestoreReason(error: unknown): 'disconnect' | 'auth' | undefined {
   if (isTemporaryDisconnect(error)) return 'disconnect'
   if (!(error instanceof AcpClientError)) return
   if (error.kind === 'auth_required') return 'auth'
-  if (isRetryableAcpSessionLock(error.cause)) return 'locked'
 }
 
 /** Only use during setup, before session/prompt. A later auth error can follow silent remote work. */
@@ -59,14 +57,12 @@ export function retryableRestoreMessage(
   if (!reason) return
   if (locale?.startsWith('zh')) {
     const message = {
-      locked: '原会话正被另一个 Agent 客户端使用。关闭该客户端后，可在此聊天再次发送。',
       auth: 'Agent 需要重新登录。登录后，可在此聊天再次发送。',
       disconnect: '连接原 Agent 会话时中断。连接恢复后，可在此聊天再次发送。',
     }[reason]
     return unsent ? `${message}这条消息尚未发送。` : message
   }
   const message = {
-    locked: 'Another Agent client has the original session open. Close that client, then send again in this chat.',
     auth: 'The Agent requires sign-in. Sign in, then send again in this chat.',
     disconnect:
       'The connection to the original Agent session was interrupted. Once it is back, send again in this chat.',

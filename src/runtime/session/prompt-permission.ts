@@ -1,5 +1,4 @@
 import type * as acp from '@agentclientprotocol/sdk'
-import { devinPermissionIdentity } from '../../agents/devin.ts'
 import {
   discardPermissionResponse,
   rejectPermissionOnce,
@@ -80,7 +79,6 @@ interface PromptPermissionScope {
   onPermissionCheck: PermissionHandlers['onPermissionCheck']
   lease(): AcpMcpLease | undefined
   worktreeRefusal?(tool: string, call: acp.ToolCallUpdate): WorktreeRefusal | undefined
-  agent(): acp.Implementation | null | undefined
   rememberFeedback(feedback: AcpPermissionFeedback): void
 }
 
@@ -116,16 +114,12 @@ async function decidePermission(
   toolCall: acp.ToolCallUpdate,
   signal: AbortSignal,
 ): Promise<acp.RequestPermissionResponse> {
-  const { snapshots, promptOptions, handler } = scope
+  const { promptOptions, handler } = scope
   const cancelled = (): acp.RequestPermissionResponse => ({ outcome: { outcome: 'cancelled' } })
   const hasDirectInput = params.toolCall.rawInput !== undefined
   const request = { ...params, toolCall }
   const lease = scope.lease()
-  const currentPeerIdentity = () => {
-    const previous = snapshots?.get(params.toolCall.toolCallId)
-    return devinPermissionIdentity(scope.agent(), previous, params.toolCall)
-  }
-  const inspectPromise = Promise.resolve(lease?.inspectPermission?.(request, currentPeerIdentity()))
+  const inspectPromise = Promise.resolve(lease?.inspectPermission?.(request))
   const targetSignal = lease?.permissionSignal?.(request)
   const inspectionSignal = targetSignal ? AbortSignal.any([signal, targetSignal]) : signal
   const inspected = await raceAbort(inspectPromise, inspectionSignal, () => undefined)
@@ -157,7 +151,7 @@ async function decidePermission(
   const ownedByBridge = inspected?.reason !== 'identity-unmatched' || inspected.titleMatchesCurrentTool === true
   const decisionRevoked = () =>
     (targetSignal !== undefined || inspected?.reason === 'approval-required') &&
-    lease?.validatePermissionDecision?.(request, currentPeerIdentity()) === false
+    lease?.validatePermissionDecision?.(request) === false
   if (
     inspectionSignal.aborted ||
     inspected?.reason === 'inactive-connection' ||

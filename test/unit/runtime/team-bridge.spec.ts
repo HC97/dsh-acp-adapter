@@ -1,7 +1,6 @@
 import { liveProjectionSnapshot } from '../../support/projections.ts'
 import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { detachedSession, restoreDetachedSession } from '../../support/session.ts'
-import { devinPermissionIdentity } from '../../../src/agents/devin.ts'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createHmac } from 'node:crypto'
@@ -116,20 +115,12 @@ it.each([undefined, 'devin'])(
     }
     expect(fixture.lease.instructions).toContain('Agent names resolve within the caller’s subagent tree')
     const serverName = fixture.lease.servers[0]!.name
-    expect(serverName).toMatch(/^(?:dsh|dsh_host)$/)
+    expect(serverName).toBe('dsh_host')
     expect(fixture.lease.instructions).toContain(`Current DSH tools connection: MCP server ${serverName}`)
     expect(fixture.lease.instructions).not.toContain('list only tool names')
-    if (wireProfile === 'devin') {
-      expect(fixture.lease.instructions).toContain('To discover this server’s tools, use mcp_list_tools')
-      expect(fixture.lease.instructions).toContain('built-in grep')
-      expect(fixture.lease.instructions).toContain('Never use exec, shell commands or DSH file tools')
-      expect(fixture.lease.instructions).toContain('that exact returned file')
-      expect(fixture.lease.instructions).toContain('Your native tool permissions still apply')
-    } else {
-      expect(fixture.lease.instructions).toContain('supported discovery operations')
-      expect(fixture.lease.instructions).not.toContain('mcp_list_tools')
-      expect(fixture.lease.instructions).not.toContain('Devin')
-    }
+    expect(fixture.lease.instructions).toContain('supported discovery operations')
+    expect(fixture.lease.instructions).not.toContain('mcp_list_tools')
+    expect(fixture.lease.instructions).not.toContain('Devin')
     expect(fixture.lease.instructions).not.toMatch(/ALL_TOOLS|functions\.exec|tools\.exec/)
   },
 )
@@ -302,7 +293,10 @@ function createBridgeFixture(
       {
         name,
         description: name,
-        parameters: { type: 'object', properties: {} },
+        parameters: {
+          type: 'object',
+          properties: name === 'ask_user_question' ? { questions: { type: 'array' } } : {},
+        },
       },
     ]),
   )
@@ -2215,7 +2209,10 @@ describe('session-owned native Teams MCP bridge', () => {
           expect(claim(name, reply)).toBeUndefined()
         }
         const envelope = (toolCallId: string, server: string, tool: string) =>
-          lease.presentTool!({ toolCallId, rawInput: { server, tool, arguments: {} } })
+          lease.presentTool!({
+            toolCallId,
+            rawInput: { server, tool, arguments: { code: 'two reads', description: 'Read two test files' } },
+          })
         envelope('foreign', 'other-server', RUN_CODE_NAME)
         expect(claim('foreign', reply)).toBeUndefined()
         envelope('other-program', server.name, 'cua_run_code')
@@ -2466,56 +2463,6 @@ describe('session-owned native Teams MCP bridge', () => {
     lease.endPrompt()
     expect((await lease.inspectPermission!(permission(name))).response).toBeUndefined()
   })
-  it('correlates Devin’s permission rule with its active MCP event and rechecks it on delivery', async () => {
-    const { lease, permission } = await setup('devin', ['read'], false)
-    lease.beginPrompt(new AbortController().signal)
-    const peer = { name: 'affogato', title: 'Devin Agent', version: '3000.16.16' }
-    const rule = 'mcp__dsh__read'
-    const previous = {
-      toolCallId: 'call1',
-      title: 'Calling read from dsh',
-      _meta: {
-        'cognition.ai/toolName': rule,
-        'cognition.ai/eventType': 'mcp_tool_call',
-        'cognition.ai/inferenceToolName': rule,
-      },
-    }
-    const wire = { toolCallId: 'call1', _meta: { 'cognition.ai/permissionRule': rule } }
-    expect(
-      devinPermissionIdentity(peer, previous, {
-        toolCallId: 'native-write',
-        name: 'Write',
-        _meta: { 'cognition.ai/permissionRule': 'Write(README.md)' },
-      }),
-    ).toBeUndefined()
-    const request = { ...permission(), toolCall: { ...wire, title: previous.title } }
-    const identity = devinPermissionIdentity(peer, previous, wire)
-    expect(await lease.inspectPermission!(request, identity)).toMatchObject({
-      verifiedToolName: 'read',
-      identitySource: 'devin-meta',
-    })
-    expect(lease.validatePermissionDecision!(request, identity)).toBe(true)
-    for (const invalid of [
-      devinPermissionIdentity(peer, { ...previous, status: 'completed' }, wire),
-      devinPermissionIdentity(peer, undefined, wire),
-      devinPermissionIdentity(peer, { ...previous, toolCallId: 'other' }, wire),
-      devinPermissionIdentity(peer, previous, {
-        ...wire,
-        _meta: { 'cognition.ai/permissionRule': 'mcp__foreign__read' },
-      }),
-      devinPermissionIdentity(peer, previous, {
-        ...wire,
-        _meta: { ...wire._meta, 'cognition.ai/inferenceToolName': 'mcp__other__read' },
-      }),
-    ]) {
-      expect(lease.validatePermissionDecision!(request, invalid)).toBe(false)
-      expect((await lease.inspectPermission!({ ...request }, invalid)).verifiedToolName).toBeUndefined()
-    }
-    expect(devinPermissionIdentity({ ...peer, name: 'other' }, previous, wire)).toBeUndefined()
-    expect(devinPermissionIdentity({ ...peer, title: 'Other Agent' }, previous, wire)).toBeUndefined()
-    expect((await lease.inspectPermission!(request)).verifiedToolName).toBeUndefined()
-  })
-
   it('requires a qualified ACP name for a generic peer and revokes it with the advertised tool', async () => {
     const { lease, server, permission, definitions, listeners } = await setup(undefined, ['project_build_receipt'])
     const name = 'project_build_receipt'
@@ -2537,171 +2484,26 @@ describe('session-owned native Teams MCP bridge', () => {
     expect(lease.permissionSignal!(request)?.aborted).toBe(true)
     expect(lease.validatePermissionDecision!(request)).toBe(false)
   })
-  it('recognizes only CodeBuddy deferred inputs bound to this live bridge and presents their native tool', async () => {
-    const { lease, server, tools, permission } = await setup('codebuddy', ['project_lookup'])
+  it('verifies only consistent structured DSH identity from generic ACP', async () => {
+    const { lease, permission, name, server } = await setup()
     lease.beginPrompt(new AbortController().signal)
-    const nativeName = tools.find((tool) => tool.name === 'project_lookup')!.name
-    const input = { query: 'known project' }
-    const wrapped: RequestPermissionRequest = {
-      ...permission(),
-      toolCall: {
-        toolCallId: 'deferred-valid',
-        name: 'DeferExecuteTool',
-        rawInput: { toolName: `mcp__${server.name}__${nativeName}`, params: input },
-      },
+    const { toolCall, ...base } = permission(name)
+    expect(await lease.inspectPermission!({ ...base, toolCall })).toMatchObject({ verifiedToolName: name })
+    for (const call of [
+      { toolCallId: 'title', title: server.name + '/' + name },
+      { toolCallId: 'private', _meta: { 'cognition.ai/toolName': toolCall.name } },
+      { ...toolCall, _meta: { tool: 'mcp__' + server.name + '__send_message' } },
+      { ...toolCall, _meta: { mcp: { server: server.name, tool: 'send_message' } } },
+      { ...toolCall, rawInput: { command: 'not a list_agents argument' } },
+    ]) {
+      expect((await lease.inspectPermission!({ ...base, toolCall: call })).verifiedToolName).toBeUndefined()
     }
-    expect(await lease.inspectPermission!(wrapped)).toMatchObject({
-      reason: 'approval-required',
-      toolName: nativeName,
-      identitySource: 'codebuddy-deferred-input',
-      structuredIdentityPresent: true,
-    })
-    expect((await lease.inspectPermission!(wrapped)).response).toBeUndefined()
-    expect(lease.presentTool!(wrapped.toolCall)).toEqual({
-      ...wrapped.toolCall,
-      name: nativeName,
-      title: nativeName,
-      rawInput: input,
-    })
-    expect(wrapped.toolCall.rawInput).toEqual({ toolName: `mcp__${server.name}__${nativeName}`, params: input })
-
-    const noName = {
-      ...wrapped,
-      toolCall: {
-        toolCallId: 'deferred-no-name',
-        rawInput: { toolName: `mcp__${server.name}__${nativeName}`, params: input },
-      },
-    }
-    expect(await lease.inspectPermission!(noName)).toMatchObject({ reason: 'approval-required' })
-    const qualifiedName = {
-      ...wrapped,
-      toolCall: {
-        toolCallId: 'deferred-qualified-name',
-        name: `mcp__${server.name}__${nativeName}`,
-        rawInput: { toolName: `mcp__${server.name}__${nativeName}`, params: input },
-      },
-    }
-    expect(await lease.inspectPermission!(qualifiedName)).toMatchObject({ reason: 'approval-required' })
-    const directQualifiedName = {
-      ...permission(`mcp__${server.name}__${nativeName}`),
-      toolCall: { toolCallId: 'direct-qualified', name: `mcp__${server.name}__${nativeName}` },
-    }
-    expect(await lease.inspectPermission!(directQualifiedName)).toMatchObject({
-      reason: 'approval-required',
-      toolName: nativeName,
-      identitySource: 'name',
-    })
-    const codexMetadataOnly = {
-      ...permission(),
-      toolCall: {
-        toolCallId: 'codex-shape-only',
-        rawInput: { server: server.name, tool: nativeName },
-        _meta: { is_mcp_tool_call: true },
-      },
-    }
-    expect(await lease.inspectPermission!(codexMetadataOnly)).toMatchObject({ reason: 'identity-unmatched' })
-  })
-
-  it('delegates CodeBuddy requests and rejects invalid or stale DSH tool identities', async () => {
-    const ask = await setup('codebuddy', ['project_lookup'], false, 'lead')
-    ask.lease.beginPrompt(new AbortController().signal)
-    const name = ask.tools.find((tool) => tool.name === 'project_lookup')!.name
-    const deferred = (serverName: string, params: unknown = {}) => ({
-      ...ask.permission(),
-      toolCall: {
-        toolCallId: 'deferred',
-        name: 'DeferExecuteTool',
-        rawInput: { toolName: `mcp__${serverName}__${name}`, params },
-      },
-    })
-    const valid = deferred(ask.server.name)
-    expect(await ask.lease.inspectPermission!(valid)).toMatchObject({
-      reason: 'approval-required',
-      toolName: name,
-      identitySource: 'codebuddy-deferred-input',
-    })
-    expect((await ask.lease.inspectPermission!(valid)).response).toBeUndefined()
-
-    const generic = await setup(undefined, ['project_lookup'], false)
-    generic.lease.beginPrompt(new AbortController().signal)
-    const genericWrapper = {
-      ...generic.permission(),
-      toolCall: {
-        toolCallId: 'generic-wrapper',
-        name: 'DeferExecuteTool',
-        rawInput: { toolName: `mcp__${generic.server.name}__${name}`, params: {} },
-      },
-    }
-    expect(await generic.lease.inspectPermission!(genericWrapper)).toMatchObject({
-      reason: 'approval-required',
-      toolName: name,
-      verifiedToolName: name,
-      identitySource: 'mcp-input',
-    })
-    expect((await generic.lease.inspectPermission!(genericWrapper)).response).toBeUndefined()
-
-    expect(await ask.lease.inspectPermission!(deferred('another_server'))).toMatchObject({
-      reason: 'identity-unmatched',
-    })
-    expect(await ask.lease.inspectPermission!(deferred(ask.server.name, null))).toMatchObject({
-      reason: 'identity-unmatched',
-    })
-    const conflict = deferred(ask.server.name) as RequestPermissionRequest
-    conflict.toolCall._meta = { claudeCode: { toolName: 'mcp__other__project_lookup' } }
-    expect(await ask.lease.inspectPermission!(conflict)).toMatchObject({ reason: 'identity-unmatched' })
-    const nameConflict = {
-      ...valid,
-      toolCall: {
-        ...valid.toolCall,
-        name: 'mcp__other__project_lookup',
-      },
-    }
-    expect(await ask.lease.inspectPermission!(nameConflict)).toMatchObject({ reason: 'identity-unmatched' })
-    const codexMetaConflict = {
-      ...valid,
-      toolCall: {
-        ...valid.toolCall,
-        _meta: { is_mcp_tool_call: true },
-        rawInput: {
-          toolName: `mcp__${ask.server.name}__${name}`,
-          params: {},
-          server: 'other',
-          tool: name,
-        },
-      },
-    }
-    expect(await ask.lease.inspectPermission!(codexMetaConflict)).toMatchObject({ reason: 'identity-unmatched' })
-
-    const unknown = {
-      ...ask.permission(),
-      toolCall: {
-        toolCallId: 'deferred-unknown',
-        name: 'DeferExecuteTool',
-        rawInput: { toolName: `mcp__${ask.server.name}__not_registered`, params: {} },
-      },
-    }
-    expect(await ask.lease.inspectPermission!(unknown)).toMatchObject({ reason: 'invalid-tool-name' })
-    expect(
-      (
-        await ask.lease.inspectPermission!({
-          ...unknown,
-          options: [
-            { optionId: 'allow-id', kind: 'allow_once', name: 'Allow once' },
-            { optionId: 'reject-id', kind: 'reject_once', name: 'Reject once' },
-          ],
-        })
-      ).response,
-    ).toEqual({ outcome: { outcome: 'selected', optionId: 'reject-id' } })
-
-    ask.lease.endPrompt()
-    expect(await ask.lease.inspectPermission!(valid)).toMatchObject({ reason: 'inactive-prompt' })
-    expect((await ask.lease.inspectPermission!(valid)).response).toBeUndefined()
   })
   it('uses identical native names while binding each connection to its own caller', async () => {
     const one = await setup('devin'),
       two = await setup('devin')
-    expect(one.server.name).toBe('dsh')
-    expect(two.server.name).toBe('dsh')
+    expect(one.server.name).toBe('dsh_host')
+    expect(two.server.name).toBe(one.server.name)
     expect(one.name).toBe('list_agents')
     expect(two.name).toBe(one.name)
     for (const fixture of [one, two]) {
@@ -2717,55 +2519,6 @@ describe('session-owned native Teams MCP bridge', () => {
       (await two.client.callTool({ name: 'send_message', arguments: { agent: 'lead', message: 'still alive' } }))
         .isError,
     ).toBe(false)
-  })
-  it.each([
-    ['name', 'once'],
-    ['meta', 'once'],
-    ['title', 'once'],
-    ['name', 'multiple'],
-    ['meta', 'multiple'],
-    ['title', 'multiple'],
-  ] as const)('delegates Devin permission requests for %s identity and %s choices', async (identity, choices) => {
-    const { lease, permission, execute } = await setup('devin', ['file_write'], false)
-    lease.beginPrompt(new AbortController().signal)
-    const request: RequestPermissionRequest = {
-      ...permission('file_write'),
-      toolCall: {
-        toolCallId: 'devin-policy-ask',
-        ...(identity === 'name'
-          ? { name: 'mcp__dsh__file_write' }
-          : identity === 'meta'
-            ? { _meta: { 'cognition.ai/toolName': 'mcp__dsh__file_write' } }
-            : { name: 'file_write', title: 'Calling file_write from dsh' }),
-        rawInput: { path: '/workspace/target.txt', content: 'pending approval' },
-      },
-      options: [
-        { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
-        ...(choices === 'multiple'
-          ? ([
-              { optionId: 'allow_session', name: 'Allow for this session', kind: 'allow_always' },
-              { optionId: 'allow_always', name: 'Always allow this tool', kind: 'allow_always' },
-              { optionId: 'allow_server_session', name: 'Allow this server for this session', kind: 'allow_always' },
-              { optionId: 'allow_server_always', name: 'Always allow this server', kind: 'allow_always' },
-              { optionId: 'switch_bypass', name: 'Switch to bypass mode', kind: 'allow_always' },
-            ] as const)
-          : []),
-        { optionId: 'reject_once', name: 'Reject once', kind: 'reject_once' },
-      ],
-    }
-    const original = structuredClone(request)
-    const inspected = await lease.inspectPermission!(request)
-    expect(inspected).toMatchObject({
-      reason: 'approval-required',
-      toolName: 'file_write',
-      identitySource: identity === 'name' ? 'name' : identity === 'meta' ? 'devin-meta' : 'devin-title',
-    })
-    expect(inspected.verifiedToolName).toBe(identity === 'title' ? undefined : 'file_write')
-    expect(inspected.response).toBeUndefined()
-    expect(lease.validatePermissionDecision!(request)).toBe(true)
-    expect(lease.permissionSignal!(request)?.aborted).toBe(false)
-    expect(request).toEqual(original)
-    expect(execute).not.toHaveBeenCalled()
   })
   it('preserves a native DSH execution denial for Devin without retrying or changing authority', async () => {
     const { lease, client, execute, agent } = await setup('devin', ['file_write'], false)
@@ -2864,140 +2617,7 @@ describe('session-owned native Teams MCP bridge', () => {
     expect((await inspect('another-server', true)).verifiedToolName).toBeUndefined()
     expect((await inspect(server.name, false)).verifiedToolName).toBeUndefined()
   })
-  it('requires the CodeBuddy native identity to agree with a deferred or qualified DSH call', async () => {
-    const { lease, permission, server } = await setup('codebuddy', ['present'])
-    lease.beginPrompt(new AbortController().signal)
-    const qualified = `mcp__${server.name}__present`
-    const direct = { toolCallId: 'direct', name: qualified }
-    const deferred = { toolCallId: 'deferred', rawInput: { toolName: qualified, params: {} } }
-    const check = async (toolCall: RequestPermissionRequest['toolCall'], native: string) => {
-      const result = await lease.inspectPermission!({
-        ...permission(),
-        toolCall: { ...toolCall, _meta: { 'codebuddy.ai/toolName': native } },
-      })
-      return result.verifiedToolName
-    }
-    expect(await check(direct, qualified)).toBe('present')
-    expect(await check(deferred, 'DeferExecuteTool')).toBe('present')
-    expect(await check(direct, 'DeferExecuteTool')).toBeUndefined()
-    expect(await check(direct, 'mcp__another_server__present')).toBeUndefined()
-    expect(await check(deferred, 'Write')).toBeUndefined()
-  })
-  it('recognizes exact Devin MCP labels but never repairs malformed tool names into approval authority', async () => {
-    const { lease, tools, permission, client, execute } = await setup('devin', ['bash', 'jira_get_issue'])
-    lease.beginPrompt(new AbortController().signal)
-    const wait = tools.find((tool) => tool.name === 'wait_agent')!.name
-    const shell = tools.find((tool) => tool.name === 'bash')!.name
-    const request = (title: string) => ({ ...permission(), toolCall: { toolCallId: title, title } })
-    expect((await lease.inspectPermission!(request(`Calling ${wait} from dsh`))).response).toBeUndefined()
-    expect((await lease.inspectPermission!(request(`Calling ${shell} from dsh`))).response).toBeUndefined()
-    expect(await lease.inspectPermission!(request(`Calling ${wait} from dsh`))).toMatchObject({
-      reason: 'approval-required',
-      toolName: 'wait_agent',
-      identitySource: 'devin-title',
-    })
-    expect(await lease.inspectPermission!(request(`Calling ${shell} from dsh`))).toMatchObject({
-      reason: 'approval-required',
-      toolName: 'bash',
-    })
-    const masked: RequestPermissionRequest = request(`Calling ${wait} from dsh`)
-    masked.toolCall.name = 'unmatched-structured-name'
-    expect(await lease.inspectPermission!(masked)).toMatchObject({
-      reason: 'identity-unmatched',
-      identitySource: 'name',
-      structuredIdentityPresent: true,
-      titleMatchesCurrentTool: true,
-    })
-    expect((await lease.inspectPermission!(masked)).response).toBeUndefined()
-    const kanbanName = 'jira_get_issue'
-    const kanbanCall: RequestPermissionRequest = {
-      ...permission(),
-      toolCall: { toolCallId: 'kanban-bare-name', name: kanbanName, title: `Calling ${kanbanName} from dsh` },
-    }
-    expect(await lease.inspectPermission!(kanbanCall)).toMatchObject({
-      reason: 'approval-required',
-      toolName: kanbanName,
-      identitySource: 'devin-title',
-      structuredIdentityPresent: true,
-    })
-    expect((await lease.inspectPermission!(kanbanCall)).response).toBeUndefined()
-    expect(
-      await lease.inspectPermission!({ ...kanbanCall, toolCall: { toolCallId: 'bare-only', name: kanbanName } }),
-    ).toMatchObject({ reason: 'identity-unmatched', identitySource: 'name' })
-    expect(
-      await lease.inspectPermission!({
-        ...kanbanCall,
-        toolCall: { ...kanbanCall.toolCall, toolCallId: 'name-conflict', name: 'bash' },
-      }),
-    ).toMatchObject({ reason: 'identity-unmatched', identitySource: 'name' })
-    expect(
-      await lease.inspectPermission!({
-        ...kanbanCall,
-        toolCall: {
-          ...kanbanCall.toolCall,
-          toolCallId: 'other-mcp',
-          name: 'mcp__other__jira_get_issue',
-        },
-      }),
-    ).toMatchObject({ reason: 'identity-unmatched', identitySource: 'name' })
-    expect(
-      await lease.inspectPermission!({
-        ...kanbanCall,
-        toolCall: {
-          ...kanbanCall.toolCall,
-          toolCallId: 'conflicting-devin-meta',
-          _meta: { 'cognition.ai/toolName': 'mcp__other__jira_get_issue' },
-        },
-      }),
-    ).toMatchObject({ reason: 'identity-unmatched', identitySource: 'devin-meta' })
-    expect(
-      await lease.inspectPermission!({
-        ...kanbanCall,
-        toolCall: {
-          ...kanbanCall.toolCall,
-          toolCallId: 'conflicting-claude-meta',
-          _meta: { claudeCode: { toolName: 'mcp__other__jira_get_issue' } },
-        },
-      }),
-    ).toMatchObject({ reason: 'identity-unmatched', identitySource: 'claude-meta' })
-    const ask = await setup('devin', ['jira_get_issue'], false, 'lead')
-    ask.lease.beginPrompt(new AbortController().signal)
-    const askRequest: RequestPermissionRequest = {
-      ...ask.permission(),
-      toolCall: { toolCallId: 'kanban-ask', name: kanbanName, title: `Calling ${kanbanName} from dsh` },
-    }
-    expect(await ask.lease.inspectPermission!(askRequest)).toMatchObject({
-      reason: 'approval-required',
-      toolName: kanbanName,
-      identitySource: 'devin-title',
-    })
-    expect((await ask.lease.inspectPermission!(askRequest)).response).toBeUndefined()
-    expect(await lease.inspectPermission!({ ...request(`Calling ${wait} from dsh`), options: [] })).toMatchObject({
-      reason: 'approval-required',
-    })
-    const raw = {
-      toolCallId: 'bash',
-      title: `Calling ${shell} from dsh`,
-      rawInput: { command: 'sleep 20', description: 'Wait for teammates' },
-    }
-    expect(lease.presentTool!(raw)).toEqual({ ...raw, title: 'bash', name: 'bash', kind: 'execute' })
-    expect(raw.title).toContain(shell)
-    const malformed = `${wait}<arg_key>arguments</arg_key><arg_value>{"timeout_ms": 60000}`
-    expect((await lease.inspectPermission!(request(`Calling ${malformed} from dsh`))).response).toEqual({
-      outcome: { outcome: 'cancelled' },
-    })
-    expect((await client.callTool({ name: malformed, arguments: {} })).isError).toBe(true)
-    expect(execute).not.toHaveBeenCalled()
-    for (const title of [`Calling ${wait} from other`, `Calling ${wait} from dsh\nextra`]) {
-      expect((await lease.inspectPermission!(request(title))).response).toBeUndefined()
-    }
-    const other = await setup('codex')
-    other.lease.beginPrompt(new AbortController().signal)
-    expect((await other.lease.inspectPermission!(request(`Calling ${wait} from dsh`))).response).toBeUndefined()
-    lease.endPrompt()
-    expect((await lease.inspectPermission!(request(`Calling ${wait} from dsh`))).response).toBeUndefined()
-  })
-  it('rejects invalid Devin names owned by this connection without executing or repairing them', async () => {
+  it('rejects invalid ACP names owned by this connection without executing or repairing them', async () => {
     const { lease, tools, permission, execute } = await setup('devin', ['bash'])
     lease.beginPrompt(new AbortController().signal)
     const wait = tools.find((tool) => tool.name === 'wait_agent')!.name
@@ -3008,10 +2628,8 @@ describe('session-owned native Teams MCP bridge', () => {
       ...permission().options,
     ]
     for (const toolCall of [
-      { toolCallId: 'meta', _meta: { 'cognition.ai/toolName': `mcp__dsh__${malformed}` }, rawInput: {} },
-      { toolCallId: 'name', name: `mcp__dsh__${malformed}` },
-      { toolCallId: 'title', title: `Calling ${malformed} from dsh` },
-      { toolCallId: 'unknown', name: 'mcp__dsh__nonexistent' },
+      { toolCallId: 'name', name: 'mcp__dsh_host__' + malformed },
+      { toolCallId: 'unknown', name: 'mcp__dsh_host__nonexistent' },
     ]) {
       const request = { ...permission(), toolCall, options }
       expect(await lease.inspectPermission!(request)).toMatchObject({ reason: 'invalid-tool-name' })
@@ -3030,13 +2648,13 @@ describe('session-owned native Teams MCP bridge', () => {
       (await lease.inspectPermission!(permission(tools.find((tool) => tool.name === 'bash')!.name))).response,
     ).toBeUndefined()
   })
-  it('does not classify another connection or conflicting structured identity as its own invalid tool', async () => {
+  it('uses server identity independently of provider names and rejects ambiguous conflicts', async () => {
     const one = await setup('devin'),
       two = await setup('codex'),
       generic = await setup()
     for (const item of [one, two, generic]) item.lease.beginPrompt(new AbortController().signal)
     const invalid = `${one.name}<arg_key>arguments</arg_key>`
-    expect((await two.lease.inspectPermission!(one.permission(invalid))).response).toBeUndefined()
+    expect((await two.lease.inspectPermission!(one.permission(invalid))).reason).toBe('invalid-tool-name')
     expect((await one.lease.inspectPermission!(one.permission(`mcp__other__${invalid}`))).response).toBeUndefined()
     expect(
       (
@@ -3489,7 +3107,6 @@ describe('session-owned native Teams MCP bridge', () => {
       { tool: 'read', mcp: { server: server.name, tool: globName } },
       { mcp: { server: server.name, serverName: 'dshteam_foreign', tool: globName } },
       { mcp: { server: server.name, tool: globName, toolName: 'read' } },
-      { 'cognition.ai/toolName': 'mcp__dshteam_foreign__glob', mcp: { server: server.name, tool: globName } },
     ]
     for (const [index, metadata] of conflictingMetadata.entries()) {
       const conflict: RequestPermissionRequest = {

@@ -34,18 +34,15 @@ const prepare = (profile: AcpStubAgentConfig, runtime: AcpAgentId | undefined = 
   prepareAgentLaunch(runtime, profile)
 
 describe('session HTTP MCP loopback routing', () => {
-  it.each(['codex', 'devin'] as const)(
-    'adds only the trusted MCP IP for %s before MCP discovery exists',
-    async (runtime) => {
-      const profile = config()
-      const before = structuredClone(profile)
-      const launch = await prepareAgentLaunch(runtime, profile)
-      expect(launch.env).toEqual({ NO_PROXY: '127.0.0.1', no_proxy: '127.0.0.1' })
-      expect(launch.spawnPlan?.env).toEqual(launch.env)
-      expect(launch.argv).toEqual(['custom-codex-acp', '--acp'])
-      expect(profile).toEqual(before)
-    },
-  )
+  it.each(['codex'] as const)('adds only the trusted MCP IP for %s before MCP discovery exists', async (runtime) => {
+    const profile = config()
+    const before = structuredClone(profile)
+    const launch = await prepareAgentLaunch(runtime, profile)
+    expect(launch.env).toEqual({ NO_PROXY: '127.0.0.1', no_proxy: '127.0.0.1' })
+    expect(launch.spawnPlan?.env).toEqual(launch.env)
+    expect(launch.argv).toEqual(['custom-codex-acp', '--acp'])
+    expect(profile).toEqual(before)
+  })
 
   it.each(['NO_PROXY', 'no_proxy'] as const)('preserves a sole inherited %s list in both cases', async (key) => {
     vi.stubEnv(key, 'intranet.example,.private.example,10.0.0.0/8')
@@ -135,12 +132,15 @@ describe('session HTTP MCP loopback routing', () => {
     )
   })
 
-  it.each(['claude', 'codebuddy', undefined] as const)('leaves runtime %s environment unchanged', async (runtime) => {
-    vi.stubEnv('NO_PROXY', 'parent.internal')
-    const profile = config({ NO_PROXY: 'profile.internal', no_proxy: 'profile-lower.internal', KEEP: 'yes' })
-    const launch = await prepareAgentLaunch(runtime, profile)
-    expect(launch.env).toEqual(profile.env)
-  })
+  it.each(['claude', 'codebuddy', 'devin', undefined] as const)(
+    'leaves runtime %s environment unchanged',
+    async (runtime) => {
+      vi.stubEnv('NO_PROXY', 'parent.internal')
+      const profile = config({ NO_PROXY: 'profile.internal', no_proxy: 'profile-lower.internal', KEEP: 'yes' })
+      const launch = await prepareAgentLaunch(runtime, profile)
+      expect(launch.env).toEqual(profile.env)
+    },
+  )
 })
 
 describe('Antigravity local harness routing', () => {

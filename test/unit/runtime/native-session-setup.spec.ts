@@ -1,6 +1,5 @@
 import { stagePlanReplay } from '../../../src/host/composition/identified-plans.ts'
 import { createAcpSidecar } from '../../../src/persistence/sidecar.ts'
-import { codebuddySessionOptions } from '../../../src/agents/codebuddy.ts'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { afterEach, expect, it } from 'vitest'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -321,7 +320,7 @@ it('discards partial replay when load crashes and the next attempt succeeds', as
   let attempt = 0
   const runtime = new AcpSessionRuntime({
     profileId: 'codebuddy',
-    ...codebuddySessionOptions('codebuddy'),
+    refreshSessionAfterCancelledPrompt: () => true,
     enableSessionEvents: true,
     enablePlanUpdates: true,
     cwd,

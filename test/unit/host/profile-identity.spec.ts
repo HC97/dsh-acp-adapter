@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { profileLaunchIdentityHash, acpLaunchFingerprint } from '../../../src/domain/session/launch-fingerprint.ts'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { expect, it } from 'vitest'
 import { effectiveRuntimeOf } from '../../../src/contract/agent-config.ts'
@@ -60,4 +62,13 @@ it('applies the same native skill and web policy to manual and preset launches',
   }
   expect(effectiveRuntimeOf('agy', { command: './agy', args: ['acp'] })).toBeUndefined()
   expect(effectiveRuntimeOf('codex', { command: 'wrapper' })).toBeUndefined()
+})
+
+it('preserves explicit profile receipts and separates a manual wrapper from an explicit Codex preset', () => {
+  const config = { ...base, runtime: 'codex' as const }
+  const fingerprint = acpLaunchFingerprint({ profileId: 'codex', config, env: {} })
+  expect(acpLaunchFingerprint({ profileId: 'codex', config: base, env: {} })).toEqual(fingerprint)
+  const receipt = createHash('sha256').update(JSON.stringify(fingerprint)).digest('hex').slice(0, 16)
+  expect(profileLaunchIdentityHash('codex', config, {})).toBe(receipt)
+  expect(profileLaunchIdentityHash('codex', base, {})).not.toBe(receipt)
 })

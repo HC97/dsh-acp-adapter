@@ -5,6 +5,10 @@ import type { AcpSessionNotification } from '../../protocol/v1/types.ts'
 import type { AcpAgentSessionSnapshotView } from '../../contract/remote.ts'
 import { activityRawDetail } from './notification-activities.ts'
 
+import {
+  EXTERNAL_CHILD_RESULT_PREVIEW_LIMIT,
+  type ExternalDelegationNormalizer,
+} from '../../domain/subagent/external-delegation.ts'
 type Update = AcpSessionNotification['update']
 type Notice = NonNullable<AcpAgentSessionSnapshotView['notice']>
 const notices = new WeakMap<object, { root: string; expires: number; notice: Notice }>()
@@ -38,6 +42,7 @@ interface Child {
   reason?: string
 }
 interface Message {
+  mixed?: boolean
   displayed?: boolean
   sender?: string | null
   recipient?: string | null
@@ -74,6 +79,7 @@ export class SessionEvents {
     session: string,
     { sessionId: source, update: u }: AcpSessionNotification,
     anchor: string,
+    projection?: ExternalDelegationNormalizer,
   ): AcpActivityInput | undefined {
     if (!this.known(source)) return
     const row = (
@@ -153,6 +159,8 @@ export class SessionEvents {
               : child.reason === 'cancelled'
                 ? 'cancelled'
                 : 'unfinished'
+      if (source === this.root)
+        projection?.child(id, child.title ?? undefined, u.state === undefined ? undefined : status, Date.now())
       return row(
         'child',
         id,
@@ -169,12 +177,19 @@ export class SessionEvents {
     if (!u.messageId || u.messageId.length > 4096) return
     const key = JSON.stringify([source, u.messageId])
     if (!this.messages.has(key) && this.messages.size >= 512) return
+    const first = !this.messages.has(key)
     const item: Message = this.messages.get(key) ?? { content: '' }
     if (u.sessionUpdate === 'session_message') {
       if (u.senderSessionId !== undefined) item.sender = u.senderSessionId
       if (u.recipientSessionId !== undefined) item.recipient = u.recipientSessionId
-      if (u.content !== undefined) item.content = blocks(u.content)
-    } else item.content = (item.content + blocks([u.content])).slice(0, limit)
+      if (u.content !== undefined) {
+        item.content = blocks(u.content)
+        item.mixed = u.content?.some((part) => part.type !== 'text') ?? false
+      }
+    } else {
+      if (u.content.type !== 'text') item.mixed = true
+      item.content = (item.content + blocks([u.content])).slice(0, limit)
+    }
     this.messages.set(key, item)
     const { sender, recipient } = item
     if (
@@ -185,12 +200,25 @@ export class SessionEvents {
       !this.known(recipient) ||
       (source !== sender && source !== recipient)
     ) {
+      projection?.message(key, first)
       if (item.displayed || sender === null || recipient === null) {
         item.displayed = false
         return row('message', u.messageId, 'unfinished', 'ACP · Session message', {})
       }
       return
     }
+    const childId = sender === this.root ? recipient : sender
+    projection?.message(
+      key,
+      first,
+      (sender === this.root || recipient === this.root) && this.children.get(childId)?.parent === this.root
+        ? {
+            child: childId,
+            direction: sender === this.root ? 'request' : 'reply',
+            text: !item.mixed && item.content.length <= EXTERNAL_CHILD_RESULT_PREVIEW_LIMIT ? item.content : '',
+          }
+        : undefined,
+    )
     item.displayed = true
     const name = (id: string) => (id === this.root ? 'Agent' : this.children.get(id)?.title || 'Subagent')
     return row('message', u.messageId, 'completed', 'ACP · ' + name(sender) + ' → ' + name(recipient), {

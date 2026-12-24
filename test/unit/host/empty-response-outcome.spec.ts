@@ -228,27 +228,8 @@ describe('empty ACP responses after a failed tool', () => {
     update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } },
   })
 
-  it('does not treat Devin text before a failed operation as a post-operation response', async () => {
+  it('does not invalidate a explanation when a failed tool status arrives late', async () => {
     const result = await run({
-      profileId: 'devin',
-      updates: [
-        visibleReply('I will attempt the requested operation.'),
-        tool('running'),
-        tool('failed', 'The operation was rejected.'),
-      ],
-    })
-    expect(result.finish).toMatchObject({
-      reason: { kind: 'error', failure: { code: 'ACP_INCOMPLETE_TOOL_RESPONSE' } },
-    })
-    expect(result.chunks.filter((chunk) => chunk.type === 'text-delta')).toEqual([
-      expect.objectContaining({ text: 'I will attempt the requested operation.' }),
-    ])
-    expect(result.dispatch?.state).toBe('settled')
-  })
-
-  it('does not invalidate a Devin explanation when a failed tool status arrives late', async () => {
-    const result = await run({
-      profileId: 'devin',
       updates: [tool('running'), visibleReply('The operation was rejected.'), tool('failed')],
     })
     expect(result.finish).toMatchObject({ reason: { kind: 'stop' } })
@@ -256,82 +237,24 @@ describe('empty ACP responses after a failed tool', () => {
 
   it('does not infer an operation start from a first-seen terminal failure after an explanation', async () => {
     const result = await run({
-      profileId: 'devin',
       updates: [visibleReply('The operation was rejected.'), tool('failed')],
     })
     expect(result.finish).toMatchObject({ reason: { kind: 'stop' } })
   })
 
-  it('does not generalize the Devin missing follow-up safeguard to an unverified provider', async () => {
+  it.each(['devin', 'other', 'codex'])(
+    'respects an explicit ACP end_turn after visible text and a failed tool for %s',
+    async (profileId) => {
+      const result = await run({
+        profileId,
+        updates: [visibleReply('I will attempt the requested operation.'), tool('running'), tool('failed')],
+      })
+      expect(result.finish).toMatchObject({ reason: { kind: 'stop' } })
+      expect(result.rows.filter((row) => row.kind === 'tool').at(-1)?.status).toBe('failed')
+    },
+  )
+  it('preserves the pre-existing empty response contract for a delivered Host result', async () => {
     const result = await run({
-      updates: [visibleReply('I will attempt the requested operation.'), tool('running'), tool('failed')],
-    })
-    expect(result.finish).toMatchObject({ reason: { kind: 'stop' } })
-  })
-
-  it('replays the observed Devin catalog-success, preamble, denied-write and reasoning-only ending', async () => {
-    const catalog = (status: string) => {
-      const notification = tool(status, 'write')
-      return { ...notification, update: { ...notification.update, toolCallId: 'catalog' } } as AcpSessionNotification
-    }
-    const result = await run({
-      profileId: 'devin',
-      locale: 'zh-CN',
-      updates: [
-        visibleReply(
-          "I'll attempt the required DSH write call. First, let me discover the tool schema on the `dsh` server.",
-        ),
-        catalog('running'),
-        catalog('completed'),
-        {
-          sessionId: 'empty-response-remote',
-          update: {
-            sessionUpdate: 'agent_thought_chunk',
-            content: { type: 'text', text: 'Now attempting the write.' },
-          },
-        },
-        tool('running'),
-        tool('failed', 'Permission to call write was denied by a project-local rule.'),
-      ],
-    })
-    expect(result.finish).toMatchObject({
-      reason: {
-        kind: 'error',
-        failure: {
-          code: 'ACP_INCOMPLETE_TOOL_RESPONSE',
-          message: '工具调用失败后，Devin 未返回后续回复。请查看失败步骤的详情。',
-        },
-      },
-    })
-    expect(result.dispatch?.state).toBe('settled')
-    expect(result.rows.some((row) => row.kind === 'tool' && row.status === 'failed')).toBe(true)
-  })
-
-  it('does not let a prior successful Host result excuse a later failed Devin operation', async () => {
-    const result = await run({
-      profileId: 'devin',
-      updates: [visibleReply('An earlier action completed.'), tool('running'), tool('failed')],
-      hostToolSucceededAfterUpdate: 0,
-    })
-    expect(result.finish).toMatchObject({
-      reason: { kind: 'error', failure: { code: 'ACP_INCOMPLETE_TOOL_RESPONSE' } },
-    })
-  })
-
-  it('does not let an anonymous parallel Host success cover a failed operation without a follow-up', async () => {
-    const result = await run({
-      profileId: 'devin',
-      updates: [visibleReply('I will attempt the action.'), tool('running'), tool('failed')],
-      hostToolSucceeded: true,
-    })
-    expect(result.finish).toMatchObject({
-      reason: { kind: 'error', failure: { code: 'ACP_INCOMPLETE_TOOL_RESPONSE' } },
-    })
-  })
-
-  it('preserves the pre-existing empty Devin response contract for a delivered Host result', async () => {
-    const result = await run({
-      profileId: 'devin',
       updates: [tool('running'), tool('failed')],
       hostToolSucceeded: true,
     })
@@ -340,7 +263,6 @@ describe('empty ACP responses after a failed tool', () => {
 
   it.each(['report', 'conclude'] as const)('retains an explicit Host %s after failed work', async (hostConclusion) => {
     const result = await run({
-      profileId: 'devin',
       hostConclusion,
       updates: [visibleReply('I will attempt the action.'), tool('running'), tool('failed')],
     })
@@ -348,10 +270,9 @@ describe('empty ACP responses after a failed tool', () => {
   })
 
   it.each(['completed', 'cancelled', 'running'])(
-    'retains Devin completion when the later operation is %s rather than failed',
+    'retains completion when the later operation is %s rather than failed',
     async (status) => {
       const result = await run({
-        profileId: 'devin',
         updates: [visibleReply('Existing response.'), tool(status, 'denied failed permission')],
       })
       expect(result.finish).toMatchObject({ reason: { kind: 'stop' } })
@@ -360,7 +281,6 @@ describe('empty ACP responses after a failed tool', () => {
 
   it('keeps a later real response and does not inspect its wording', async () => {
     const result = await run({
-      profileId: 'devin',
       updates: [
         visibleReply('Initial text.'),
         tool('running'),
@@ -371,42 +291,8 @@ describe('empty ACP responses after a failed tool', () => {
     expect(result.finish).toMatchObject({ reason: { kind: 'stop' } })
   })
 
-  it('does not accept later whitespace or private reasoning as a visible follow-up', async () => {
-    const result = await run({
-      profileId: 'devin',
-      updates: [
-        visibleReply('Initial text.'),
-        tool('running'),
-        tool('failed'),
-        visibleReply(' \n '),
-        {
-          sessionId: 'empty-response-remote',
-          update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Private reasoning.' } },
-        },
-      ],
-    })
-    expect(result.finish).toMatchObject({
-      reason: { kind: 'error', failure: { code: 'ACP_INCOMPLETE_TOOL_RESPONSE' } },
-    })
-  })
-
-  it('does not let an earlier parallel tool reply cover a subsequently started failed operation', async () => {
-    const parallel = {
-      ...tool('running'),
-      update: { ...tool('running').update, toolCallId: 'parallel' },
-    } as AcpSessionNotification
-    const result = await run({
-      profileId: 'devin',
-      updates: [parallel, visibleReply('Earlier tool result.'), tool('running'), tool('failed')],
-    })
-    expect(result.finish).toMatchObject({
-      reason: { kind: 'error', failure: { code: 'ACP_INCOMPLETE_TOOL_RESPONSE' } },
-    })
-  })
-
   it('keeps a current reply when a foreign-session tool fails later', async () => {
     const result = await run({
-      profileId: 'devin',
       updates: [visibleReply('Current reply.'), { ...tool('failed'), sessionId: 'foreign' }],
     })
     expect(result.finish).toMatchObject({ reason: { kind: 'stop' } })
@@ -414,23 +300,10 @@ describe('empty ACP responses after a failed tool', () => {
 
   it('does not carry an earlier anchor failure into a new steered response', async () => {
     const result = await run({
-      profileId: 'devin',
       updates: [visibleReply('Earlier response.'), tool('failed')],
       steeredUpdates: [visibleReply('New admitted response.')],
     })
     expect(result.finish).toMatchObject({ reason: { kind: 'stop' } })
-  })
-
-  it('does not let earlier-anchor text or a callback after steering cover a new failed operation', async () => {
-    const result = await run({
-      profileId: 'devin',
-      updates: [visibleReply('Earlier response.')],
-      steeredUpdates: [tool('running'), tool('failed')],
-      hostToolSucceededAfterSteering: true,
-    })
-    expect(result.finish).toMatchObject({
-      reason: { kind: 'error', failure: { code: 'ACP_INCOMPLETE_TOOL_RESPONSE' } },
-    })
   })
 
   it.each([
@@ -438,9 +311,8 @@ describe('empty ACP responses after a failed tool', () => {
     ['refusal', 'error', 'ACP_REFUSAL'],
     ['max_turn_requests', 'error', 'ACP_MAX_TURN_REQUESTS'],
     ['max_tokens', 'max-tokens', undefined],
-  ] as const)('preserves Devin %s with preamble-only failed work', async (stopReason, kind, code) => {
+  ] as const)('preserves %s with preamble-only failed work', async (stopReason, kind, code) => {
     const result = await run({
-      profileId: 'devin',
       updates: [visibleReply('Initial text.'), tool('running'), tool('failed')],
       stopReason,
     })
@@ -467,9 +339,8 @@ describe('empty ACP responses after a failed tool', () => {
     },
   }
 
-  it('does not mistake a Host-proven deferred wait after Devin text for an unanswered failure', async () => {
+  it('does not mistake a Host-proven deferred wait after text for an unanswered failure', async () => {
     const result = await run({
-      profileId: 'devin',
       updates: [
         visibleReply('Existing response.'),
         { ...deferredWait, update: { ...deferredWait.update, status: 'running' } } as AcpSessionNotification,
@@ -478,21 +349,6 @@ describe('empty ACP responses after a failed tool', () => {
       controlOutcome,
     })
     expect(result.finish).toMatchObject({ reason: { kind: 'stop' } })
-  })
-
-  it('does not accept a mismatched control proof to hide a Devin failure after its preamble', async () => {
-    const result = await run({
-      profileId: 'devin',
-      updates: [
-        visibleReply('Existing response.'),
-        { ...deferredWait, update: { ...deferredWait.update, status: 'running' } } as AcpSessionNotification,
-        deferredWait,
-      ],
-      controlOutcome: { ...controlOutcome, dshSessionId: 'foreign' },
-    })
-    expect(result.finish).toMatchObject({
-      reason: { kind: 'error', failure: { code: 'ACP_INCOMPLETE_TOOL_RESPONSE' } },
-    })
   })
 
   it('does not call a Host-proven unexecuted wait a failed operation or a successful answer', async () => {

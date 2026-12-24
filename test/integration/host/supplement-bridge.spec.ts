@@ -385,7 +385,7 @@ describe('ACP supplement MCP bridge enforcement', () => {
       hasHostSkills: true,
     }
     const devin = await openFor('devin')
-    expect(devin.lease.instructions).toContain('Current DSH tools connection: MCP server dsh.')
+    expect(devin.lease.instructions).toContain('Current DSH tools connection: MCP server dsh_host.')
     expect(devin.lease.instructions).not.toContain('Agent names resolve within the caller’s subagent tree')
     expect(devin.client.getInstructions()).toContain('Load listed DSH host skills with the "skill" tool')
 

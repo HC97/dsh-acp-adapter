@@ -1,12 +1,7 @@
 import { createElement as h, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { IconPlusOutlineMedium, Menu } from '@deepseek-ai/dsh-client-ui-primitives/client'
-import {
-  draftFromCatalogEntry,
-  effectiveRuntimeOf,
-  emptyDraft,
-  type AcpAgentConfig,
-  type AgentDraft,
-} from '../data/logic.ts'
+import { draftFromCatalogEntry, emptyDraft, type AcpAgentConfig, type AgentDraft } from '../data/logic.ts'
+import { presetRuntime } from '../../contract/agent-config.ts'
 import { supportedCatalogEntries, type AcpCatalogEntry } from '../data/catalog.ts'
 import type { AcpTranslate } from './agent-settings-types.ts'
 import { adapterPackage } from './portal-scope.ts'
@@ -72,7 +67,7 @@ export function AgentCatalogMenu({
   const existingProfileFor = (entry: AcpCatalogEntry): string | undefined =>
     entry.runtime === undefined
       ? undefined
-      : Object.keys(agents).find((id) => effectiveRuntimeOf(id, agents[id]) === entry.runtime)
+      : Object.keys(agents).find((id) => presetRuntime(agents[id]) === entry.runtime)
   const catalogItem = (entry: AcpCatalogEntry) => {
     const existingId = existingProfileFor(entry)
     const badge = existingId !== undefined ? t('catalogConfigured') : entry.version

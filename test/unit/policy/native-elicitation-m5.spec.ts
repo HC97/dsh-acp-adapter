@@ -1,7 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
 import type * as acp from '@agentclientprotocol/sdk'
-import { isOpenCodeQuestion } from '../../../src/agents/compatibility.ts'
-import { openCodeQuestionFixture } from '../../fixtures/opencode-question.ts'
 import {
   createAcpNativeElicitationHandler,
   type AcpNativeUserQuestionService,
@@ -581,99 +579,6 @@ describe('native ACP form elicitation bridge (M5c)', () => {
       })(request)
     expect(await answer('Other')).toEqual({ action: 'cancel' })
     expect(await answer(title)).toEqual({ action: 'accept', content: { persist: 'other' } })
-  })
-
-  describe('OpenCode question tool (#75)', () => {
-    it.each([
-      ['single choice', false, ['B'], undefined, { q0: 'B' }],
-      ['single custom', false, [], 'My plan', { q0_custom: 'My plan' }],
-      ['multiple choices and custom', true, ['A', 'B'], 'Another plan', { q0: ['A', 'B'], q0_custom: 'Another plan' }],
-      ['custom multi-select only', true, [], 'My plan', { q0_custom: 'My plan' }],
-      ['skipped', false, [], undefined, {}],
-    ] as const)('keeps %s on one native question', async (_name, multiple, selected, custom, content) => {
-      const { tool, request } = openCodeQuestionFixture(multiple)
-      expect(isOpenCodeQuestion('OpenCode', request, tool)).toBe(true)
-      const handler = createAcpNativeElicitationHandler({
-        getAgent,
-        pairedQuestion: 'opencode',
-        userQuestions: {
-          ask: async ({ questions }) => {
-            expect(questions.map((q) => q.id)).toEqual(['q0'])
-            expect(questions[0]?.multiSelect === true).toBe(multiple)
-            return { answers: [{ id: 'q0', selected, ...(custom === undefined ? {} : { custom }) }] }
-          },
-        },
-      })
-      await expect(handler(request)).resolves.toEqual({ action: 'accept', content })
-    })
-
-    it.each([
-      ['A（推荐）', false],
-      ['A (Recommended)', false],
-      ['A (RECOMMENDED)', true],
-    ] as const)('restores %s and omits the skipped second question (multi=%s)', async (label, multi) => {
-      const first = openCodeQuestionFixture(multi, label)
-      const second = openCodeQuestionFixture()
-      const tool = {
-        ...first.tool,
-        rawInput: { questions: [...first.tool.rawInput.questions, ...second.tool.rawInput.questions] },
-      }
-      const request = {
-        ...first.request,
-        requestedSchema: {
-          ...first.request.requestedSchema,
-          properties: {
-            ...first.request.requestedSchema.properties,
-            q1: second.request.requestedSchema.properties.q0,
-            q1_custom: second.request.requestedSchema.properties.q0_custom,
-          },
-        },
-      }
-      expect(isOpenCodeQuestion('OpenCode', request, tool)).toBe(true)
-      const handler = createAcpNativeElicitationHandler({
-        getAgent,
-        pairedQuestion: 'opencode',
-        userQuestions: {
-          ask: async ({ questions }) => {
-            expect(questions.map((q) => q.id)).toEqual(['q0', 'q1'])
-            return {
-              answers: [
-                { id: 'q0', selected: multi ? ['A', 'B'] : ['A'] },
-                { id: 'q1', selected: [] },
-              ],
-            }
-          },
-        },
-      })
-      await expect(handler(request)).resolves.toEqual({
-        action: 'accept',
-        content: { q0: multi ? [label, 'B'] : label },
-      })
-    })
-
-    it('requires the live OpenCode call, its original input and the whole generated schema', () => {
-      const { tool, request } = openCodeQuestionFixture()
-      expect(isOpenCodeQuestion('another-agent', request, tool)).toBe(false)
-      expect(isOpenCodeQuestion('OpenCode', request, undefined)).toBe(false)
-      expect(isOpenCodeQuestion('OpenCode', request, { ...tool, name: 'another-tool' })).toBe(false)
-      expect(isOpenCodeQuestion('OpenCode', request, { ...tool, toolCallId: 'another-call' })).toBe(false)
-      expect(isOpenCodeQuestion('OpenCode', request, { ...tool, rawInput: {} })).toBe(false)
-      const properties = request.requestedSchema.properties
-      for (const requestedSchema of [
-        {},
-        { properties: null },
-        { properties: [] },
-        { ...request.requestedSchema, properties: { ...properties, notes: { type: 'string' as const } } },
-        {
-          ...request.requestedSchema,
-          properties: { ...properties, q0_custom: { ...properties.q0_custom, maxLength: 10 } },
-        },
-        { ...request.requestedSchema, properties: { ...properties, q0: { ...properties.q0, title: 'New plan' } } },
-        { ...request.requestedSchema, required: ['q0_custom'] },
-      ]) {
-        expect(isOpenCodeQuestion('OpenCode', { ...request, requestedSchema }, tool)).toBe(false)
-      }
-    })
   })
 
   describe('optional fields without inferred companion relationships (#75)', () => {

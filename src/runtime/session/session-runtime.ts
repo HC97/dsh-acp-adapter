@@ -114,8 +114,6 @@ export interface AcpSessionRuntimeOptions extends PermissionHandlers {
   readonly systemInstruction?: string
   readonly enablePlanUpdates?: boolean
   readonly enableSessionEvents?: boolean
-  /** Explicit runtime-bound gate for Claude's private draft extension. */
-  readonly enableClaudeDraftSubagents?: boolean
   readonly config: AcpRuntimeConfig
   readonly subprocess: SubprocessSeam
   readonly cwd: string
@@ -153,8 +151,6 @@ export interface AcpSessionRuntimeOptions extends PermissionHandlers {
     agentTool?: { readonly agentName: string; readonly toolCall: acp.ToolCallUpdate },
     humanQuestionAllowed?: () => boolean,
   ) => Promise<acp.CreateElicitationResponse>
-  /** One-shot diagnostic for optional private capability degradation. */
-  readonly onCapabilityDegraded?: (message: string) => void
   /** Host-owned structured process warning sink; teardown contains reporting failures. */
   readonly onProcessWarn?: (message: string) => void
   /** Best-effort notification when a terminal ACP response is waiting on Host settlement. */
@@ -505,7 +501,11 @@ export class AcpSessionRuntime {
   async readPeerAccount(signal: AbortSignal, authorize: () => void) {
     const connection = this.connection
     const id = this.sessionId
+    const controls = this.configWrite
+    await controls
+    signal.throwIfAborted()
     const idle = () =>
+      controls === this.configWrite &&
       connection === this.connection &&
       id === this.sessionId &&
       !this.isBusy &&
@@ -1625,10 +1625,6 @@ export class AcpSessionRuntime {
         this.launchRestore === undefined && !this.forkReplayRead && !connectionAbort.signal.aborted,
       ...(this.options.onProcessWarn === undefined ? {} : { onProcessWarn: this.options.onProcessWarn }),
       ...(this.options.enablePlanUpdates === true ? { enablePlanUpdates: true } : {}),
-      ...(this.options.enableClaudeDraftSubagents === true ? { enableClaudeDraftSubagents: true } : {}),
-      ...(this.options.onCapabilityDegraded === undefined
-        ? {}
-        : { onCapabilityDegraded: this.options.onCapabilityDegraded }),
       ...(fileSystemHandlers === undefined ? {} : { fileSystemHandlers }),
       ...(terminalHandlers === undefined ? {} : { terminalHandlers }),
       ...(this.options.onPermissionRequest === undefined
@@ -1820,9 +1816,6 @@ export class AcpSessionRuntime {
   }
 
   private applyUpdate(notification: AcpSessionNotification): void {
-    // Claude's negotiated child-session updates share this connection. They
-    // are forwarded to the external-subagent projector, but never own the
-    // parent's model, mode, usage or permission snapshots.
     if (notification.sessionId !== (this.sessionId ?? this.restoringSessionId)) return
     const update = notification.update
     const diagnosticsEnabled = this.options.diagnosticTrace?.enabled() === true
@@ -1992,7 +1985,6 @@ export class AcpSessionRuntime {
       onPermissionCheck: this.options.onPermissionCheck,
       lease: () => this.mcpLease,
       worktreeRefusal: (name, call) => this.worktreeRefusal(name, call),
-      agent: () => this.connection?.agentInfo,
       rememberFeedback: (feedback) => this.rememberFeedback(params.sessionId, feedback),
     })
   }

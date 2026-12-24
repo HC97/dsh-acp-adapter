@@ -41,11 +41,7 @@ export function accountUsageProvider(
   const env = config.env && typeof config.env === 'object' ? config.env : {}
   const runtime = effectiveRuntimeOf(id, config)
   const file = config.command.split(/[\\/]/).at(-1)?.toLowerCase()
-  if (
-    (runtime === undefined || runtime === 'codex') &&
-    /^codex-acp(?:\.(?:cmd|exe))?$/.test(file ?? '') &&
-    args.length === 0
-  ) {
+  if (runtime === 'codex' && /^codex-acp(?:\.(?:cmd|exe))?$/.test(file ?? '') && args.length === 0) {
     // The wrapper's ACP path applies these overrides; its 'cli app-server' path skips them.
     // The local subprocess provider inherits these non-secret-shaped keys; profile overrides win.
     const envValue = (name: string) => {

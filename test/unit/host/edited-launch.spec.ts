@@ -263,9 +263,7 @@ it.each(['dispatch-uncertain', 'dispatch-race', 'config-race', 'external-lock'])
         })
       f.edit()
       if (scenario === 'dispatch-uncertain') await beginDispatch()
-      const restoring = expect(f.send()).rejects.toThrow(
-        scenario === 'external-lock' ? 'Another Agent client has the original session open.' : undefined,
-      )
+      const restoring = expect(f.send()).rejects.toThrow()
       if (scenario === 'dispatch-race' || scenario === 'config-race') {
         await vi.waitFor(() => expect(f.rpc().some((r) => r.method === 'session/load')).toBe(true))
         if (scenario === 'dispatch-race') await beginDispatch()
@@ -279,7 +277,7 @@ it.each(['dispatch-uncertain', 'dispatch-race', 'config-race', 'external-lock'])
       if (scenario === 'external-lock') {
         expect(await f.sidecar.readRecoveryState(id)).toMatchObject({
           kind: 'reconnect-required',
-          detail: expect.stringContaining('session_locked'),
+          detail: expect.not.stringContaining('session_locked'),
         })
         f.release()
         await f.send()

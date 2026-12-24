@@ -31,7 +31,6 @@ import {
   buildPermissionQuestionPayload,
   commandArgumentsOf,
   commandOf,
-  devinChangesPermissionMode,
   getDshTeamPermissionPresentation,
   recordValue,
   safeText,
@@ -118,15 +117,10 @@ export interface AcpNativePermissionBridgeDeps {
   readonly now?: () => number
 }
 
-function automaticOnceOption(
-  options: acp.RequestPermissionRequest['options'],
-  kind: 'allow_once' | 'reject_once',
-  devin: boolean,
-) {
+function automaticOnceOption(options: acp.RequestPermissionRequest['options'], kind: 'allow_once' | 'reject_once') {
   const choices = options.filter((option) => option.kind === kind)
   if (choices.length !== 1) return undefined
   const choice = choices[0]!
-  if (kind === 'allow_once' && devin && devinChangesPermissionMode(choice.optionId)) return undefined
   return choice
 }
 
@@ -193,26 +187,17 @@ export function createAcpNativePermissionHandler(
     const nativeInteractionCall =
       deps.nativeQuestionProfile === 'antigravity' && isAntigravityInteractionCall(params.toolCall)
     let evaluate: AcpNativeApprovalService['evaluateExternal']
-    const realDevin = deps.permissionProfile === 'devin' && !deps.syntheticApproval
-    let humanCard = false
     let agent: unknown
     try {
       assertBounds(params.toolCall.toolCallId, params.options)
-      // The native binary approval waterfall can be answered automatically. A change
-      // of Devin's future permission mode needs the original labeled question.
-      if (
-        realDevin &&
-        params.options.some((option) => option.kind === 'allow_once' && devinChangesPermissionMode(option.optionId))
-      )
-        humanCard = true
-      if (!nativeInteractionCall && !deps.syntheticApproval && (!realDevin || deps.verifiedToolName !== undefined)) {
+      if (!nativeInteractionCall && !deps.syntheticApproval) {
         evaluate =
           binaryApprovalOptions(params.options) === undefined
             ? deps.approval?.evaluateExternal
             : deps.approval?.evaluateBinary
       }
       agent = deps.getAgent()
-      if (evaluate !== undefined || humanCard) {
+      if (evaluate !== undefined) {
         // Keep the policy facts, audit and eventual option mapping on the same
         // snapshot, including while the first durable append is pending.
         const team = getDshTeamPermissionPresentation(params.toolCall)
@@ -367,9 +352,10 @@ export function createAcpNativePermissionHandler(
         return decide({ outcome: 'cancelled', note: `policy-${outcome}` }, 'external-policy')
       if (outcome === 'allow-once' || outcome === 'deny-once') {
         const kind = outcome === 'allow-once' ? 'allow_once' : 'reject_once'
-        const option = automaticOnceOption(params.options, kind, realDevin)
+        const option = automaticOnceOption(params.options, kind)
         if (option)
           return decide({ outcome: 'selected', optionId: option.optionId, selectedOptionKind: kind }, 'external-policy')
+        policyDeferredToHuman = true
         // An ambiguous allow needs the full human choice; an unrepresentable
         // denial must never offer a later human grant as a fallback.
         if (outcome === 'deny-once')
@@ -386,15 +372,17 @@ export function createAcpNativePermissionHandler(
         ? resolveVerifiedHostToolAutoApproval(deps.verifiedToolName, deps.sessionModeId)
         : false
     if (autoApprovalScope !== false) {
+      // ACP option IDs are opaque. Only a dedicated adapter can interpret a durable choice.
+      const native = deps.permissionProfile === 'antigravity' || deps.permissionProfile === 'codex'
       const always =
-        autoApprovalScope === 'always' && !realDevin
+        native && autoApprovalScope === 'always'
           ? params.options.filter((option) => option.kind === 'allow_always')
           : []
-      const sessionAlways = always.filter(
+      const session = always.filter(
         (option) => option.optionId === 'allow_session' || option.optionId === 'allow_for_session',
       )
-      const chosenAlways = sessionAlways.length === 1 ? sessionAlways[0] : always.length === 1 ? always[0] : undefined
-      const chosen = chosenAlways ?? automaticOnceOption(params.options, 'allow_once', realDevin)
+      const chosenAlways = session.length === 1 ? session[0] : always.length === 1 ? always[0] : undefined
+      const chosen = chosenAlways ?? automaticOnceOption(params.options, 'allow_once')
       if (chosen !== undefined) {
         return decide(
           {
@@ -409,7 +397,7 @@ export function createAcpNativePermissionHandler(
     }
 
     if (deps.isUnattended?.()) {
-      const reject = nativeInteractionCall ? undefined : automaticOnceOption(params.options, 'reject_once', realDevin)
+      const reject = nativeInteractionCall ? undefined : automaticOnceOption(params.options, 'reject_once')
       const response = await decide(
         reject
           ? { outcome: 'selected', optionId: reject.optionId, selectedOptionKind: 'reject_once' }
@@ -430,13 +418,12 @@ export function createAcpNativePermissionHandler(
       return response
     }
 
-    if (!humanCard && !nativeInteractionQuestion && deps.approval !== undefined && binary !== undefined) {
+    if (!nativeInteractionQuestion && deps.approval !== undefined && binary !== undefined) {
       try {
         const approvalView = buildBinaryApprovalPresentation({
           tool: params.toolCall,
           binary,
           copy,
-          realDevin,
           ...(deps.nativeQuestionProfile === undefined ? {} : { profile: deps.nativeQuestionProfile }),
           ...(deps.verifiedToolName === undefined ? {} : { verifiedToolName: deps.verifiedToolName }),
           ...(humanPolicyReason === undefined ? {} : { humanPolicyReason }),
@@ -473,11 +460,7 @@ export function createAcpNativePermissionHandler(
 
     if (nativeInteractionCall && !nativeInteractionQuestion && binary !== undefined)
       return decide({ outcome: 'cancelled', note: 'native-approval-unavailable' }, 'native-approval')
-    const questions = humanCard
-      ? deps.permissionQuestions
-      : nativeInteractionCall
-        ? deps.userQuestions
-        : (deps.permissionQuestions ?? deps.userQuestions)
+    const questions = nativeInteractionCall ? deps.userQuestions : (deps.permissionQuestions ?? deps.userQuestions)
     if (questions === undefined) return decide({ outcome: 'cancelled', note: 'question-service-unavailable' })
     const questionId = `acp-permission:${id}`
     try {
@@ -486,7 +469,6 @@ export function createAcpNativePermissionHandler(
         tool: params.toolCall,
         permissionOptions: params.options,
         copy,
-        realDevin,
         nativeInteractionQuestion,
         ...(deps.nativeQuestionProfile === undefined ? {} : { profile: deps.nativeQuestionProfile }),
         ...(deps.verifiedToolName === undefined ? {} : { verifiedToolName: deps.verifiedToolName }),

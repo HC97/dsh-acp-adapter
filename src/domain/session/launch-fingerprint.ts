@@ -23,7 +23,7 @@
 import { createHash } from 'node:crypto'
 import { basename } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { isLocalDevinProfile, type AcpStubAgentConfig } from './agent-config.ts'
+import { effectiveRuntimeOf, isLocalDevinProfile, type AcpStubAgentConfig } from './agent-config.ts'
 import { windowsPathForComparison } from '../../contract/windows-path.ts'
 import { executableOverrideEnvFor } from '../../agents/compatibility.ts'
 import { ACP_NATIVE_XDG_ENV_KEYS } from '../policy/sandbox.ts'
@@ -65,7 +65,12 @@ export function profileLaunchIdentityHash(
   localExecution = true,
 ): string {
   const fingerprint = acpLaunchFingerprint({ profileId, config, env, localExecution })
-  return createHash('sha256').update(JSON.stringify(fingerprint)).digest('hex').slice(0, 16)
+  const runtime = effectiveRuntimeOf(profileId, config) ?? null
+  // Preserve existing saved receipts when the recorded and active identity agree.
+  return createHash('sha256')
+    .update(JSON.stringify(runtime === fingerprint.descriptorId ? fingerprint : [fingerprint, runtime]))
+    .digest('hex')
+    .slice(0, 16)
 }
 
 /**
@@ -148,7 +153,8 @@ export function acpLaunchFingerprint(input: AcpLaunchFingerprintInput): AcpLaunc
     const devin = runtime === 'devin' || isLocalDevinProfile(input.config)
     stateKeys.push('USERPROFILE', ...WINDOWS_DATA_KEYS.filter((key) => devin || Object.hasOwn(explicit, key)))
   }
-  const overrideEnv = executableOverrideEnvFor(runtime === 'kimi' ? undefined : runtime)
+  const overrideEnv =
+    runtime === 'claude' ? 'CLAUDE_CODE_EXECUTABLE' : executableOverrideEnvFor(runtime === 'kimi' ? undefined : runtime)
   // Credential/environment references are intentionally not modeled by the
   // adapter. Native Agent Access inherits the process snapshot; old bindings
   // may still carry the nullable field for migration compatibility.

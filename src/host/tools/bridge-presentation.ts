@@ -2,7 +2,6 @@ import type { Context } from '@deepseek-ai/cordis'
 import type * as acp from '@agentclientprotocol/sdk'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { antigravityPresentationTool, isAntigravityInteractionCall } from '../../agents/antigravity.ts'
-import { codeBuddyDeferredInput } from '../../agents/codebuddy.ts'
 import { codexConflictsWithTool } from '../../agents/codex.ts'
 import { isLikelyMcpToolCall, mcpDispatcherEnvelope, plainToolRecord, qualifiedMcpTool } from '../../agents/mcp-tool.ts'
 import type { AcpPermissionCheck } from '../../domain/policy/permission-check.ts'
@@ -92,12 +91,8 @@ export function createBridgeToolPresenter(options: BridgeToolPresenterOptions) {
     const previousName = prior?.resolvedTool
     const input = plainToolRecord(call.rawInput)
     const rawMeta = plainToolRecord(call._meta)
-    const allowMissingArguments = wireProfile !== 'codebuddy' && rawMeta?.is_mcp_tool_call === true
-    const envelope =
-      wireProfile !== 'devin'
-        ? mcpDispatcherEnvelope(call.rawInput, serverName, undefined, definitions, { allowMissingArguments })
-        : undefined
-    const deferred = wireProfile === 'codebuddy' ? codeBuddyDeferredInput(call, serverName, definitions) : undefined
+    const allowMissingArguments = wireProfile === 'codex' && rawMeta?.is_mcp_tool_call === true
+    const envelope = mcpDispatcherEnvelope(call.rawInput, serverName, undefined, definitions, { allowMissingArguments })
     const hasEmptyOrAbsentInput = call.rawInput == null || (input !== undefined && Object.keys(input).length === 0)
 
     const isRouterContinuation =
@@ -110,14 +105,7 @@ export function createBridgeToolPresenter(options: BridgeToolPresenterOptions) {
       hasEmptyOrAbsentInput &&
       !hasExplicitMetaConflict(call, serverName) &&
       !(rawMeta !== undefined && Object.hasOwn(rawMeta, 'mcp')) &&
-      !(wireProfile === 'codex' && codexConflictsWithTool(call, serverName, prior.resolvedTool)) &&
-      !(
-        wireProfile === 'codebuddy' &&
-        rawMeta !== undefined &&
-        Object.hasOwn(rawMeta, 'codebuddy.ai/toolName') &&
-        rawMeta['codebuddy.ai/toolName'] !== prior.outerRouterName &&
-        qualifiedMcpTool(serverName, rawMeta['codebuddy.ai/toolName'], definitions) !== prior.resolvedTool
-      )
+      !(wireProfile === 'codex' && codexConflictsWithTool(call, serverName, prior.resolvedTool))
 
     const reportedTool = isRouterContinuation
       ? undefined
@@ -175,9 +163,7 @@ export function createBridgeToolPresenter(options: BridgeToolPresenterOptions) {
     } else if (receipt !== undefined) {
       const { toolName, program } = receipt
       const isRouterCall =
-        prior?.isRouterEnvelope === true ||
-        (envelope !== undefined && !envelope.conflict && envelope.tool === toolName) ||
-        (deferred !== undefined && deferred.tool === toolName)
+        prior?.isRouterEnvelope === true || (envelope !== undefined && !envelope.conflict && envelope.tool === toolName)
       const outerRouterName =
         prior?.outerRouterName ??
         (isRouterCall &&
@@ -214,9 +200,6 @@ export function createBridgeToolPresenter(options: BridgeToolPresenterOptions) {
       )
     }
 
-    const acceptedDeferred =
-      deferred?.tool !== undefined && identity.source === 'codebuddy-deferred-input' && identity.tool === deferred.tool
-    const wrapperCall = deferred !== undefined && !isRouterContinuation
     const definition = identity.tool === undefined ? undefined : definitions.get(identity.tool)
 
     if (wireProfile === 'codex') {
@@ -257,7 +240,7 @@ export function createBridgeToolPresenter(options: BridgeToolPresenterOptions) {
       if (waitCallsWithOtherContent.has(call.toolCallId)) deferredWaitReceipts.revoke(call.toolCallId)
     }
 
-    let name = definition?.name ?? (wrapperCall ? undefined : previousName)
+    let name = definition?.name ?? (envelope && !isRouterContinuation ? undefined : previousName)
     if (name === undefined && wireProfile === 'antigravity') {
       const tool = antigravityPresentationTool(call, serverName, definitions)
       name = (tool !== undefined && definitions.has(tool) ? tool : undefined) ?? resolveNativePresentationTool(call)
@@ -276,9 +259,7 @@ export function createBridgeToolPresenter(options: BridgeToolPresenterOptions) {
     }
 
     const isRouterCall =
-      prior?.isRouterEnvelope === true ||
-      acceptedDeferred ||
-      (envelope !== undefined && !envelope.conflict && envelope.tool === name)
+      prior?.isRouterEnvelope === true || (envelope !== undefined && !envelope.conflict && envelope.tool === name)
     const outerRouterName =
       prior?.outerRouterName ??
       (isRouterCall &&
@@ -305,12 +286,7 @@ export function createBridgeToolPresenter(options: BridgeToolPresenterOptions) {
       envelope.tool === definition.name
         ? envelope
         : undefined
-    const unwrappedInput =
-      acceptedDeferred && deferred.params !== undefined
-        ? deferred.params
-        : acceptedEnvelope !== undefined
-          ? acceptedEnvelope.arguments
-          : call.rawInput
+    const unwrappedInput = acceptedEnvelope !== undefined ? acceptedEnvelope.arguments : call.rawInput
 
     const presentTeam = (result: acp.ToolCallUpdate): acp.ToolCallUpdate => {
       if (
@@ -337,9 +313,7 @@ export function createBridgeToolPresenter(options: BridgeToolPresenterOptions) {
     if (wireProfile !== 'antigravity') {
       return presentTeam({
         ...call,
-        ...((acceptedDeferred && deferred.params !== undefined) || acceptedEnvelope !== undefined
-          ? { rawInput: unwrappedInput }
-          : {}),
+        ...(acceptedEnvelope !== undefined ? { rawInput: unwrappedInput } : {}),
         title: name,
         name,
         ...(name === 'bash'

@@ -35,22 +35,11 @@ export function isInteractiveSupplement(name: string) {
   return builtins.get(name)?.[1] === 'interactive'
 }
 
-/**
- * External Agent permission mode wire IDs at or above the `Auto` / `agent` autonomous tier
- * (`auto` on Antigravity/CodeBuddy/Claude/Devin, `agent` & `agent-full-access` on Codex,
- * `dontAsk` & `bypassPermissions` on Claude, and Devin autonomous tiers).
- */
+// Only the supported ACP modes have verified automatic execution semantics.
 export const ACP_AUTO_APPROVE_HOST_SUPPLEMENT_MODES: ReadonlySet<string> = new Set([
   'auto',
   'agent',
   'agent-full-access',
-  'dontAsk',
-  'bypassPermissions',
-  'smart',
-  'autonomous',
-  'bypass',
-  'yolo',
-  'dangerous',
 ])
 
 export type VerifiedHostToolAutoApprovalScope = 'always' | 'once' | false

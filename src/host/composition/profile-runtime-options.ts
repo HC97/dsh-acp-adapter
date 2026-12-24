@@ -7,7 +7,6 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from './live-diagnostics.ts'
 import { LlmError, type ToolSchema } from '@deepseek-ai/dsh-llm'
 import { acpProbeConfigKey, effectiveRuntimeOf, retiredAgentReason } from '../../contract/agent-config.ts'
-import { sessionCompatibilityOptions } from '../../agents/compatibility.ts'
 import type { AcpStubAgentConfig } from '../../domain/session/agent-config.ts'
 import type { SessionLike } from '../../domain/session/current-step-admission.ts'
 import type { AcpLogFields } from '../../domain/observability/logging.ts'
@@ -22,7 +21,6 @@ import type { AcpMcpLease } from '../../runtime/session/mcp-lease.ts'
 import type { AcpSessionRuntime } from '../../runtime/session/session-runtime.ts'
 import { prepareAgentLaunch } from './agent-launch.ts'
 import { agyPreToolPolicy } from './agy-pre-tool-policy.ts'
-import { createCodeBuddyReviewRecorder } from './codebuddy-review.ts'
 import type { AcpProbeCacheEntry } from './llm-stub.ts'
 import type { AcpProfileRuntime } from './profile-runtime.ts'
 import { profilePermissionHandlers, type AcpNativeQuestionBinding } from './profile-permissions.ts'
@@ -57,7 +55,6 @@ export interface ProfileRuntimeOptionsHost {
   runtimeForSession(sessionId: string): AcpProfileRuntime | undefined
   sessionModeId(sessionId: string, runtime?: AcpProfileRuntime): string | undefined
   persistRuntimeSnapshot(sessionId: string, runtime: AcpProfileRuntime): Promise<void>
-  onCapabilityDegraded(message: string): void
 }
 
 export interface BuildProfileRuntimeOptionsParams {
@@ -120,13 +117,6 @@ export function buildProfileRuntimeOptions(
       /* best effort after external process */
     }
   }
-  const recordCodeBuddyReview =
-    sidecar &&
-    createCodeBuddyReviewRecorder(
-      profile,
-      (data) => sidecar.append(sessionId as never, { kind: 'permission', data }),
-      host.log,
-    )
   const diagnosticTrace = host.hostRoot?.get('acpLiveDiagnostics', false)
   return {
     profileId: host.profileId,
@@ -146,7 +136,6 @@ export function buildProfileRuntimeOptions(
     onPeerDisconnected: () => {
       host.controlsChanged?.(sessionId)
     },
-    ...sessionCompatibilityOptions(runtime, profile),
     ...(host.mcpKey === undefined
       ? {}
       : {
@@ -169,9 +158,6 @@ export function buildProfileRuntimeOptions(
               operation: 'session-process',
               result: 'warning',
             })
-          },
-          onCapabilityDegraded: (message: string): void => {
-            host.onCapabilityDegraded(message)
           },
         }),
     config: profile,
@@ -255,7 +241,6 @@ export function buildProfileRuntimeOptions(
         host.controlsChanged?.(sessionId)
       if (kind === 'config_option_update' || kind === 'current_mode_update' || kind === 'usage_update')
         void host.persistRuntimeSnapshot(sessionId, live)
-      recordCodeBuddyReview?.(live.agentInfo?.name, notification)
     },
   }
 }

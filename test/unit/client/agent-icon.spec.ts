@@ -8,13 +8,11 @@ function renderProfile(id: string, config: Parameters<typeof profileIcon>[1]) {
 }
 
 it('keeps the Agent identity across renames, runtime aliases and duplicate model names', () => {
-  for (const [id, key] of [
-    ['devin', 'devin'],
-    ['codex', 'codex-acp'],
-    ['claude', 'claude-acp'],
-    ['opencode-v2', 'opencode'],
-  ] as const)
-    expect(renderProfile(id, {}).props).toMatchObject({ 'data-acp-agent-icon': key, 'aria-hidden': true })
+  for (const id of ['codex', 'claude', 'opencode', 'devin'])
+    expect(renderProfile(id, {}).props).toMatchObject({ 'data-acp-agent-icon': 'custom', 'aria-hidden': true })
+  expect(renderProfile('opencode', { command: 'codex-acp' }).props).toMatchObject({
+    'data-acp-agent-icon': 'codex-acp',
+  })
   const profile = { runtime: 'antigravity' as const, name: 'Renamed', env: { TOKEN: 'private' }, command: 'private' }
   expect(renderProfile('work', profile).props).toMatchObject({
     'data-acp-agent-icon': 'antigravity-acp',
@@ -22,10 +20,7 @@ it('keeps the Agent identity across renames, runtime aliases and duplicate model
   })
   expect(JSON.stringify(profileIcon('work', profile))).not.toContain('private')
   expect(renderProfile('work', { catalogId: 'codebuddy-code' }).props).toMatchObject({
-    'data-acp-agent-icon': 'codebuddy-code',
-  })
-  expect(renderProfile('work', { catalogId: 'opencode' }).props).toMatchObject({
-    style: { backgroundColor: 'currentColor', mask: expect.stringContaining('data:image/svg+xml,') },
+    'data-acp-agent-icon': 'custom',
   })
 })
 
