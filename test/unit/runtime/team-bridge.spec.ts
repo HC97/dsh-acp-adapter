@@ -34,8 +34,6 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
 import { hostProgramCalls } from '../../../src/host/tools/program-call-receipts.ts'
 import { ToolExecutionScheduler } from '../../../src/host/tools/tool-execution-scheduler.ts'
 import { createFixtureToolBridge, createFixtureToolBridgeKey } from '../../support/fixture-tool-lease.ts'
-import { createAcpNativePermissionHandler } from '../../../src/domain/policy/permissions.ts'
-import type { AcpNativeUserQuestionService } from '../../../src/domain/policy/elicitation.ts'
 import { AcpClientConnection } from '../../../src/protocol/v1/connection.ts'
 import { createLiveDiagnosticTrace } from '../../../src/contract/live-diagnostic-trace.ts'
 import type { LiveDiagnosticEvent, LiveDiagnosticTrace } from '../../../src/contract/live-diagnostic-trace.ts'
@@ -113,7 +111,7 @@ it.each([undefined, 'devin'])(
       expect(text).not.toContain('explicit user request for a team')
       expect(text).not.toContain('Create teams only when explicitly requested')
     }
-    expect(fixture.lease.instructions).toContain('Agent names resolve within the caller’s subagent tree')
+    expect(fixture.lease.instructions).not.toContain('Agent names resolve within the caller’s subagent tree')
     const serverName = fixture.lease.servers[0]!.name
     expect(serverName).toBe('dsh_host')
     expect(fixture.lease.instructions).toContain(`Current DSH tools connection: MCP server ${serverName}`)
@@ -425,113 +423,7 @@ async function rawMcp(server: { url: string }, message: Record<string, unknown>,
   })
 }
 
-const livePermissionAgent = { id: 'live-agent' }
-
 describe('session-owned native Teams MCP bridge', () => {
-  it.each(['subagent', 'send_message'] as const)(
-    'keeps verified %s approval facts readable and its complete task in request details',
-    async (tool) => {
-      const seed = createFeedbackSession()
-      const session = restoreFeedbackSession(seed, seed.snapshotEvents(), { ...seed.header, cwd: '/workspace/shared' })
-      const { lease, permission, services } = await setup('devin', [], true, 'lead', true, session)
-      const cwd = { current: '/worktrees/feature' }
-      services.workingDirectory = { get: () => cwd.current }
-      lease.beginPrompt(new AbortController().signal)
-      const task = 'Inspect the parser and report every edge case.\n'.repeat(80)
-      const rawInput =
-        tool === 'subagent'
-          ? {
-              name: 'parser-reviewer',
-              description: 'Review parser',
-              prompt: task,
-              context: 'fresh',
-              model: 'explicit-model',
-              unknown_scope: { write: ['/private/target'] },
-              cwd: '/unrecognized-argument',
-            }
-          : { agent: 'lead', message: task, unknown_scope: { write: ['/private/target'] } }
-      const request = {
-        ...permission(tool),
-        toolCall: { ...permission(tool).toolCall, rawInput },
-        options: [
-          { optionId: 'once', kind: 'allow_once' as const, name: 'Allow once' },
-          { optionId: 'session', kind: 'allow_always' as const, name: 'Allow this tool for this session' },
-          { optionId: 'deny', kind: 'reject_once' as const, name: 'Reject' },
-        ],
-      }
-      const ask = vi.fn(async ({ questions }: Parameters<AcpNativeUserQuestionService['ask']>[0]) => {
-        const question = questions[0]!
-        return { answers: [{ id: question.id, selected: [question.options![1]!.label] }] }
-      })
-      const handler = createAcpNativePermissionHandler({ getAgent: () => livePermissionAgent, userQuestions: { ask } })
-      expect(await handler({ ...request, toolCall: lease.presentTool!(request.toolCall) })).toEqual({
-        outcome: { outcome: 'selected', optionId: 'session' },
-      })
-      expect(ask).toHaveBeenCalledOnce()
-      const question = ask.mock.calls[0]![0].questions[0]!
-      expect(question.question).not.toContain('Inspect the parser')
-      expect(question.question).toContain(tool === 'subagent' ? 'parser-reviewer' : 'lead')
-      expect(question.question).toContain('unknown_scope')
-      expect(question.question).toContain('/private/target')
-      if (tool === 'subagent') {
-        expect(question.question).not.toContain('Context: fresh')
-        expect(question.question).toContain('Model: explicit-model')
-        expect(question.question).toContain('Shared workspace: /worktrees/feature')
-        expect(question.question).not.toContain('/workspace/shared')
-        expect(question.question).toContain('/unrecognized-argument')
-        expect(question.question).not.toContain('Directory: /unrecognized-argument')
-        cwd.current = '/workspace/shared'
-        const chinese = createAcpNativePermissionHandler({
-          getAgent: () => livePermissionAgent,
-          locale: 'zh',
-          userQuestions: { ask },
-        })
-        await chinese({ ...request, toolCall: lease.presentTool!(request.toolCall) })
-        const returned = ask.mock.calls.at(-1)![0].questions[0]!
-        expect(returned.question).toContain('共享工作目录: /workspace/shared')
-        expect(returned.question).not.toContain('/worktrees/feature')
-      }
-      expect(question.detail).toContain(JSON.stringify(task).slice(1, -1))
-      expect(question.options!.map(({ label }) => label)).toEqual(request.options.map(({ name }) => name))
-      expect(request.toolCall.rawInput).toBe(rawInput)
-    },
-  )
-
-  it.each(['bare-name', 'other-server', 'cached-name', 'inactive-prompt', 'replaced-definition', 'without-teams'])(
-    'does not summarize task text from a %s identity',
-    async (identity) => {
-      const f = await setup('devin', identity === 'without-teams' ? ['subagent'] : [], identity !== 'without-teams')
-      const controller = new AbortController()
-      f.lease.beginPrompt(controller.signal)
-      const original = {
-        ...f.permission('subagent').toolCall,
-        rawInput: { name: 'worker', prompt: 'Complete task whose full text must stay visible', scope: '/restricted' },
-      }
-      let call = original
-      if (identity === 'bare-name')
-        call = {
-          ...original,
-          name: 'subagent',
-          _meta: { dshTeamPresentation: { tool: 'subagent' } },
-        } as typeof original
-      if (identity === 'other-server') call = { ...original, name: 'mcp__other__subagent' }
-      if (identity === 'cached-name') {
-        f.lease.presentTool!(original)
-        call = { ...original, name: null }
-      }
-      if (identity === 'inactive-prompt') controller.abort()
-      if (identity === 'replaced-definition') f.definitions.set('subagent', { ...f.definitions.get('subagent') })
-      const ask = vi.fn(async ({ questions }: Parameters<AcpNativeUserQuestionService['ask']>[0]) => ({
-        answers: [{ id: questions[0]!.id, selected: [questions[0]!.options![0]!.label] }],
-      }))
-      const handler = createAcpNativePermissionHandler({ getAgent: () => livePermissionAgent, userQuestions: { ask } })
-      await handler({ ...f.permission(), toolCall: f.lease.presentTool!(call) })
-      const question = ask.mock.calls[0]![0].questions[0]!
-      expect(question.question).toContain(original.rawInput.prompt)
-      expect(question.question).toContain('/restricted')
-    },
-  )
-
   it('keeps real ToolRuntime exclusive calls behind pending calls and ahead of later parallel calls', async () => {
     const dsh = new CordisContext()
     await dsh.plugin(MemorySessionDataService)
@@ -749,7 +641,7 @@ describe('session-owned native Teams MCP bridge', () => {
     cleanup.push(() => client.close())
     const onTurnConcluded = vi.fn()
     const prompt = new AbortController()
-    lease.beginPrompt(prompt.signal, undefined, undefined, onTurnConcluded)
+    lease.beginPrompt(prompt.signal, undefined, onTurnConcluded)
     const result = await client.callTool({ name: 'structured_output', arguments: { value: 'ok' } })
     expect(result.isError).not.toBe(true)
     expect(onTurnConcluded).toHaveBeenCalledOnce()
@@ -760,7 +652,7 @@ describe('session-owned native Teams MCP bridge', () => {
   it('preserves an explicit turn conclusion across later tool results after a yield', async () => {
     const { lease, agent, execute, client } = await setup()
     const onTurnConcluded = vi.fn()
-    lease.beginPrompt(new AbortController().signal, undefined, undefined, onTurnConcluded)
+    lease.beginPrompt(new AbortController().signal, undefined, onTurnConcluded)
     agent.inbox.nextStep.push(
       createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'pending' }] }),
     )
@@ -784,7 +676,7 @@ describe('session-owned native Teams MCP bridge', () => {
     cleanup.push(() => fixture.lease.close())
     const prompt = new AbortController()
     const onSuccessfulToolResult = vi.fn()
-    fixture.lease.beginPrompt(prompt.signal, undefined, undefined, undefined, undefined, onSuccessfulToolResult)
+    fixture.lease.beginPrompt(prompt.signal, undefined, undefined, undefined, onSuccessfulToolResult)
     fixture.execute.mockResolvedValueOnce({
       content: [{ type: 'text', text: 'successful result' }],
       isError: false,
@@ -810,7 +702,7 @@ describe('session-owned native Teams MCP bridge', () => {
     cleanup.push(() => fixture.lease.close())
     const prompt = new AbortController()
     const onSuccessfulToolResult = vi.fn()
-    fixture.lease.beginPrompt(prompt.signal, undefined, undefined, undefined, undefined, onSuccessfulToolResult)
+    fixture.lease.beginPrompt(prompt.signal, undefined, undefined, undefined, onSuccessfulToolResult)
     type ToolResult = Awaited<ReturnType<typeof fixture.execute>>
     let settle!: (result: ToolResult) => void
     fixture.execute.mockImplementationOnce(
@@ -1521,103 +1413,6 @@ describe('session-owned native Teams MCP bridge', () => {
     })
     expect(replacement.inject).not.toHaveBeenCalled()
     expect(fixture.lease.hasRetainedFeedback?.()).toBe(true)
-  })
-
-  it.each([{ kind: 'team-message' }, { kind: 'agent-message', form: 'relay', senderSessionId: 'teammate' }])(
-    'defers wait_agent before Host execution when a peer message is queued (%j)',
-    async (source) => {
-      const events: LiveDiagnosticEvent[] = []
-      const diagnosticTrace = createLiveDiagnosticTrace()
-      const remove = diagnosticTrace.install(
-        Object.assign(
-          (event: LiveDiagnosticEvent) => {
-            events.push(event)
-          },
-          {
-            id: () => `h:${'a'.repeat(24)}`,
-            fingerprint: () => ({ hmac: `h:${'b'.repeat(24)}`, bytes: 0, complete: true }),
-          },
-        ),
-      )
-      diagnosticRemovers.push(remove)
-      const { lease, client, execute, agent } = await setup(
-        undefined,
-        [],
-        true,
-        'lead',
-        false,
-        undefined,
-        diagnosticTrace,
-      )
-      lease.beginPrompt(new AbortController().signal)
-      const queuedReply = createUserMessage({
-        source: source as never,
-        content: [{ type: 'text', text: 'PRIVATE_QUEUED_TEAM_REPLY' }],
-      })
-      agent.inbox.nextStep.push(queuedReply)
-
-      const result = await client.callTool({ name: 'wait_agent', arguments: { timeout_ms: 60_000 } })
-      const returnedText = result.content.map((item) => ('text' in item ? item.text : '')).join('\n')
-
-      expect(result.isError).toBe(true)
-      expect(returnedText).toContain('A Team message is already queued for this caller')
-      expect(returnedText).toContain('DSH did not execute wait_agent')
-      expect(returnedText).toContain('End this ACP response now')
-      expect(returnedText).not.toContain('no-active-peer')
-      expect(returnedText).not.toContain('PRIVATE_QUEUED_TEAM_REPLY')
-      expect(execute).not.toHaveBeenCalled()
-      expect(agent.inbox.nextStep).toEqual([queuedReply])
-      expect(
-        events.filter((event) => event.type === 'host-execute/start' || event.type === 'host-execute/settled'),
-      ).toEqual([])
-      expect(events.map((event) => event.type)).not.toContain('team-message/receipt')
-      expect(events.find((event) => event.type === 'mcp-handler/returned')).toMatchObject({
-        type: 'mcp-handler/returned',
-        tool: 'wait_agent',
-        resultStatus: 'error',
-        handlerIsError: true,
-        inboxSnapshotStage: 'before-host-call',
-        nextStepTeamMessageCount: 1,
-      })
-      expect(events.find((event) => event.type === 'mcp-handler/returned')).not.toHaveProperty('hostCallId')
-      agent.inbox.nextStep.splice(0)
-      const calls = await Promise.all([
-        client.callTool({ name: 'list_agents', arguments: {} }),
-        client.callTool({ name: 'team_task_list', arguments: {} }),
-      ])
-      expect(calls.map((call) => call.isError)).toEqual([false, false])
-      expect(calls.filter((call) => JSON.stringify(call).includes('Continue any unfinished work'))).toHaveLength(1)
-    },
-  )
-
-  it.each([
-    { kind: 'agent-message', form: 'notice', senderSessionId: 'teammate' },
-    { kind: 'agent-message', form: 'relay' },
-    { kind: 'agent-message', form: 'relay', senderSessionId: '' },
-    { kind: 'subagent-settled', form: 'notice', senderSessionId: 'teammate' },
-  ])('does not treat unrelated or incomplete Agent sources as pending peer messages (%j)', async (source) => {
-    const { lease, client, execute, agent } = await setup()
-    lease.beginPrompt(new AbortController().signal)
-    agent.inbox.nextStep.push(
-      createUserMessage({
-        source: source as never,
-        content: [{ type: 'text', text: 'not a peer relay' }],
-      }),
-    )
-    const result = await client.callTool({ name: 'wait_agent', arguments: { timeout_ms: 1 } })
-    expect(result.isError).not.toBe(true)
-    expect(execute).toHaveBeenCalledTimes(1)
-  })
-
-  it('executes wait_agent normally when no Team message is queued', async () => {
-    const { lease, client, execute } = await setup()
-    lease.beginPrompt(new AbortController().signal)
-
-    const result = await client.callTool({ name: 'wait_agent', arguments: { timeout_ms: 1 } })
-
-    expect(result.isError).not.toBe(true)
-    expect(execute).toHaveBeenCalledTimes(1)
-    expect(execute.mock.calls[0]?.[0]).toMatchObject({ name: 'wait_agent' })
   })
 
   it('accepts the legacy initialize revision over Node Streamable HTTP', async () => {
@@ -2362,73 +2157,6 @@ describe('session-owned native Teams MCP bridge', () => {
     expect((await client.callTool({ name })).isError).not.toBe(true)
   })
 
-  it('correlates actual Codex deferred replies without executing wait or consuming queued messages', async () => {
-    const { lease, client, execute, agent, server } = await setup('codex')
-    const controller = new AbortController()
-    lease.beginPrompt(controller.signal)
-    const reply = createUserMessage({
-      source: { kind: 'agent-message', form: 'relay', senderSessionId: 'member' } as never,
-      content: [{ type: 'text', text: 'private queued reply' }],
-    })
-    agent.inbox.nextStep.push(reply)
-    const result = await client.callTool({ name: 'wait_agent', arguments: { timeout_ms: 1 } })
-    expect(result.isError).toBe(true)
-    expect(result._meta?.['zaimokuza.dsh/acp-control']).toEqual(expect.any(String))
-    const rawOutput = { result: { ...result, structuredContent: null }, error: null }
-    const call = {
-      toolCallId: 'deferred',
-      status: 'failed' as const,
-      _meta: { is_mcp_tool_call: true },
-      rawInput: { server: server.name, tool: 'wait_agent', arguments: { timeout_ms: 1 } },
-      rawOutput,
-    }
-    // Output alone, bare names, and foreign servers never establish ownership.
-    lease.presentTool!({ toolCallId: 'bare', name: 'wait_agent', rawOutput })
-    lease.presentTool!({ ...call, toolCallId: 'foreign', rawInput: { ...call.rawInput, server: 'foreign' } })
-    expect(lease.toolControlOutcome?.('bare')).toBeUndefined()
-    expect(lease.toolControlOutcome?.('foreign')).toBeUndefined()
-    const presented = lease.presentTool!(call)
-    expect(presented.status).toBe('failed')
-    expect(presented.rawOutput).toEqual(rawOutput)
-    expect(lease.toolControlOutcome?.('deferred')).toMatchObject({
-      dshSessionId: 'lead',
-      executed: false,
-      toolCallId: 'deferred',
-    })
-    lease.presentTool!({ ...call, toolCallId: 'replay' })
-    expect(lease.toolControlOutcome?.('replay')).toBeUndefined()
-    // A repeated sparse ACP update retains ownership but changed failure output revokes it.
-    lease.presentTool!({ toolCallId: 'deferred', rawOutput })
-    expect(lease.toolControlOutcome?.('deferred')).toBeDefined()
-    lease.presentTool!({
-      toolCallId: 'deferred',
-      content: [{ type: 'content', content: { type: 'text', text: 'Actual new failure detail' } }],
-    })
-    expect(lease.toolControlOutcome?.('deferred')).toBeUndefined()
-    lease.presentTool!({ toolCallId: 'deferred', rawOutput })
-    expect(lease.toolControlOutcome?.('deferred')).toBeUndefined()
-    lease.presentTool!({ ...call, content: [] })
-    expect(lease.toolControlOutcome?.('deferred')).toBeDefined()
-    lease.presentTool!({ toolCallId: 'deferred', rawInput: { server: 'foreign', tool: 'wait_agent' }, rawOutput })
-    expect(lease.toolControlOutcome?.('deferred')).toBeUndefined()
-    lease.presentTool!(call)
-    expect(lease.toolControlOutcome?.('deferred')).toBeDefined()
-    lease.presentTool!({ toolCallId: 'deferred', rawOutput: { error: 'real failure' } })
-    expect(lease.toolControlOutcome?.('deferred')).toBeUndefined()
-    lease.presentTool!(call)
-    expect(lease.toolControlOutcome?.('deferred')).toBeDefined()
-    lease.presentTool!({ ...call, rawInput: { ...call.rawInput, server: 'foreign' } })
-    expect(lease.toolControlOutcome?.('deferred')).toBeUndefined()
-    lease.presentTool!(call)
-    controller.abort()
-    expect(lease.toolControlOutcome?.('deferred')).toBeUndefined()
-    lease.endPrompt()
-    lease.beginPrompt(new AbortController().signal)
-    lease.presentTool!(call)
-    expect(lease.toolControlOutcome?.('deferred')).toBeUndefined()
-    expect(execute).not.toHaveBeenCalled()
-    expect(agent.inbox.nextStep).toEqual([reply])
-  })
   it('recognizes live bridge identities without granting permission from names or titles', async () => {
     const { lease, server, name, permission } = await setup()
     expect((await lease.inspectPermission!(permission(name))).response).toBeUndefined()
@@ -2539,64 +2267,6 @@ describe('session-owned native Teams MCP bridge', () => {
         agent,
       }),
     )
-  })
-  it('reports only a successful nonempty teammate message to its own lead during the same prompt', async () => {
-    const { lease, client, execute } = await setup('devin', [], true, 'teammate')
-    const report = vi.fn()
-    lease.beginPrompt(new AbortController().signal, report)
-    await client.callTool({ name: 'send_message', arguments: { agent: 'lead', message: 'Done' } })
-    expect(report).toHaveBeenCalledTimes(1)
-    await client.callTool({ name: 'send_message', arguments: { agent: 'peer', message: 'Done' } })
-    await client.callTool({ name: 'send_message', arguments: { agent: 'lead', message: '   ' } })
-    execute.mockResolvedValueOnce({ content: [{ type: 'text', text: 'failed' }], isError: true })
-    await client.callTool({ name: 'send_message', arguments: { agent: 'lead', message: 'Not queued' } })
-    expect(report).toHaveBeenCalledTimes(1)
-
-    const lead = await setup('devin')
-    const leadReport = vi.fn()
-    lead.lease.beginPrompt(new AbortController().signal, leadReport)
-    await lead.client.callTool({ name: 'send_message', arguments: { agent: 'lead', message: 'Done' } })
-    expect(leadReport).not.toHaveBeenCalled()
-
-    const changing = await setup('devin', [], true, 'teammate')
-    const changingReport = vi.fn()
-    changing.lease.beginPrompt(new AbortController().signal, changingReport)
-    changing.execute.mockImplementationOnce(async () => {
-      changing.membership.current.role = 'lead'
-      return { content: [{ type: 'text', text: 'queued' }], isError: false }
-    })
-    await changing.client.callTool({ name: 'send_message', arguments: { agent: 'lead', message: 'Done' } })
-    expect(changingReport).not.toHaveBeenCalled()
-
-    let release!: (result: { content: Array<{ type: 'text'; text: string }>; isError: boolean }) => void
-    let started!: () => void
-    const executionStarted = new Promise<void>((resolve) => {
-      started = resolve
-    })
-    execute.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          release = resolve
-          started()
-        }),
-    )
-    const prompt = new AbortController()
-    const oldPromptReport = vi.fn()
-    lease.endPrompt()
-    lease.beginPrompt(prompt.signal, oldPromptReport)
-    const late = client.callTool({ name: 'send_message', arguments: { agent: 'lead', message: 'Late completion' } })
-    await executionStarted
-    lease.endPrompt()
-    const nextReport = vi.fn()
-    expect(() => lease.beginPrompt(prompt.signal, nextReport)).toThrowError(
-      expect.objectContaining({ code: 'ACP_HOST_GENERATION_STILL_ACTIVE' }),
-    )
-    release({ content: [{ type: 'text', text: 'queued' }], isError: false })
-    await late.catch(() => undefined)
-    await lease.drainPrompt?.()
-    lease.beginPrompt(prompt.signal, nextReport)
-    expect(oldPromptReport).not.toHaveBeenCalled()
-    expect(nextReport).not.toHaveBeenCalled()
   })
   it('withholds policy provenance when a qualified Codex name conflicts with its MCP envelope', async () => {
     const { lease, permission, server } = await setup('codex', ['present'])

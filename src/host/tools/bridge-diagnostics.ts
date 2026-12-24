@@ -1,25 +1,6 @@
-import type {
-  LiveDiagnosticErrorKind,
-  LiveDiagnosticTool,
-  LiveDiagnosticTrace,
-} from '../../contract/live-diagnostic-trace.ts'
+import type { LiveDiagnosticErrorKind, LiveDiagnosticTrace } from '../../contract/live-diagnostic-trace.ts'
 import type { bridgeDefinitions } from './bridge-catalog.ts'
 
-export const TEAM_TOOLS = [
-  'subagent',
-  'subagent_fork',
-  'subagent_oar',
-  'send_message',
-  'list_agents',
-  'wait_agent',
-  'interrupt_agent',
-  'team_task_create',
-  'team_task_list',
-  'team_task_get',
-  'team_task_update',
-] as const
-
-const diagnosticTools = new Set<string>(TEAM_TOOLS)
 const diagnosticErrorKinds = new Set<LiveDiagnosticErrorKind>([
   'ACP_PROTOCOL_ERROR',
   'ACP_RESOURCE_EXHAUSTED',
@@ -35,10 +16,6 @@ const diagnosticErrorKinds = new Set<LiveDiagnosticErrorKind>([
   'INVALID_ARGS',
   'TOOL_TIMEOUT',
 ])
-
-export function diagnosticTool(name: string): LiveDiagnosticTool {
-  return diagnosticTools.has(name) ? (name as LiveDiagnosticTool) : 'other'
-}
 
 export function diagnosticErrorKind(
   error: unknown,

@@ -47,10 +47,5 @@ export function installDelegationPolicy(ctx: Context, ownsProvider: (provider: s
         if (activePrompts.get(agent) === receive) activePrompts.delete(agent)
       }
     },
-    async reportBlockedToLead(agent: Agent, text: string, signal: AbortSignal) {
-      const tree = captureSubagentTree(ctx, agent)
-      if (signal.aborted || !tree || tree.root === agent || !localSubagentIdentity(ctx, agent)) return
-      await ctx.get('subagents', false)?.sendMessage(agent, tree.root.id, [{ type: 'text', text }], { signal })
-    },
   }
 }

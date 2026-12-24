@@ -112,7 +112,7 @@ async function fixture(
           if (options.afterFork === 'change-cwd') cwd = original
           return { sessionId: id }
         },
-        prompt: async (_content, onUpdate, signal, _report, _concluded, _success, promptOptions) => {
+        prompt: async (_content, onUpdate, signal, _concluded, _success, promptOptions) => {
           calls.push({ kind: 'prompt', cwd: launch.cwd })
           if (ordinal > 1) {
             onUpdate({

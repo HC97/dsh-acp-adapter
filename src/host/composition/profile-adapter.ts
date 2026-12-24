@@ -2988,8 +2988,6 @@ export class AcpProfileAdapter extends LlmAdapter {
           stopWatchingInput = watchInput()
           return true
         }
-        // This callback is host-owned evidence from a completed native send_message.
-        // Steering a newly admitted request disables the evidence for this prompt.
         // Some CLIs clear their connection state as soon as the process exits.
         const originalBinding = self.runtimeBindings.get(runtime)
         const canRestoreOriginal =
@@ -3013,11 +3011,6 @@ export class AcpProfileAdapter extends LlmAdapter {
           prompt,
           activities.onUpdate,
           promptSignal,
-          () => {
-            if (evidence.original) {
-              evidence.teammateReportConfirmed = true
-            }
-          },
           () => {
             if (evidence.original) {
               evidence.turnConclusionConfirmed = true
@@ -3218,15 +3211,6 @@ export class AcpProfileAdapter extends LlmAdapter {
               !promptSignal.aborted
             ) {
               reply.text((delivery.visible ? '\n\n' : '') + delegationBlock)
-              if (evidence.teammateReportConfirmed) {
-                try {
-                  await blockedMember?.reportBlockedToLead?.(delegationBlock, promptSignal)
-                } catch {
-                  self.log?.('dsh-acp could not deliver the delegated approval notice to the Lead', {
-                    operation: 'permission',
-                  })
-                }
-              }
             }
             const finalReason = profileTurnOutcome({
               stopReason: response.stopReason,
@@ -3235,13 +3219,11 @@ export class AcpProfileAdapter extends LlmAdapter {
               responseLocale,
               visibleContentEmitted: delivery.visible,
               interruptedForInput,
-              teammateReportConfirmed: evidence.teammateReportConfirmed,
               turnConclusionConfirmed: evidence.turnConclusionConfirmed,
               successfulToolResultConfirmed: evidence.successfulToolResultConfirmed,
               hasIm,
               session,
               currentAnchor: evidence.currentAnchor,
-              sessionKey,
               activities,
               delegationBlock,
               promptSignal,

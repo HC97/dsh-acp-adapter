@@ -25,7 +25,7 @@ import type * as acp from '@agentclientprotocol/sdk'
 interface TurnActivityHost {
   sessionId: string
   profileId: string
-  runtime: Pick<AcpProfileRuntime, 'acpSessionId' | 'agentInfo' | 'configOptions' | 'toolControlOutcome'>
+  runtime: Pick<AcpProfileRuntime, 'acpSessionId' | 'agentInfo' | 'configOptions'>
   storage: Pick<AcpSidecar, 'upsertActivity' | 'applyPlanActivity' | 'applySessionActivity'>
   terminalOutcomes: HostTerminalOutcomes | undefined
   managedTurn: ManagedModelTurnObservation | undefined
@@ -250,7 +250,6 @@ export function turnActivities(host: TurnActivityHost) {
       notification,
       `${String(notification.sessionId)}:${String(activityFallbackSeq + 1)}`,
       toolCall,
-      isToolUpdate ? runtime.toolControlOutcome?.(toolId) : undefined,
     )
     if (toolCall !== undefined) {
       // Child ids include the content slot and kind. Replacing its kind or

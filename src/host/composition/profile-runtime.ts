@@ -1,6 +1,5 @@
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { AcpHistoryForkPoint } from '../../contract/fork-point.ts'
-import type { AcpHostToolControlOutcome } from '../../contract/tool-control-outcome.ts'
 import type { AcpBindingData } from '../../persistence/sidecar.ts'
 import type { AcpSessionNotification } from '../../protocol/v1/types.ts'
 import type {
@@ -71,7 +70,6 @@ export interface AcpProfileRuntime {
   readonly isBusy?: boolean
   readonly diagnosticWaitStage?: AcpSessionRuntime['diagnosticWaitStage']
   hasPendingHostCalls?(): boolean
-  toolControlOutcome?(toolCallId: string): AcpHostToolControlOutcome | undefined
   hasUncommittedHostFeedback?(): boolean
   hasRetainedHostFeedback?(): boolean
   waitForHostCallsSettled?(): Promise<void>
@@ -96,7 +94,6 @@ export interface AcpProfileRuntime {
     content: acp.ContentBlock[],
     onUpdate: (notification: AcpSessionNotification) => void,
     signal?: AbortSignal,
-    onTeamReport?: () => void,
     onTurnConcluded?: () => void,
     onSuccessfulToolResult?: () => void,
     options?: AcpPromptOptions,

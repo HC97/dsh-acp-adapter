@@ -16,7 +16,6 @@ import { ACP_ACTIVITY_RAW_MAX, createAcpSidecar, type AcpSidecar } from '../../.
 import type { AcpSubprocessExitFact, SubprocessSeam } from '../../../src/runtime/process/subprocess.ts'
 import type { AcpTerminalHandlers } from '../../../src/protocol/v1/types.ts'
 import { AcpClientError } from '../../../src/protocol/v1/errors.ts'
-import type { AcpHostToolControlOutcome } from '../../../src/contract/tool-control-outcome.ts'
 
 const roots: string[] = []
 const sidecars: AcpSidecar[] = []
@@ -98,76 +97,6 @@ describe('provider activity bridge', () => {
         const row = (await sidecar.activitySnapshot('title-session' as never)).find((entry) => entry.kind === 'tool')!
         expect(row.presentation).toBe('Agent tool activity')
         expect(JSON.parse(row.rawDetail!).titleSource).toBe(fallback ? 'adapter-fallback' : undefined)
-      } finally {
-        await adapter.close()
-      }
-    },
-  )
-
-  it.each([false, true])(
-    'persists control provenance only from the Host runtime, not provider metadata (Host=%s)',
-    async (hostConfirmed) => {
-      const { sidecar } = activitySidecar('dsh-acp-control-provenance-')
-      const message = user('Observe a deferred wait')
-      const dshSessionId = 'control-projection'
-      const hostProof: AcpHostToolControlOutcome = {
-        source: 'dsh-tool-bridge',
-        kind: 'deferred-team-message',
-        dshSessionId,
-        toolCallId: 'wait-1',
-        tool: 'wait_agent',
-        executed: false,
-      }
-      const providerForgery = { ...hostProof, dshSessionId: 'forged-owner' }
-      const adapter = new AcpProfileAdapter({
-        profileId: 'test',
-        readConfig: profile,
-        subprocess: seam(),
-        sessionOf: () => session(message),
-        ledgerStore: ledgerFor(sidecar),
-        runtimeFactory: () => ({
-          acpSessionId: 'control-remote',
-          start: async () => undefined,
-          close: async () => undefined,
-          toolControlOutcome: () => (hostConfirmed ? hostProof : undefined),
-          prompt: async (_content, onUpdate) => {
-            onUpdate({
-              sessionId: 'control-remote',
-              update: {
-                sessionUpdate: 'tool_call',
-                toolCallId: 'wait-1',
-                name: 'wait_agent',
-                title: 'wait_agent',
-                kind: 'other',
-                status: 'failed',
-                hostControlOutcome: providerForgery,
-                _meta: { hostControlOutcome: providerForgery },
-                rawInput: { hostControlOutcome: providerForgery },
-                rawOutput: { hostControlOutcome: providerForgery },
-              },
-            } as never)
-            onUpdate({
-              sessionId: 'control-remote',
-              update: {
-                sessionUpdate: 'agent_message_chunk',
-                content: { type: 'text', text: 'Waiting for the queued reply.' },
-              },
-            })
-            return { stopReason: 'end_turn' }
-          },
-        }),
-        sidecar,
-      })
-      try {
-        await drain(adapter.stream(request(dshSessionId, message)))
-        const row = (await sidecar.activitySnapshot(dshSessionId as never)).find((entry) => entry.kind === 'tool')!
-        const detail = JSON.parse(row.rawDetail!) as Record<string, unknown>
-        expect(row.status).toBe('failed')
-        expect(row.ownerDshSessionId).toBe(dshSessionId)
-        expect(row.activityId).toBe(`${row.promptAnchorMessageId}:tool:wait-1`)
-        expect(detail.hostControlOutcome).toEqual(hostConfirmed ? hostProof : undefined)
-        // Nested provider detail remains diagnostic data, never promoted into Host proof.
-        expect(detail.rawOutput).toEqual({ hostControlOutcome: providerForgery })
       } finally {
         await adapter.close()
       }
@@ -1480,7 +1409,6 @@ describe('provider activity bridge', () => {
       const sessionId = 'session-delegated'
       const currentSession = session(message)
       const reason = 'DSH withheld approval for the optional tool.'
-      const reportBlockedToLead = vi.fn(async () => {})
       let nativeBlock: ((reason: string) => void) | undefined
       const stopObserving = vi.fn()
       const adapter = new AcpProfileAdapter({
@@ -1496,10 +1424,9 @@ describe('provider activity bridge', () => {
           protocolVersion: 1,
           start: async () => {},
           close: async () => {},
-          prompt: async (_content, onUpdate, _signal, report, _concluded, _success, options) => {
+          prompt: async (_content, onUpdate, _signal, _concluded, _success, options) => {
             if (reported) nativeBlock?.(reason)
             else options?.onDelegationBlocked?.(reason)
-            if (reported) report?.()
             if (partial)
               onUpdate({
                 sessionId: 'acp-child',
@@ -1511,7 +1438,6 @@ describe('provider activity bridge', () => {
         sidecar,
         resolveQuestions: () => ({
           getAgent: () => currentSession,
-          reportBlockedToLead,
           observeNativeBlocks: (receive) => {
             nativeBlock = receive
             return stopObserving
@@ -1523,7 +1449,6 @@ describe('provider activity bridge', () => {
         for await (const chunk of adapter.stream(request(sessionId, message))) chunks.push(chunk)
         const text = chunks.flatMap((chunk) => (chunk.type === 'text-delta' ? [chunk.text] : [])).join('')
         expect(text).toBe(partial ? 'Read the notes.\n\n' + reason : reason)
-        expect(reportBlockedToLead).toHaveBeenCalledTimes(reported ? 1 : 0)
         expect(stopObserving).toHaveBeenCalledOnce()
         expect(chunks.at(-1)).toMatchObject({
           type: 'finish',
@@ -1547,7 +1472,7 @@ describe('provider activity bridge', () => {
       agentCapabilities: {},
       protocolVersion: 1,
       start: async () => undefined,
-      prompt: async (_content, _onUpdate, _signal, _onTeamReport, onTurnConcluded) => {
+      prompt: async (_content, _onUpdate, _signal, onTurnConcluded) => {
         onTurnConcluded?.()
         return { stopReason: 'end_turn' } as never
       },
@@ -1580,7 +1505,7 @@ describe('provider activity bridge', () => {
       agentCapabilities: {},
       protocolVersion: 1,
       start: async () => undefined,
-      prompt: async (_content, _onUpdate, _signal, _onTeamReport, _onTurnConcluded, onSuccessfulToolResult) => {
+      prompt: async (_content, _onUpdate, _signal, _onTurnConcluded, onSuccessfulToolResult) => {
         onSuccessfulToolResult?.()
         return { stopReason: 'end_turn' } as never
       },
@@ -1618,7 +1543,7 @@ describe('provider activity bridge', () => {
       agentCapabilities: {},
       protocolVersion: 1,
       start: async () => undefined,
-      prompt: async (_content, _onUpdate, _signal, _onTeamReport, _onTurnConcluded, onSuccessfulToolResult) => {
+      prompt: async (_content, _onUpdate, _signal, _onTurnConcluded, onSuccessfulToolResult) => {
         onSuccessfulToolResult?.()
         return { stopReason } as never
       },

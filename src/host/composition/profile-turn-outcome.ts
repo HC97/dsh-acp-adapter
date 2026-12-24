@@ -1,5 +1,4 @@
 import type { FinishReason } from '@deepseek-ai/dsh-llm'
-import { activityHostToolControlOutcome } from '../../contract/tool-control-outcome.ts'
 import type { SessionLike } from '../../domain/session/current-step-admission.ts'
 import type { turnActivities } from './turn-activities.ts'
 
@@ -37,13 +36,11 @@ export function profileTurnOutcome({
   responseLocale,
   visibleContentEmitted,
   interruptedForInput,
-  teammateReportConfirmed,
   turnConclusionConfirmed,
   successfulToolResultConfirmed,
   hasIm,
   session,
   currentAnchor,
-  sessionKey,
   activities,
   delegationBlock,
   promptSignal,
@@ -53,14 +50,12 @@ export function profileTurnOutcome({
   readonly responseLocale: string | undefined
   readonly visibleContentEmitted: boolean
   readonly interruptedForInput: boolean
-  readonly teammateReportConfirmed: boolean
   readonly turnConclusionConfirmed: boolean
   readonly successfulToolResultConfirmed: boolean
   readonly hasIm: boolean
   readonly session: SessionLike | undefined
   readonly currentAnchor: string
-  readonly sessionKey: string
-  readonly activities: Pick<ReturnType<typeof turnActivities>, 'current' | 'ownerOf' | 'hasVisiblePlan'>
+  readonly activities: Pick<ReturnType<typeof turnActivities>, 'current' | 'hasVisiblePlan'>
   readonly delegationBlock: string | undefined
   readonly promptSignal: AbortSignal
   readonly signal: AbortSignal | undefined
@@ -75,30 +70,13 @@ export function profileTurnOutcome({
     stopReason === 'end_turn' &&
     !promptSignal.aborted &&
     signal?.aborted !== true &&
-    (teammateReportConfirmed || turnConclusionConfirmed || successfulToolResultConfirmed)
+    (turnConclusionConfirmed || successfulToolResultConfirmed)
   // A failed tool explains an empty reply, but cannot turn it into a
   // successful answer or prove that a permission rule caused it.
   // Use current typed activity state, never words in vendor output.
-  const failedTools = [...activities.current()].filter((activity) => {
-    if (activity.kind !== 'tool' || activity.status !== 'failed') return false
-    const anchor = activities.ownerOf(activity.activityId)
-    if (anchor === undefined || activity.rawDetail === undefined) return true
-    try {
-      // A Host-proven deferred wait is a control reply, not a tool
-      // failure. It still cannot satisfy the visible-answer guard.
-      return (
-        activityHostToolControlOutcome(JSON.parse(activity.rawDetail), {
-          ownerDshSessionId: sessionKey,
-          promptAnchorMessageId: anchor,
-          activityId: `${anchor}:${activity.activityId}`,
-          status: activity.status,
-        }) === undefined
-      )
-    } catch {
-      return true
-    }
-  })
-  const hasFailedTool = failedTools.length > 0
+  const hasFailedTool = [...activities.current()].some(
+    (activity) => activity.kind === 'tool' && activity.status === 'failed',
+  )
   const hasDeliveredPlan =
     stopReason === 'end_turn' &&
     !hasIm &&

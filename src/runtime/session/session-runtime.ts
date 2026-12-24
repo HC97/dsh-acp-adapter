@@ -486,9 +486,6 @@ export class AcpSessionRuntime {
     if (id && !this.connectionAbort?.signal.aborted) return this.connection?.diagnosticWaitStage(id)
     return undefined
   }
-  toolControlOutcome(toolCallId: string) {
-    return this.mcpLease?.toolControlOutcome?.(toolCallId)
-  }
   private setHostSettlementPending(pending: boolean): void {
     if (this.hostSettlementPendingValue === pending) return
     this.hostSettlementPendingValue = pending
@@ -932,7 +929,6 @@ export class AcpSessionRuntime {
     content: acp.ContentBlock[],
     onUpdate: (notification: AcpSessionNotification) => void,
     signal?: AbortSignal,
-    onTeamReport?: () => void,
     onTurnConcluded?: () => void,
     onSuccessfulToolResult?: () => void,
     promptOptions: AcpPromptOptions = {},
@@ -987,7 +983,6 @@ export class AcpSessionRuntime {
           : undefined
       this.mcpLease?.beginPrompt(
         this.permissionSignal() ?? promptAbort.signal,
-        onTeamReport,
         promptOrdinal,
         onTurnConcluded,
         // Natural prompt completion aborts setup/permission work but must not

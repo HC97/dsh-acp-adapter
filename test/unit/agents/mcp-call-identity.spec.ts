@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import type * as acp from '@agentclientprotocol/sdk'
-import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { isLikelyMcpToolCall, parseGenericMcpToolCall } from '../../../src/contract/mcp-call.ts'
@@ -8,7 +7,6 @@ import { mcpDispatcherEnvelope } from '../../../src/agents/mcp-tool.ts'
 import { codexElicitationTool } from '../../../src/agents/codex.ts'
 import { bridgeToolIdentity } from '../../../src/host/tools/bridge-tool-identity.ts'
 import { createBridgeToolPresenter } from '../../../src/host/tools/bridge-presentation.ts'
-import { DeferredWaitReceipts } from '../../../src/host/tools/deferred-wait-receipts.ts'
 import { FileDiffReceipts } from '../../../src/host/tools/file-diff-receipts.ts'
 import { resolveNativePresentationTool } from '../../../src/host/tools/native-tool-presentation.ts'
 import { hostProgramCalls, ProgramCallReceipts } from '../../../src/host/tools/program-call-receipts.ts'
@@ -68,21 +66,14 @@ function makeIdentityFixture(wireProfile?: string) {
   const identity = bridgeToolIdentity(wireProfile, SERVER, definitions, directory)
   const programCallReceipts = new ProgramCallReceipts()
   const fileDiffReceipts = new FileDiffReceipts(SERVER)
-  const deferredWaitReceipts = new DeferredWaitReceipts('session-1')
   const presenter = createBridgeToolPresenter({
-    ctx: { get: () => undefined } as unknown as Context,
-    agent,
     wireProfile,
     serverName: SERVER,
     definitions,
     directory,
-    teamContext: undefined,
     identityOf: identity.identityOf,
     programCallReceipts,
     fileDiffReceipts,
-    deferredWaitReceipts,
-    identifiedWaitCalls: new Set(),
-    waitCallsWithOtherContent: new Set(),
   })
   const permission = (toolCall: acp.ToolCallUpdate): acp.RequestPermissionRequest => ({
     sessionId: 'acp-1',

@@ -111,7 +111,7 @@ async function harness(options: { resolverFirst?: boolean; noResolver?: boolean 
       start,
       restore: async () => 'reused',
       close: async () => undefined,
-      prompt: async (input, onUpdate, _signal, _team, _turn, _success, options) => {
+      prompt: async (input, onUpdate, _signal, _turn, _success, options) => {
         afterDrain()
         if (options?.recheckAccess) await options.recheckAccess(_signal ?? new AbortController().signal)
         atWire()

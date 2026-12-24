@@ -6,7 +6,6 @@ import {
 } from '../../../src/contract/binary-approval.ts'
 import {
   createAcpNativePermissionHandler,
-  withDshTeamPermissionPresentation,
   type AcpNativeApprovalService,
   type AcpPermissionAuditRecord,
 } from '../../../src/domain/policy/permissions.ts'
@@ -408,15 +407,6 @@ describe('native ACP permission bridge', () => {
     expect(card.detail).toContain('"path": "' + file + '"')
 
     // The verified team tool presents its own workspace; cwd can be a different directory.
-    const team = withDshTeamPermissionPresentation(
-      { ...tool, kind: 'other' as const, name: 'subagent', rawInput: { cwd, prompt: 'Review notes' } },
-      { tool: 'subagent', workspace: '/other' },
-    )
-    await handler({ ...params(options), toolCall: team })
-    const teamCard = ask.mock.calls[1]![0].questions[0]!
-    expect(teamCard.question).not.toContain('Working directory:')
-    expect(teamCard.question).toContain('Locations: ' + file + ':2')
-    expect(teamCard.detail).toContain(file)
   })
 
   it.each(['approval', 'question'] as const)(

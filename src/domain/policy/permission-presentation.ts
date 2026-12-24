@@ -19,28 +19,6 @@ import { permissionCopy, type PermissionCopy } from './permission-copy.ts'
 
 export type AcpNativeQuestionProfile = 'antigravity'
 
-const dshTeamPresentation = Symbol('dsh-team-permission-presentation')
-export interface DshTeamPermissionPresentation {
-  readonly tool: 'subagent' | 'subagent_fork' | 'subagent_oar' | 'send_message'
-  readonly workspace?: string
-}
-
-/**
- * Only the live DSH bridge may attach this presentation hint after resolving
- * its own tool definition. Wire metadata and cached display names cannot forge
- * the symbol. It grants no authority and is deliberately absent from JSON.
- */
-export function withDshTeamPermissionPresentation<T extends acp.ToolCallUpdate>(
-  call: T,
-  presentation: DshTeamPermissionPresentation,
-): T {
-  return Object.defineProperty({ ...call }, dshTeamPresentation, { value: Object.freeze({ ...presentation }) })
-}
-
-export function getDshTeamPermissionPresentation(call: acp.ToolCallUpdate): DshTeamPermissionPresentation | undefined {
-  return (call as { readonly [dshTeamPresentation]?: DshTeamPermissionPresentation })[dshTeamPresentation]
-}
-
 export function safeText(value: string, max = 180): string {
   const clean = redactSecretText(value)
     .replace(/[\u0000-\u001f\u007f]/g, ' ')
@@ -393,7 +371,7 @@ function formatLocationEntries(
   })
 }
 
-/** Keep targets and unknown scope visible; verified Team task prose stays in raw-request details. */
+/** Keep targets and unknown scope visible. */
 export function permissionFacts(
   tool: acp.RequestPermissionRequest['toolCall'],
   copy: PermissionCopy,
@@ -429,19 +407,14 @@ export function permissionFacts(
   const record = recordValue(input)
   let directory: string | undefined
   if (record !== undefined) {
-    const team = surface === 'question' ? getDshTeamPermissionPresentation(tool) : undefined
     const presented = new Set<string>()
-    if (
-      team === undefined &&
-      (tool.kind === 'execute' || structuredMcpTool) &&
-      typeof record.description === 'string'
-    ) {
+    if ((tool.kind === 'execute' || structuredMcpTool) && typeof record.description === 'string') {
       if (record.description.trim() !== '') lines.push(visibleCommand(record.description.trim()))
       presented.add('description')
-    } else if (team === undefined && mcpCall?.outerSummary !== undefined) {
+    } else if (mcpCall?.outerSummary !== undefined) {
       lines.push(visibleCommand(mcpCall.outerSummary))
     }
-    if (team === undefined && structuredMcpTool && typeof record.code === 'string') {
+    if (structuredMcpTool && typeof record.code === 'string') {
       if (record.code.trim() !== '') {
         const renderedCode = visibleCommand(record.code)
         lines.push(
@@ -452,25 +425,7 @@ export function permissionFacts(
       }
       presented.add('code')
     }
-    const field = (key: string, label: string): boolean => {
-      const value = record[key]
-      if (typeof value !== 'string' || value.trim() === '') return false
-      lines.push(`${label}: ${visibleCommand(value)}`)
-      presented.add(key)
-      return true
-    }
-    if (team !== undefined && team.tool !== 'send_message') {
-      field('name', copy.member)
-      field('description', copy.responsibility)
-      field('provider', copy.provider)
-      field('model', copy.model)
-      field('agent', copy.agent)
-      if (team.workspace !== undefined) lines.push(`${copy.workspace}: ${visibleCommand(team.workspace)}`)
-      if (typeof record.prompt === 'string') presented.add('prompt')
-    } else if (team?.tool === 'send_message' && field('agent', copy.recipient)) {
-      if (typeof record.message === 'string') presented.add('message')
-    }
-    directory = !team && typeof record.cwd === 'string' ? record.cwd : undefined
+    directory = typeof record.cwd === 'string' ? record.cwd : undefined
     if (directory !== undefined) lines.push(`${copy.directory}: ${visibleCommand(directory)}`)
     if (profile === 'antigravity' && tool.kind === 'execute') {
       // Presentation normalization retains the wire fields beside command/cwd.

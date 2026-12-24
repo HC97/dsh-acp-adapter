@@ -184,7 +184,7 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
           sawGuard = ledger.records.length === 1
           if (change === 'cwd') live.transferLocation = { ...launchScope, cwd: '/different' }
           else remote = true
-          args[6]?.beforeDispatch?.()
+          args[5]?.beforeDispatch?.()
           wireAttempts++
           return { stopReason: 'end_turn' } as never
         },
@@ -501,7 +501,7 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
           runtimeFactory: () => ({
             acpSessionId: 'native-before-acp-remote',
             start: async () => undefined,
-            prompt: async (prompt, _update, _signal, _report, _conclusion, _result, options) => {
+            prompt: async (prompt, _update, _signal, _conclusion, _result, options) => {
               sent.push(prompt)
               afterProjection = prompt.slice(options?.projection?.prefixLength)
               return { stopReason: 'end_turn' } as never

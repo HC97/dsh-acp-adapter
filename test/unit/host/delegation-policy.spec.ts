@@ -113,22 +113,6 @@ it('declines prompts for unattended ACP child sessions while keeping top-level a
   }
   expect(await f.question(f.root)).toEqual({ answers: [{ id: 'q', selected: ['answer'] }] })
 })
-
-it('delivers an additional Host notice only from a still-owned local child to its live root', async () => {
-  const f = await fixture()
-  const child = await f.child('child', 'acp-demo')
-  const signal = new AbortController().signal
-  await f.policy.reportBlockedToLead(child, 'Approval withheld.', signal)
-  expect(f.sendMessage).toHaveBeenCalledWith(child, f.root.id, [{ type: 'text', text: 'Approval withheld.' }], {
-    signal,
-  })
-  await f.policy.reportBlockedToLead(child, 'cancelled', AbortSignal.abort())
-  await f.policy.reportBlockedToLead(f.root, 'lead', signal)
-  const detached = { ...child } as Agent
-  await f.policy.reportBlockedToLead(detached, 'stale', signal)
-  expect(f.sendMessage).toHaveBeenCalledTimes(1)
-})
-
 it.each([
   ['zh-CN', 'Agent 尚未确认保存的模式'],
   ['en', 'Agent did not confirm the saved mode'],

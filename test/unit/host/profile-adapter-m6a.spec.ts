@@ -361,7 +361,7 @@ describe('ACP M6a session configuration convergence', () => {
       if (outcome === 'drift') await runtime.setConfigOption!('workflow', 'ask')
       if (outcome === 'lost-peer' || outcome === 'replaced-peer')
         Object.assign(runtime, { acpSessionId: outcome === 'lost-peer' ? undefined : 'another-session' })
-      args[6]?.beforeDispatch?.()
+      args[5]?.beforeDispatch?.()
       const reply = await original(...args)
       return outcome === 'peer-cancelled' ? { stopReason: 'cancelled' } : reply
     }
@@ -577,7 +577,7 @@ describe('ACP M6a session configuration convergence', () => {
     let sent = false
     runtime.prompt = async (...args) => {
       await runtime.setConfigOption!('model', 'old-model')
-      args[6]?.beforeDispatch?.()
+      args[5]?.beforeDispatch?.()
       sent = true
       return send(...args)
     }

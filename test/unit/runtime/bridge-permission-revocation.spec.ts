@@ -173,7 +173,6 @@ it.each(['unchanged', 'ended', 'replaced', 'unattended', 'worktree', 'worktree-r
       undefined,
       undefined,
       undefined,
-      undefined,
       { onDelegationBlocked },
     )
     if (change === 'unattended') {

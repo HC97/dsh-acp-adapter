@@ -141,7 +141,7 @@ it.each([{ peer: 'fixture' }, { peer: undefined, unsent: true }] as const)(
     try {
       await runtime.start()
       const stop = new AbortController()
-      const pending = runtime.prompt([], () => {}, stop.signal, undefined, undefined, undefined, {
+      const pending = runtime.prompt([], () => {}, stop.signal, undefined, undefined, {
         ...(unsent ? { beforeDispatch: () => stop.abort() } : {}),
       })
       if (unsent) await expect(pending).rejects.toMatchObject({ code: 'ACP_PROMPT_NOT_DISPATCHED', cancelled: true })

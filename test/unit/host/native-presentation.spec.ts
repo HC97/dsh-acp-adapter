@@ -112,9 +112,9 @@ async function finishWithoutVisibleText(
       acpSessionId: 'report-session',
       start: async () => undefined,
       close: async () => undefined,
-      prompt: async (_content, onUpdate, _signal, onTeamReport) => {
+      prompt: async (_content, onUpdate, _signal, onTurnConcluded) => {
         if (update !== undefined) onUpdate({ sessionId: 'report-session', update } as never)
-        if (hostConfirmed) onTeamReport?.()
+        if (hostConfirmed) onTurnConcluded?.()
         abortAfterPrompt?.abort()
         return { stopReason }
       },
@@ -133,7 +133,7 @@ async function finishWithoutVisibleText(
 }
 
 describe('native ACP activity presentation', () => {
-  it('accepts only host-confirmed teammate report evidence for a textless normal end', async () => {
+  it('accepts only host-confirmed turn conclusion evidence for a textless normal end', async () => {
     expect(await finishWithoutVisibleText()).toMatchObject({
       type: 'finish',
       reason: { kind: 'error', failure: { code: 'ACP_NO_VISIBLE_RESPONSE' } },
@@ -313,7 +313,6 @@ async function steeringFixture(
   const offTurnEnd = vi.fn()
   const offRouteChange = vi.fn()
   const controlsChanged = vi.fn()
-  let report: () => void = () => {}
   let conclude: () => void = () => {}
   let successfulToolResult: () => void = () => {}
   const finish = Promise.withResolvers<acp.PromptResponse>()
@@ -345,12 +344,10 @@ async function steeringFixture(
         _content: acp.ContentBlock[],
         onUpdate: typeof notify,
         signal?: AbortSignal,
-        onTeamReport?: () => void,
         onTurnConcluded?: () => void,
         onSuccessfulToolResult?: () => void,
       ) => {
         notify = onUpdate
-        report = () => onTeamReport?.()
         conclude = () => onTurnConcluded?.()
         successfulToolResult = () => onSuccessfulToolResult?.()
         if (runtime.prompt.mock.calls.length > 1) {
@@ -430,7 +427,6 @@ async function steeringFixture(
     text,
     steerInput: () => steerInput(),
     finish,
-    report: () => report(),
     conclude: () => conclude(),
     successfulToolResult: () => successfulToolResult(),
     next: (messages: ReturnType<typeof user>[] = [first, second]) =>
@@ -796,7 +792,7 @@ it('retires a failed suspended drain, releases listeners, and starts the next ow
   await f.adapter.close()
 })
 
-it.each(['successfulToolResult', 'conclude', 'report'] as const)(
+it.each(['successfulToolResult', 'conclude'] as const)(
   'preserves original %s evidence delivered while steering waits for dispatch',
   async (evidence) => {
     const f = await steeringFixture(false)
@@ -829,7 +825,7 @@ it.each(['successfulToolResult', 'conclude', 'report'] as const)(
   },
 )
 
-it.each(['report', 'conclude', 'successfulToolResult'] as const)(
+it.each(['conclude', 'successfulToolResult'] as const)(
   'keeps prior or late %s evidence out of a newly steered request',
   async (evidence) => {
     const f = await steeringFixture(false)

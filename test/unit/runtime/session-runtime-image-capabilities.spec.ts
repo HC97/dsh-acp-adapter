@@ -185,7 +185,7 @@ describe('live ACP input-image proof', () => {
         lease: {
           signal: new AbortController().signal,
           servers: [],
-          beginPrompt(signal, _report, _ordinal, _concluded, body) {
+          beginPrompt(signal, _ordinal, _concluded, body) {
             admissionSignal = signal
             bodySignal = body
           },
@@ -197,7 +197,6 @@ describe('live ACP input-image proof', () => {
         [{ type: 'text', text: 'Wait' }],
         () => promptStarted.resolve(),
         directoryAbort.signal,
-        undefined,
         undefined,
         undefined,
         distinctBodySignal ? { hostBodySignal: userStop.signal } : undefined,

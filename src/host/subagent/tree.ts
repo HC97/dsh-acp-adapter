@@ -94,6 +94,5 @@ export function createTeamToolContext(ctx: Context, agent: Agent) {
   return {
     membership,
     isLive: tree.current,
-    isLeadReference: (value: unknown) => value === 'lead' || value === tree.root.id,
   }
 }

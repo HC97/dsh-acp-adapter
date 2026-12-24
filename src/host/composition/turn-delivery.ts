@@ -13,7 +13,6 @@ export function turnEvidence(
     offset,
     cancel,
     original,
-    teammateReportConfirmed: false,
     turnConclusionConfirmed: false,
     successfulToolResultConfirmed: false,
   }

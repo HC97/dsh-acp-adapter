@@ -1,7 +1,6 @@
 import type * as acp from '@agentclientprotocol/sdk'
 import type { AcpPermissionFeedback } from '../../domain/policy/permissions.ts'
 import type { AcpPermissionCheck } from '../../domain/policy/permission-check.ts'
-import type { AcpHostToolControlOutcome } from '../../contract/tool-control-outcome.ts'
 
 export interface PermissionInspection extends AcpPermissionCheck {
   /** Only a live definition with matching structured MCP identity qualifies. */
@@ -50,10 +49,8 @@ export interface AcpMcpLease {
   readonly servers: readonly acp.McpServer[]
   /** A withdrawn directory must be rebuilt between prompts, even if the same names return. */
   needsRefresh?(): boolean
-  /** Host-only evidence callback for a successful native teammate report in this prompt. */
   beginPrompt(
     signal: AbortSignal,
-    onTeamReport?: () => void,
     adapterPromptOrdinal?: number,
     onTurnConcluded?: () => void,
     bodySignal?: AbortSignal,
@@ -96,7 +93,5 @@ export interface AcpMcpLease {
     toolCall: acp.ToolCallUpdate | undefined,
   ): string | undefined
   presentTool?(toolCall: acp.ToolCallUpdate): acp.ToolCallUpdate
-  /** Host-proven non-execution for an exactly correlated tool reply, not a successful tool result. */
-  toolControlOutcome?(toolCallId: string): AcpHostToolControlOutcome | undefined
   close(graceMs?: number): Promise<void>
 }

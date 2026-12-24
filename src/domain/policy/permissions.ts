@@ -31,15 +31,13 @@ import {
   buildPermissionQuestionPayload,
   commandArgumentsOf,
   commandOf,
-  getDshTeamPermissionPresentation,
   recordValue,
   safeText,
-  withDshTeamPermissionPresentation,
   type AcpNativeQuestionProfile,
 } from './permission-presentation.ts'
 
 export type { AcpApprovalOutcome } from './events.ts'
-export { commandArgumentsOf, commandOf, withDshTeamPermissionPresentation }
+export { commandArgumentsOf, commandOf }
 export type { AcpNativeQuestionProfile }
 
 const ACP_PERMISSION_OPTIONS_MAX = 128
@@ -200,9 +198,7 @@ export function createAcpNativePermissionHandler(
       if (evaluate !== undefined) {
         // Keep the policy facts, audit and eventual option mapping on the same
         // snapshot, including while the first durable append is pending.
-        const team = getDshTeamPermissionPresentation(params.toolCall)
         params = structuredClone(params)
-        if (team !== undefined) params.toolCall = withDshTeamPermissionPresentation(params.toolCall, team)
       }
     } catch {
       deps.log?.('dsh-acp native permission rejected by bounds')

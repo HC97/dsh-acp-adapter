@@ -1030,7 +1030,7 @@ describe('M3a binding-first ACP provider', () => {
               restored.push(binding.agentSessionId)
               return 'resumed'
             },
-            prompt: async (content, _update, _signal, _teamReport, _conclusion, _toolResult, options) => {
+            prompt: async (content, _update, _signal, _conclusion, _toolResult, options) => {
               if (calls.length && outcome === 'revoke-before-wire') im.loseReceipt()
               if (calls.length && outcome === 'cancel-before-wire') throw new AcpPromptNotDispatchedError(true)
               options?.beforeDispatch?.()
@@ -2484,7 +2484,7 @@ describe('DSH history continuation on the ordinary send path', () => {
           if (!id) throw new Error('session not found')
           return 'reused'
         },
-        prompt: async (content, _update, _signal, _reported, _concluded, _result, promptOptions) => {
+        prompt: async (content, _update, _signal, _concluded, _result, promptOptions) => {
           if (scenario === 'deleted-after-check') visible = false
           if (['cancelled-before-send', 'restart-after-binding'].includes(scenario) && firstAttempt) {
             firstAttempt = false

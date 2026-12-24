@@ -1,7 +1,6 @@
 /** Convert ACP notifications into the activity records presented by the Host. */
 
 import path from 'node:path'
-import type { AcpHostToolControlOutcome } from '../../contract/tool-control-outcome.ts'
 import { redactActivityValue } from '../../domain/observability/redaction.ts'
 import { activityPresentation, type AcpActivityPresentation } from '../../domain/policy/activity-presentation.ts'
 import { ACP_ACTIVITY_RAW_MAX, type AcpActivityKind, type AcpActivityStatus } from '../../persistence/sidecar.ts'
@@ -87,7 +86,6 @@ export function activitiesForNotification(
   notification: AcpSessionNotification,
   fallbackId: string,
   toolCall?: AcpToolCallSnapshot,
-  hostControlOutcome?: AcpHostToolControlOutcome,
 ): readonly NormalizedActivity[] {
   const update = notification.update as unknown as Record<string, unknown>
   const type = update.sessionUpdate
@@ -129,7 +127,6 @@ export function activitiesForNotification(
           toolKind: detail.kind,
           toolName: detail.name,
           ...(toolCall?.hostProgramCalls && { hostProgramCalls: toolCall.hostProgramCalls }),
-          ...(hostControlOutcome === undefined ? {} : { hostControlOutcome }),
           rawInput: detail.rawInput,
           rawOutput: detail.rawOutput,
           locations: detail.locations,

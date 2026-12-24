@@ -9,7 +9,6 @@ import type { AcpProfileRuntime } from '../../../src/host/composition/profile-ad
 import { createAcpSidecar, type AcpActivityInput, type AcpSidecar } from '../../../src/persistence/sidecar.ts'
 import type { DispatchRecord } from '../../../src/runtime/session/dispatch-ledger.ts'
 import type { AcpSessionNotification } from '../../../src/protocol/v1/types.ts'
-import type { AcpHostToolControlOutcome } from '../../../src/contract/tool-control-outcome.ts'
 import { withSessionFacts } from '../../support/session-facts.ts'
 
 const adapters: AcpProfileAdapter[] = []
@@ -40,8 +39,7 @@ async function run(options: {
   hostToolSucceededAfterUpdate?: number
   steeredUpdates?: readonly AcpSessionNotification[]
   hostToolSucceededAfterSteering?: boolean
-  hostConclusion?: 'report' | 'conclude'
-  controlOutcome?: AcpHostToolControlOutcome | undefined
+  hostConclusion?: 'conclude'
   applyPlanActivity?: AcpSidecar['applyPlanActivity']
   planProjection?: boolean
 }) {
@@ -86,7 +84,6 @@ async function run(options: {
     acpSessionId: 'empty-response-remote',
     start: async () => undefined,
     close: async () => undefined,
-    toolControlOutcome: () => options.controlOutcome,
     ...(options.steeredUpdates === undefined
       ? {}
       : {
@@ -99,7 +96,7 @@ async function run(options: {
             return 'injected' as const
           },
         }),
-    prompt: async (_content, onUpdate, _signal, onReport, onConcluded, onSuccessfulToolResult) => {
+    prompt: async (_content, onUpdate, _signal, onConcluded, onSuccessfulToolResult) => {
       notify = onUpdate
       successfulHostResult = onSuccessfulToolResult
       for (const [index, notification] of (options.updates ?? []).entries()) {
@@ -107,7 +104,6 @@ async function run(options: {
         if (options.hostToolSucceededAfterUpdate === index) onSuccessfulToolResult?.()
       }
       if (options.hostToolSucceeded) onSuccessfulToolResult?.()
-      if (options.hostConclusion === 'report') onReport?.()
       if (options.hostConclusion === 'conclude') onConcluded?.()
       if (options.steeredUpdates !== undefined) return await settled.promise
       return { stopReason: options.stopReason ?? 'end_turn' }
@@ -261,7 +257,7 @@ describe('empty ACP responses after a failed tool', () => {
     expect(result.finish).toMatchObject({ reason: { kind: 'stop' } })
   })
 
-  it.each(['report', 'conclude'] as const)('retains an explicit Host %s after failed work', async (hostConclusion) => {
+  it.each(['conclude'] as const)('retains an explicit Host %s after failed work', async (hostConclusion) => {
     const result = await run({
       hostConclusion,
       updates: [visibleReply('I will attempt the action.'), tool('running'), tool('failed')],
@@ -317,85 +313,6 @@ describe('empty ACP responses after a failed tool', () => {
       stopReason,
     })
     expect(result.finish).toMatchObject({ reason: { kind, ...(code === undefined ? {} : { failure: { code } }) } })
-  })
-
-  const controlOutcome: AcpHostToolControlOutcome = {
-    source: 'dsh-tool-bridge',
-    kind: 'deferred-team-message',
-    dshSessionId: 'empty-response-host',
-    toolCallId: 'wait-control',
-    tool: 'wait_agent',
-    executed: false,
-  }
-  const deferredWait: AcpSessionNotification = {
-    sessionId: 'empty-response-remote',
-    update: {
-      sessionUpdate: 'tool_call',
-      toolCallId: 'wait-control',
-      name: 'wait_agent',
-      title: 'wait_agent',
-      kind: 'other',
-      status: 'failed',
-    },
-  }
-
-  it('does not mistake a Host-proven deferred wait after text for an unanswered failure', async () => {
-    const result = await run({
-      updates: [
-        visibleReply('Existing response.'),
-        { ...deferredWait, update: { ...deferredWait.update, status: 'running' } } as AcpSessionNotification,
-        deferredWait,
-      ],
-      controlOutcome,
-    })
-    expect(result.finish).toMatchObject({ reason: { kind: 'stop' } })
-  })
-
-  it('does not call a Host-proven unexecuted wait a failed operation or a successful answer', async () => {
-    const result = await run({ updates: [deferredWait], controlOutcome })
-    expect(result.finish).toMatchObject({
-      reason: {
-        kind: 'error',
-        failure: {
-          code: 'ACP_NO_VISIBLE_RESPONSE',
-          message: 'ACP agent completed without a visible response',
-        },
-      },
-    })
-    expect(result.rows.find((row) => row.kind === 'tool')?.status).toBe('failed')
-    expect(result.chunks.some((chunk) => chunk.type === 'text-delta')).toBe(false)
-  })
-
-  it.each([
-    undefined,
-    { ...controlOutcome, dshSessionId: 'other-owner' },
-    { ...controlOutcome, toolCallId: 'other-call' },
-  ])('keeps failed-tool diagnostics without an exactly matching Host proof (%j)', async (proof) => {
-    const result = await run({ updates: [deferredWait], controlOutcome: proof })
-    expect(result.finish).toMatchObject({
-      reason: {
-        kind: 'error',
-        failure: {
-          code: 'ACP_NO_VISIBLE_RESPONSE',
-          message:
-            'A tool call failed, and the ACP agent ended this turn without a visible response. See the failed step for details.',
-        },
-      },
-    })
-  })
-
-  it('does not let a deferred wait conceal another failed tool in the same turn', async () => {
-    const result = await run({ updates: [deferredWait, tool('failed')], controlOutcome })
-    expect(result.finish).toMatchObject({
-      reason: {
-        kind: 'error',
-        failure: {
-          code: 'ACP_NO_VISIBLE_RESPONSE',
-          message:
-            'A tool call failed, and the ACP agent ended this turn without a visible response. See the failed step for details.',
-        },
-      },
-    })
   })
 
   it.each([

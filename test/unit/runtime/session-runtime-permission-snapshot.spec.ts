@@ -191,7 +191,6 @@ function permissionRace(changes: readonly Partial<acp.ToolCallUpdate>[]) {
       undefined,
       undefined,
       undefined,
-      undefined,
       options,
     )
     return JSON.parse(received.join('')).outcome
@@ -313,7 +312,7 @@ describe('AcpSessionRuntime prompt-scoped permission snapshots', () => {
       if (lifecycle === 'reject-before-dispatch') {
         const rejection = new Error('The selected model changed before dispatch.')
         await expect(
-          runtime.prompt(PROMPT, () => {}, undefined, undefined, undefined, undefined, {
+          runtime.prompt(PROMPT, () => {}, undefined, undefined, undefined, {
             beforeDispatch: () => {
               throw rejection
             },
@@ -323,13 +322,13 @@ describe('AcpSessionRuntime prompt-scoped permission snapshots', () => {
       }
       if (lifecycle === 'abort-before-dispatch') {
         await expect(
-          runtime.prompt(PROMPT, () => {}, controller.signal, undefined, undefined, undefined, {
+          runtime.prompt(PROMPT, () => {}, controller.signal, undefined, undefined, {
             beforeDispatch: () => controller.abort(),
           }),
         ).rejects.toMatchObject({ code: 'ACP_PROMPT_NOT_DISPATCHED', cancelled: true })
         expect(readPrompts()).toEqual([PROMPT])
       }
-      await runtime.prompt(PROMPT, () => {}, undefined, undefined, undefined, undefined, {
+      await runtime.prompt(PROMPT, () => {}, undefined, undefined, undefined, {
         beforeDispatch: () => {
           if (lifecycle === 'replace-at-dispatch') owner = {}
         },
@@ -462,42 +461,12 @@ describe('AcpSessionRuntime prompt-scoped permission snapshots', () => {
     expect(beginPromptCount).toBe(2)
   })
 
-  it('passes host report evidence only into each active lease prompt and ends that lease prompt', async () => {
-    const received: Array<(() => void) | undefined> = []
-    let active: (() => void) | undefined
-    const lease: AcpMcpLease = {
-      signal: new AbortController().signal,
-      servers: [],
-      beginPrompt(_signal, onTeamReport) {
-        active = onTeamReport
-        received.push(onTeamReport)
-      },
-      endPrompt() {
-        active = undefined
-      },
-      async close() {},
-    }
-    const runtime = createRuntime(
-      async () => ({ outcome: { outcome: 'cancelled' } }),
-      'raw-input',
-      'in_progress',
-      lease,
-    )
-    const first = vi.fn(),
-      second = vi.fn()
-    await runtime.prompt(PROMPT, () => undefined, undefined, first)
-    expect(received[0]).toBe(first)
-    expect(active).toBeUndefined()
-    await runtime.prompt(PROMPT, () => undefined, undefined, second)
-    expect(received[1]).toBe(second)
-    expect(active).toBeUndefined()
-  })
   it('passes independent terminal-tool evidence through each active lease prompt', async () => {
     const received: Array<(() => void) | undefined> = []
     const lease: AcpMcpLease = {
       signal: new AbortController().signal,
       servers: [],
-      beginPrompt(_signal, _onTeamReport, _ordinal, onTurnConcluded) {
+      beginPrompt(_signal, _ordinal, onTurnConcluded) {
         received.push(onTurnConcluded)
       },
       endPrompt() {},
@@ -511,8 +480,8 @@ describe('AcpSessionRuntime prompt-scoped permission snapshots', () => {
     )
     const first = vi.fn()
     const second = vi.fn()
-    await runtime.prompt(PROMPT, () => undefined, undefined, undefined, first)
-    await runtime.prompt(PROMPT, () => undefined, undefined, undefined, second)
+    await runtime.prompt(PROMPT, () => undefined, undefined, first)
+    await runtime.prompt(PROMPT, () => undefined, undefined, second)
     expect(received).toEqual([first, second])
   })
   it('audits a bridge rejection without opening a native user approval', async () => {

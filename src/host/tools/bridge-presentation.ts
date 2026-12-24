@@ -1,14 +1,10 @@
-import type { Context } from '@deepseek-ai/cordis'
 import type * as acp from '@agentclientprotocol/sdk'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { antigravityPresentationTool, isAntigravityInteractionCall } from '../../agents/antigravity.ts'
 import { codexConflictsWithTool } from '../../agents/codex.ts'
 import { isLikelyMcpToolCall, mcpDispatcherEnvelope, plainToolRecord, qualifiedMcpTool } from '../../agents/mcp-tool.ts'
 import type { AcpPermissionCheck } from '../../domain/policy/permission-check.ts'
-import { withDshTeamPermissionPresentation } from '../../domain/policy/permissions.ts'
-import type { bridgeDefinitions } from './bridge-catalog.ts'
 import { hasExplicitMetaConflict } from './bridge-tool-identity.ts'
-import type { DeferredWaitReceipts } from './deferred-wait-receipts.ts'
 import { hostFileDiff, type FileDiffReceipts } from './file-diff-receipts.ts'
 import { normalizeNativeToolPresentation, resolveNativePresentationTool } from './native-tool-presentation.ts'
 import { hostProgramCalls, type ProgramCallReceipts } from './program-call-receipts.ts'
@@ -21,19 +17,13 @@ interface PresentedToolRecord {
 }
 
 export interface BridgeToolPresenterOptions {
-  readonly ctx: Context
-  readonly agent: NonNullable<ReturnType<typeof bridgeDefinitions>>['agent']
   readonly wireProfile: string | undefined
   readonly serverName: string
   readonly definitions: ReadonlyMap<string, ToolDefinition>
   readonly directory: ToolDirectoryOwner
-  readonly teamContext: NonNullable<ReturnType<typeof bridgeDefinitions>>['teamContext']
   readonly identityOf: (call: acp.ToolCallUpdate) => { tool?: string; source?: AcpPermissionCheck['identitySource'] }
   readonly programCallReceipts: ProgramCallReceipts
   readonly fileDiffReceipts: FileDiffReceipts
-  readonly deferredWaitReceipts: DeferredWaitReceipts
-  readonly identifiedWaitCalls: Set<string>
-  readonly waitCallsWithOtherContent: Set<string>
 }
 
 function normalizedNonShellKind(
@@ -60,21 +50,7 @@ function normalizedNonShellKind(
  * tool and claim `ProgramCallReceipts` / `FileDiffReceipts` without false conflicts.
  */
 export function createBridgeToolPresenter(options: BridgeToolPresenterOptions) {
-  const {
-    ctx,
-    agent,
-    wireProfile,
-    serverName,
-    definitions,
-    directory,
-    teamContext,
-    identityOf,
-    programCallReceipts,
-    fileDiffReceipts,
-    deferredWaitReceipts,
-    identifiedWaitCalls,
-    waitCallsWithOtherContent,
-  } = options
+  const { wireProfile, serverName, definitions, directory, identityOf, programCallReceipts, fileDiffReceipts } = options
   const presented = new Map<string, PresentedToolRecord>()
   const pendingOuterRouterNames = new Map<string, string>()
 
@@ -202,44 +178,6 @@ export function createBridgeToolPresenter(options: BridgeToolPresenterOptions) {
 
     const definition = identity.tool === undefined ? undefined : definitions.get(identity.tool)
 
-    if (wireProfile === 'codex') {
-      // Nonempty ACP content may contain new diagnostics independent of the
-      // prior rawOutput. Never hide it behind a remembered control receipt.
-      if (call.content != null) {
-        if (call.content.length > 0) waitCallsWithOtherContent.add(call.toolCallId)
-        else waitCallsWithOtherContent.delete(call.toolCallId)
-      }
-      if (codexConflictsWithTool(call, serverName, 'wait_agent')) {
-        identifiedWaitCalls.delete(call.toolCallId)
-        deferredWaitReceipts.revoke(call.toolCallId)
-      } else if (
-        definition?.name === 'wait_agent' &&
-        directory.isLive() &&
-        directory.isDefinitionLive(definition) &&
-        directory.prompt !== undefined &&
-        !directory.prompt.aborted
-      ) {
-        identifiedWaitCalls.add(call.toolCallId)
-      } else if (
-        !isRouterContinuation &&
-        identity.source !== undefined &&
-        !(identity.source === 'name' && call.name === 'wait_agent')
-      ) {
-        identifiedWaitCalls.delete(call.toolCallId)
-        deferredWaitReceipts.revoke(call.toolCallId)
-      }
-      if (
-        call.rawOutput !== undefined &&
-        directory.isLive() &&
-        directory.prompt !== undefined &&
-        !directory.prompt.aborted &&
-        identifiedWaitCalls.has(call.toolCallId)
-      ) {
-        deferredWaitReceipts.observe(call.toolCallId, call.rawOutput)
-      }
-      if (waitCallsWithOtherContent.has(call.toolCallId)) deferredWaitReceipts.revoke(call.toolCallId)
-    }
-
     let name = definition?.name ?? (envelope && !isRouterContinuation ? undefined : previousName)
     if (name === undefined && wireProfile === 'antigravity') {
       const tool = antigravityPresentationTool(call, serverName, definitions)
@@ -288,30 +226,10 @@ export function createBridgeToolPresenter(options: BridgeToolPresenterOptions) {
         : undefined
     const unwrappedInput = acceptedEnvelope !== undefined ? acceptedEnvelope.arguments : call.rawInput
 
-    const presentTeam = (result: acp.ToolCallUpdate): acp.ToolCallUpdate => {
-      if (
-        !teamContext ||
-        !definition ||
-        (definition.name !== 'subagent' &&
-          definition.name !== 'subagent_fork' &&
-          definition.name !== 'subagent_oar' &&
-          definition.name !== 'send_message') ||
-        !directory.isLive() ||
-        !directory.isDefinitionLive(definition) ||
-        !directory.prompt ||
-        directory.prompt.aborted
-      )
-        return result
-      // The native delegation tools inherit the parent's directory; none accepts a cwd argument.
-      const workspace =
-        definition.name === 'send_message' ? undefined : ctx.get('workingDirectory', false)?.get(agent.session)
-      return withDshTeamPermissionPresentation(result, { tool: definition.name, ...(workspace && { workspace }) })
-    }
-
     const isHostDefinition = definition !== undefined || (isRouterCall && definitions.has(name))
 
     if (wireProfile !== 'antigravity') {
-      return presentTeam({
+      return {
         ...call,
         ...(acceptedEnvelope !== undefined ? { rawInput: unwrappedInput } : {}),
         title: name,
@@ -321,7 +239,7 @@ export function createBridgeToolPresenter(options: BridgeToolPresenterOptions) {
           : isHostDefinition && !name.startsWith('terminal_') && call.kind === 'execute'
             ? { kind: 'other' as const }
             : {}),
-      })
+      }
     }
 
     const { rawInput, rawOutput, content, title } = normalizeNativeToolPresentation(
@@ -333,7 +251,7 @@ export function createBridgeToolPresenter(options: BridgeToolPresenterOptions) {
     const nextKind = normalizedNonShellKind(name, call.kind, isHostDefinition)
 
     // Same tool title as the native host. Transport capability names stay out of the conversation row.
-    return presentTeam({
+    return {
       ...call,
       rawInput,
       rawOutput,
@@ -341,7 +259,7 @@ export function createBridgeToolPresenter(options: BridgeToolPresenterOptions) {
       title: typeof title === 'string' && title.trim() ? title : name,
       name,
       ...(nextKind !== undefined ? { kind: nextKind } : {}),
-    })
+    }
   }
 
   return { presentTool, clear }

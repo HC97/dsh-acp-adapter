@@ -102,7 +102,7 @@ it('lets Stop leave a pending access check without sending a prompt or cancellin
   const update = vi.fn()
   const cancel = vi.spyOn(AcpClientConnection.prototype, 'cancel')
   try {
-    const pending = runtime.prompt([], update, controller.signal, undefined, undefined, undefined, {
+    const pending = runtime.prompt([], update, controller.signal, undefined, undefined, {
       recheckAccess: () => {
         entered.resolve()
         return grant.promise
@@ -115,7 +115,7 @@ it('lets Stop leave a pending access check without sending a prompt or cancellin
     grant.resolve()
     const recheck = vi.fn(async () => undefined)
     await expect(
-      runtime.prompt([], () => {}, undefined, undefined, undefined, undefined, {
+      runtime.prompt([], () => {}, undefined, undefined, undefined, {
         recheckAccess: recheck,
         beforeDispatch: dispatched,
       }),
@@ -350,7 +350,7 @@ it('forwards successful Host-result evidence and separates bridge instructions i
     signal: new AbortController().signal,
     instructions,
     servers: [],
-    beginPrompt(_signal, _report, _ordinal, _concluded, _body, onSuccessfulToolResult) {
+    beginPrompt(_signal, _ordinal, _concluded, _body, onSuccessfulToolResult) {
       forwarded = onSuccessfulToolResult
     },
     endPrompt() {},
@@ -366,7 +366,6 @@ it('forwards successful Host-result evidence and separates bridge instructions i
       if (notification.update.sessionUpdate === 'agent_message_chunk')
         echoed += notification.update.content.type === 'text' ? notification.update.content.text : ''
     },
-    undefined,
     undefined,
     undefined,
     callback,
@@ -408,7 +407,6 @@ it('delivers the current projection and bridge once per confirmed connection, in
         if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text')
           text += update.content.text
       },
-      undefined,
       undefined,
       undefined,
       undefined,
@@ -460,7 +458,7 @@ it('delivers the current projection and bridge once per confirmed connection, in
 
   lease.instructions = 'never dispatched'
   await expect(
-    runtime.prompt([], () => {}, undefined, undefined, undefined, undefined, {
+    runtime.prompt([], () => {}, undefined, undefined, undefined, {
       beforeDispatch: () => {
         throw new Error('local refusal')
       },
@@ -520,7 +518,6 @@ it('keeps the injected projection when the original prompt completes after the s
           if (update.content.text === 'hold for steering') held.resolve()
         }
       },
-      undefined,
       undefined,
       undefined,
       undefined,
